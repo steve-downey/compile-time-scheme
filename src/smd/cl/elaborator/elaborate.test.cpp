@@ -623,11 +623,11 @@ constexpr auto initializers_are_owned_lambda_children() -> bool {
     auto const &program = result.value();
     auto const &branch = program.branch(program.root());
     auto const &lambda = std::get<core_lambda>(branch.tag);
-    return lambda.params.size() == 1 && lambda.optional.size() == 2 &&
-           lambda.optional[0].name == *symbols.find("B") &&
-           lambda.optional[0].supplied == *symbols.find("P") &&
-           lambda.optional[0].initializer == 0 &&
-           lambda.optional[1].initializer == -1 &&
+    return lambda.params.size() == 1 && lambda.bindings.size() == 2 &&
+           lambda.bindings[0].name == *symbols.find("B") &&
+           lambda.bindings[0].supplied == *symbols.find("P") &&
+           lambda.bindings[0].initializer == 0 &&
+           lambda.bindings[1].initializer == -1 &&
            lambda.rest == *symbols.find("XS") && branch.children.size() == 2 &&
            std::holds_alternative<core_call>(
                program.branch(branch.children[0]).tag) &&

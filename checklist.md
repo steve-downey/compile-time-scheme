@@ -161,7 +161,7 @@ Record code acceptance separately while its post is pending.
 
 - [ ] C1 — function-values: callable values, lambda expressions, `function`, `funcall`, and `apply` — implementation ready for review on `cl-function-values`; post pending its merge and pin
 - [ ] C2a — optional-and-rest: ordinary optional parameters, supplied-p and rest binding — implementation ready for review on `cl-optional-rest`; post pending its merge and pin
-- [ ] C2b — keyword-and-aux: complete ordinary lambda lists
+- [ ] C2b — keyword-and-aux: complete ordinary lambda lists — implementation ready for review on `cl-keyword-aux`; post pending its merge and pin
 - [ ] C3 — lexical-bindings: `let`, `let*`, `setq`, and shared captured locations
 - [ ] C4 — special-variables: global values, declarations and dynamic restoration
 - [ ] C5a — expansion-pass: datum expansion with host conditional macros

@@ -85,7 +85,7 @@ A builtin function result needs no heap owner and can use the value completion.
 :CUSTOM_ID: 4e1d229a-bb53-4682-94ce-9d90cea14431
 :END:
 
-A =core_lambda= keeps required names, optional descriptors and an optional rest name in its tag.
+A =core_lambda= keeps required names, ordered initialized-binding descriptors and an optional rest name in its tag.
 An optional descriptor names its variable and supplied-p variable, with a child ordinal for an explicit initializer or =-1= for an implicit =nil=.
 The lambda's children contain those initializer expressions followed by the body, so core traversal and storage ownership cover every expression.
 
@@ -103,13 +103,47 @@ Every invocation path enters the same binder.
 Required parameters extend the closure's captured variable environment first.
 A =k_parameters= frame then waits for each supplied value or omitted argument's initializer; resuming it binds the variable and supplied-p flag before moving to the next parameter.
 An initializer runs in the partially extended callee environment, retaining the closure's lexical block activations, and may call a function, fail or unwind through the ordinary machine channels.
-Once optional binding finishes, a reverse fold constructs the remaining arguments' rest list in source order and the machine enters the body.
+Once optional binding finishes, a reverse fold constructs the remaining arguments' rest list in source order; keyword and aux binding follow before the machine enters the body.
 The temporary binding frame is gone before the body runs.
 
 #+transclude: [[file:../src/smd/cl/eval/machine.hpp::485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b]] :lines 2- :src cpp :end "485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b end"
 
 The C2a corpus has 24 scalar witnesses and 17 error outcomes, all checked with SBCL 2.2.9.debian.
 C2b owns keyword/aux binding and the review of parameter and argument limits; C2a retains the existing bounded capacities.
+
+** Ordinary keyword and aux parameters
+:PROPERTIES:
+:CUSTOM_ID: d725bf3c-5e1a-499c-9014-5ca666bff940
+:END:
+
+=core_lambda::bindings= is one ordered sequence of optional, keyword and aux descriptors.
+Each descriptor names its variable, optional supplied-p variable, initializer child ordinal and binding kind; keyword descriptors also hold their external symbol name.
+=optional_count= marks the positional prefix; =has_key= remains true for an empty =&key= section, independently of whether it has any descriptors.
+The body is still the last child, after explicit init forms.
+
+#+transclude: [[file:../src/smd/cl/core/ast.hpp::626808de-25c7-42e6-a568-55875b5f7aa5]] :lines 2- :src cpp :end "626808de-25c7-42e6-a568-55875b5f7aa5 end"
+
+The parser checks ordinary section order and distinct parameter variables, including supplied-p variables.
+Aux variables may shadow earlier bindings, including preceding aux variables.
+Implicit external names are interned keyword symbols; explicit external names may be any symbol, including =nil= and =t=.
+Duplicate external keyword names are diagnosed separately from duplicate variable names.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::884459e1-a7f4-4807-812d-282564d677a2]] :lines 2- :src cpp :end "884459e1-a7f4-4807-812d-282564d677a2 end"
+
+All argument forms have already run left to right when binding starts, including values of repeated keys that binding will ignore.
+After positional parameters, the binder validates an even keyword tail and binds the rest variable to the entire remaining argument list.
+Keyword lookup selects the leftmost match.
+Unknown names are accepted when the lambda list allows them or the leftmost call-site =:allow-other-keys= value is true; =:allow-other-keys= itself is always recognized.
+The existing parameter frame runs omitted keyword defaults and sequential aux initializers in the progressively extended callee environment.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::1823f249-cc21-4e8d-b9f3-6da0c78da9e2]] :lines 2- :src cpp :end "1823f249-cc21-4e8d-b9f3-6da0c78da9e2 end"
+
+The parameter capacity and default machine call-argument capacity are 64, above ANSI's minimum bound of 50.
+The parameter count includes required, optional, rest, keyword and aux specifications; supplied-p variables have separate name storage, enough for every initialized parameter to carry one.
+The convenience conformance driver retains its smaller reader-list and core-child defaults; callers testing larger forms configure that storage explicitly.
+Tests exercise 50 required arguments and 50 optional, keyword and aux parameters, and diagnose capacity overflow.
+This is an ordinary-lambda-list claim; macro lambda lists remain with C5c.
+The C2b corpus has 35 scalar results and 20 error outcomes checked with SBCL 2.2.9.debian.
 
 ** The interned symbol table survives into the runtime program
 

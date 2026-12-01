@@ -95,3 +95,22 @@ TEST_CASE("CorpusTest - OptionalAndRest") {
                               CHECK(satisfies(c));
                           });
 }
+
+namespace {
+template <std::size_t Index>
+constexpr bool verified_keyword_case = [] {
+    static_assert(satisfies(smd::cl::conformance::keyword_aux[Index]));
+    return true;
+}();
+} // namespace
+static_assert([]<std::size_t... Indices>(std::index_sequence<Indices...>) {
+    return (verified_keyword_case<Indices> && ...);
+}(std::make_index_sequence<smd::cl::conformance::keyword_aux.size()>{}));
+
+TEST_CASE("CorpusTest - KeywordAndAux") {
+    std::ranges::for_each(smd::cl::conformance::keyword_aux, [](auto const &c) {
+        INFO(c.name);
+        INFO(c.source);
+        CHECK(satisfies(c));
+    });
+}

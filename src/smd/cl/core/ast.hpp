@@ -28,7 +28,7 @@ inline constexpr int max_string_chars = 128;
 /// A constant rather than a template parameter, for the same reason
 /// @ref max_string_chars is one: a lambda's parameter list is storage
 /// inside a node, and decision D14 keeps capacities out of type identity.
-inline constexpr int max_lambda_params = 16;
+inline constexpr int max_lambda_params = 64;
 
 /// A fixnum literal in the elaborated core.
 struct core_fixnum {
@@ -191,15 +191,21 @@ struct core_cons {
 
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07
 // 4e0247ba-930a-4f0c-9be3-4a3b67cb99b5
-/// An optional parameter; initializer names a lambda child, or -1 for NIL.
-struct optional_parameter {
+// 626808de-25c7-42e6-a568-55875b5f7aa5
+/// Binding phases following required parameters in an ordinary lambda list.
+enum class parameter_kind { optional, keyword, auxiliary };
+
+/// Initializer names a lambda child, or -1 for NIL.
+struct lambda_parameter {
     symbol::symbol_id name{};
     symbol::symbol_id supplied{};
     int initializer = -1;
+    parameter_kind kind = parameter_kind::optional;
+    symbol::symbol_id keyword{}; ///< External name, for keyword parameters.
 
     // HIDDEN FRIEND
-    friend constexpr auto operator==(optional_parameter const &,
-                                     optional_parameter const &)
+    friend constexpr auto operator==(lambda_parameter const &,
+                                     lambda_parameter const &)
         -> bool = default;
 };
 
@@ -212,14 +218,18 @@ struct optional_parameter {
 struct core_lambda {
     foundation::static_vector<symbol::symbol_id, max_lambda_params>
         params{}; ///< Required parameter names, left to right.
-    foundation::static_vector<optional_parameter, max_lambda_params>
-        optional{};           ///< Optional parameters, in binding order.
+    foundation::static_vector<lambda_parameter, max_lambda_params>
+        bindings{}; ///< Optional, keyword and aux parameters, in binding order.
+    int optional_count = 0;
+    bool has_key = false;
+    bool allow_other_keys = false;
     symbol::symbol_id rest{}; ///< Invalid when there is no rest parameter.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_lambda const &, core_lambda const &)
         -> bool = default;
 };
+// 626808de-25c7-42e6-a568-55875b5f7aa5 end
 // 4e0247ba-930a-4f0c-9be3-4a3b67cb99b5 end
 
 /// Installs its one child — a @ref core_lambda — in a symbol's function
