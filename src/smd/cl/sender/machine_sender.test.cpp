@@ -254,3 +254,21 @@ TEST_CASE("MachineSenderTest - KeywordDefaultMayTransferControl") {
     REQUIRE(completed.is_value());
     CHECK(completed.as_value() == value{value_fixnum{7}});
 }
+
+TEST_CASE("MachineSenderTest - LexicalAssignmentUsesSharedLocations") {
+    compiled prog = compile_source(
+        "(let ((x 1)) (let ((f (lambda () x))) (setq x 9) (funcall f)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{9}});
+}
+
+TEST_CASE("MachineSenderTest - UnwindingAnAssignmentDoesNotStore") {
+    compiled prog = compile_source(
+        "(let ((x 1)) (+ (block out (setq x (return-from out 7))) x))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{8}});
+}

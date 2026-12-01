@@ -18,9 +18,11 @@
 #include <smd/cl/symbol/symbol_table.hpp>
 
 #include <algorithm>
+#include <iterator>
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 
@@ -209,6 +211,8 @@ enum class node_role : unsigned char {
     evaluate,       ///< An expression position.
     quote_datum,    ///< Literal data.
     function_name,  ///< FUNCTION operand: symbol or lambda expression.
+    binding_list,   ///< LET binding syntax.
+    binding_spec,   ///< One LET binding and its optional initializer.
     lambda_list,    ///< Parameter syntax, with initializer subforms.
     parameter_spec, ///< A parameter name or initialized specification.
     operator_name   ///< The head of a compound form, consumed by its parent.
@@ -216,16 +220,19 @@ enum class node_role : unsigned char {
 
 /// Which form a compound datum in @ref node_role::evaluate denotes.
 enum class form_kind : unsigned char {
-    call,        ///< An ordinary function call.
-    conditional, ///< `if`.
-    sequence,    ///< `progn`.
-    quotation,   ///< `quote`.
-    definition,  ///< `defun`.
-    named_block, ///< `block`.
-    block_exit,  ///< `return-from`.
-    protection,  ///< `unwind-protect`.
-    lambda,      ///< Anonymous function.
-    function     ///< FUNCTION special operator.
+    call,                ///< An ordinary function call.
+    conditional,         ///< `if`.
+    sequence,            ///< `progn`.
+    quotation,           ///< `quote`.
+    definition,          ///< `defun`.
+    named_block,         ///< `block`.
+    block_exit,          ///< `return-from`.
+    protection,          ///< `unwind-protect`.
+    lambda,              ///< Anonymous function.
+    function,            ///< FUNCTION special operator.
+    parallel_bindings,   ///< LET.
+    sequential_bindings, ///< LET*.
+    assignment           ///< SETQ.
 };
 
 // 20b081ea-5806-495c-8476-d89fee98acdc
@@ -253,6 +260,8 @@ struct child_roles {
     case form_kind::quotation:
         return child_roles{0, node_role::quote_datum};
     case form_kind::lambda:
+    case form_kind::parallel_bindings:
+    case form_kind::sequential_bindings:
         return child_roles{1, node_role::evaluate};
     case form_kind::function:
         return child_roles{0, node_role::function_name};
@@ -265,6 +274,7 @@ struct child_roles {
     case form_kind::conditional:
     case form_kind::sequence:
     case form_kind::protection:
+    case form_kind::assignment:
         break;
     }
     return child_roles{0, node_role::evaluate};
@@ -283,6 +293,9 @@ struct node_plan {
 /// The special operators this elaborator recognizes, resolved to ids once
 /// per elaboration so that recognition is id comparison (decision D12).
 struct operator_ids {
+    symbol::symbol_id let{};
+    symbol::symbol_id let_star{};
+    symbol::symbol_id setq{};
     symbol::symbol_id lambda{};      ///< `LAMBDA`.
     symbol::symbol_id function{};    ///< `FUNCTION`.
     symbol::symbol_id quote{};       ///< `QUOTE`.
@@ -298,7 +311,10 @@ struct operator_ids {
 template <class SymbolTable>
 [[nodiscard]] constexpr auto resolve_operators(SymbolTable const &symbols)
     -> operator_ids {
-    return operator_ids{find_or_invalid(symbols, "LAMBDA"),
+    return operator_ids{find_or_invalid(symbols, "LET"),
+                        find_or_invalid(symbols, "LET*"),
+                        find_or_invalid(symbols, "SETQ"),
+                        find_or_invalid(symbols, "LAMBDA"),
                         find_or_invalid(symbols, "FUNCTION"),
                         find_or_invalid(symbols, "QUOTE"),
                         find_or_invalid(symbols, "IF"),
@@ -331,6 +347,15 @@ head_symbol(lowered_tree<MaxNodes, MaxList> const &tree,
     -> form_kind {
     if (!head.valid()) {
         return form_kind::call;
+    }
+    if (head == operators.let) {
+        return form_kind::parallel_bindings;
+    }
+    if (head == operators.let_star) {
+        return form_kind::sequential_bindings;
+    }
+    if (head == operators.setq) {
+        return form_kind::assignment;
     }
     if (head == operators.lambda) {
         return form_kind::lambda;
@@ -389,6 +414,10 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
         // Nothing below an unreached node; and a compound in head position
         // is diagnosed rather than descended into.
         return node_role::unreachable;
+    case node_role::binding_list:
+        return node_role::binding_spec;
+    case node_role::binding_spec:
+        return link.ordinal == 1 ? node_role::evaluate : node_role::unreachable;
     case node_role::lambda_list:
         return tree.is_leaf(index) ? node_role::unreachable
                                    : node_role::parameter_spec;
@@ -418,6 +447,15 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
             return node_role::evaluate;
         }
         return node_role::operator_name;
+    }
+    if ((parent_plan.form == form_kind::parallel_bindings ||
+         parent_plan.form == form_kind::sequential_bindings) &&
+        link.ordinal == 1) {
+        return node_role::binding_list;
+    }
+    if (parent_plan.form == form_kind::assignment) {
+        return link.ordinal % 2 == 0 ? node_role::evaluate
+                                     : node_role::unreachable;
     }
     if ((parent_plan.form == form_kind::lambda && link.ordinal == 1) ||
         (parent_plan.form == form_kind::definition && link.ordinal == 2)) {
@@ -1132,6 +1170,171 @@ emit_lambda(Ctx &ctx, typename Ctx::source_children const &source_children,
 }
 // 50138b42-e420-48f2-8619-2900be92715c end
 
+// f1012fb6-74ae-42be-b676-32575806d919
+/// Local binding syntax, paired with its synthesized initializer indices.
+template <class Children>
+struct local_bindings {
+    foundation::static_vector<symbol::symbol_id, core::max_lambda_params>
+        names{};
+    Children initializers{};
+};
+
+template <class Ctx>
+[[nodiscard]] constexpr auto read_local_bindings(Ctx const &ctx, int index,
+                                                 bool sequential)
+    -> foundation::result<local_bindings<typename Ctx::out_children>> {
+    using bindings = local_bindings<typename Ctx::out_children>;
+    if (ctx.source.is_leaf(index) &&
+        std::holds_alternative<core::core_nil>(ctx.source.leaf(index))) {
+        return bindings{};
+    }
+    if (ctx.source.is_leaf(index) ||
+        ctx.source.branch(index).tag != reader::datum_branch::list) {
+        return foundation::parse_error{{}, "local bindings must be a list"};
+    }
+    return foundation::fold_left_short(
+        ctx.source.branch(index).children, bindings{},
+        [&](bindings result, int child) -> foundation::result<bindings> {
+            auto name = name_at(ctx, child);
+            if (!ctx.source.is_leaf(child)) {
+                auto const &spec = ctx.source.branch(child);
+                if (spec.tag != reader::datum_branch::list ||
+                    spec.children.empty() || spec.children.size() > 2) {
+                    return foundation::parse_error{{},
+                                                   "malformed local binding"};
+                }
+                name = name_at(ctx, spec.children[0]);
+            }
+            if (!name.valid()) {
+                return foundation::parse_error{
+                    {}, "a local variable must be a variable name"};
+            }
+            if (!sequential &&
+                std::ranges::find(result.names, name) != result.names.end()) {
+                return foundation::parse_error{{},
+                                               "duplicate local variable name"};
+            }
+            if (result.names.size() >= result.names.capacity() ||
+                result.initializers.size() >=
+                    result.initializers.capacity() - 1) {
+                return foundation::parse_error{{}, "too many local bindings"};
+            }
+            auto const init = std::ranges::find(ctx.initializers, child,
+                                                &std::pair<int, int>::first);
+            if (init == ctx.initializers.end() || init->second < 0) {
+                return foundation::parse_error{{}, "missing local initializer"};
+            }
+            result.names.push_back(name);
+            result.initializers.push_back(init->second);
+            return result;
+        });
+}
+
+/// LET uses arguments evaluated in the caller's scope; LET* uses aux bindings.
+/// The parallel call keeps its callable last so init leaves precede body
+/// leaves.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_local_bindings(Ctx &ctx,
+                    typename Ctx::source_children const &source_children,
+                    typename Ctx::source_children const &children,
+                    bool sequential) -> foundation::result<int> {
+    if (source_children.size() < 2) {
+        return foundation::parse_error{{}, "let takes a binding list"};
+    }
+    return foundation::and_then(
+        read_local_bindings(ctx, source_children[1], sequential),
+        [&](local_bindings<typename Ctx::out_children> bindings) {
+            return foundation::and_then(
+                collect_emitted<typename Ctx::out_children>(children, 2),
+                [&](typename Ctx::out_children body) {
+                    return foundation::and_then(
+                        add_branch_checked(ctx,
+                                           core::core_tag{core::core_progn{}},
+                                           std::move(body)),
+                        [&](int sequence) -> foundation::result<int> {
+                            core::core_lambda lambda;
+                            typename Ctx::out_children lambda_children;
+                            if (sequential) {
+                                lambda = std::ranges::fold_left(
+                                    bindings.names, core::core_lambda{},
+                                    [](core::core_lambda tag,
+                                       symbol::symbol_id name) {
+                                        int const ordinal = tag.bindings.size();
+                                        tag.bindings.push_back(
+                                            core::lambda_parameter{
+                                                name,
+                                                {},
+                                                ordinal,
+                                                core::parameter_kind::auxiliary,
+                                                {}});
+                                        return tag;
+                                    });
+                                lambda_children = bindings.initializers;
+                            } else {
+                                lambda.params = bindings.names;
+                            }
+                            lambda_children.push_back(sequence);
+                            return foundation::and_then(
+                                add_branch_checked(ctx, core::core_tag{lambda},
+                                                   std::move(lambda_children)),
+                                [&](int function) {
+                                    typename Ctx::out_children call =
+                                        sequential
+                                            ? typename Ctx::out_children{}
+                                            : bindings.initializers;
+                                    call.push_back(function);
+                                    return add_branch_checked(
+                                        ctx,
+                                        core::core_tag{
+                                            core::core_invoke{!sequential}},
+                                        std::move(call));
+                                });
+                        });
+                });
+        });
+}
+
+/// Each SETQ pair becomes one assignment, sequenced for the final value.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_assignments(Ctx &ctx, typename Ctx::source_children const &source_children,
+                 typename Ctx::source_children const &children)
+    -> foundation::result<int> {
+    if (source_children.size() % 2 == 0) {
+        return foundation::parse_error{{}, "setq takes name/value pairs"};
+    }
+    auto const pairs = std::views::zip(source_children, children) |
+                       std::views::drop(1) | std::views::chunk(2);
+    auto const assignments = foundation::fold_left_short(
+        pairs, typename Ctx::out_children{},
+        [&](typename Ctx::out_children result, auto const &pair)
+            -> foundation::result<typename Ctx::out_children> {
+            auto const name = name_at(ctx, std::get<0>(*pair.begin()));
+            int const expression = std::get<1>(*std::next(pair.begin()));
+            if (!name.valid() || expression < 0) {
+                return foundation::parse_error{{},
+                                               "setq requires a variable name"};
+            }
+            if (result.size() >= result.capacity()) {
+                return foundation::parse_error{{}, "too many assignments"};
+            }
+            return foundation::fmap(
+                [&](int assignment) {
+                    result.push_back(assignment);
+                    return result;
+                },
+                emit_wrapper(ctx, core::core_tag{core::core_assign{name}},
+                             expression));
+        });
+    return foundation::and_then(
+        assignments, [&](typename Ctx::out_children result) {
+            return add_branch_checked(ctx, core::core_tag{core::core_progn{}},
+                                      std::move(result));
+        });
+}
+// f1012fb6-74ae-42be-b676-32575806d919 end
+
 /// Emits `(block name form...)`, the source form.
 template <class Ctx>
 [[nodiscard]] constexpr auto
@@ -1202,6 +1405,12 @@ emit_compound(Ctx &ctx, node_plan const &plan,
         return add_leaf_checked(ctx, core::core_leaf{core::core_nil{}});
     }
     switch (plan.form) {
+    case form_kind::parallel_bindings:
+        return emit_local_bindings(ctx, source_children, children, false);
+    case form_kind::sequential_bindings:
+        return emit_local_bindings(ctx, source_children, children, true);
+    case form_kind::assignment:
+        return emit_assignments(ctx, source_children, children);
     case form_kind::lambda:
         return emit_lambda(ctx, source_children, children);
     case form_kind::function:
@@ -1282,6 +1491,25 @@ emit_node(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
     case node_role::unreachable:
     case node_role::operator_name:
         return -1;
+    case node_role::binding_list:
+        return -1;
+    case node_role::binding_spec: {
+        auto const initializer =
+            !tree.is_leaf(index) &&
+                    tree.branch(index).tag == reader::datum_branch::list &&
+                    std::get<typename Ctx::source_branch>(node)
+                            .children.size() >= 2
+                ? foundation::result<int>{std::get<typename Ctx::source_branch>(
+                                              node)
+                                              .children[1]}
+                : add_leaf_checked(ctx, core::core_leaf{core::core_nil{}});
+        return foundation::fmap(
+            [&](int emitted) {
+                ctx.initializers.push_back({index, emitted});
+                return -1;
+            },
+            initializer);
+    }
     case node_role::lambda_list:
         return -1;
     case node_role::parameter_spec:

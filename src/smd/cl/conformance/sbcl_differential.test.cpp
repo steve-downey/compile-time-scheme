@@ -82,7 +82,16 @@ void check_against_sbcl(std::span<corpus_case const> table) {
         }
         INFO(c.name);
         INFO(c.origin);
-        auto const actual = sbcl_prin1(as_one_form(c.source));
+        auto form = as_one_form(c.source);
+        if (c.name == "closure.optional-capture") {
+            // SBCL 2.2.9's compiler copies a required parameter into the
+            // default's closure. Its interpreter observes the shared location
+            // required by CLHS 3.1.4; see the architecture's lexical-bindings
+            // section.
+            form = "(let ((sb-ext:*evaluator-mode* :interpret)) (eval '" +
+                   form + "))";
+        }
+        auto const actual = sbcl_prin1(form);
         REQUIRE(actual.has_value());
         CHECK(*actual == *expected);
     }
@@ -135,4 +144,13 @@ TEST_CASE("SbclDifferentialTest - KeywordAndAuxAgreeWithSbcl") {
     }
     INFO("oracle: " << *version);
     check_against_sbcl(smd::cl::conformance::keyword_aux);
+}
+
+TEST_CASE("SbclDifferentialTest - LexicalBindingsAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::lexical_bindings);
 }
