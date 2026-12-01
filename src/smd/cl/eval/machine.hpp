@@ -17,6 +17,7 @@
 #include <smd/cl/symbol/symbol_id.hpp>
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <utility>
@@ -35,7 +36,7 @@ struct limits {
     int string_chars = 512; ///< Characters across all string objects.
     int closures = 32;      ///< Closures.
     int frames = 256;       ///< Continuation frames: the recursion depth.
-    int call_args = 16;     ///< Arguments to any one call.
+    int call_args = 64;     ///< Arguments to any one call.
     int steps = 200000;     ///< Machine steps before the budget is spent.
 
     // HIDDEN FRIEND
@@ -78,7 +79,7 @@ struct k_arguments {
         collected{}; ///< Subform values so far, left to right.
 };
 
-/// Waiting for an optional initializer, or an already-supplied argument.
+/// Waiting for a parameter initializer, or an already-supplied argument.
 /// Keeping binding in a frame lets defaults call Lisp functions or unwind.
 template <int MaxArgs>
 struct k_parameters {
@@ -86,6 +87,7 @@ struct k_parameters {
     lexical_scope env{};
     foundation::static_vector<value, MaxArgs> args{};
     int next = 0;
+    bool tail_bound = false;
 };
 
 /// Waiting for a block's body, ready to catch an unwind aimed at this name.
@@ -256,8 +258,20 @@ class machine {
     /// Enters the closure @p ref with @p args bound to its parameters.
     constexpr auto enter_closure(closure_ref ref, arg_list const &args) -> void;
 
-    /// Schedules one optional initializer, or enters the fully bound body.
+    /// Schedules one parameter initializer, or enters the fully bound body.
     constexpr auto bind_next(k_params state) -> void;
+    [[nodiscard]] constexpr auto find_keyword(arg_list const &args, int first,
+                                              symbol::symbol_id keyword) const
+        -> std::optional<value>;
+    [[nodiscard]] constexpr auto
+    validate_keywords(core::core_lambda const &lambda,
+                      arg_list const &args) const -> foundation::result<bool>;
+    [[nodiscard]] constexpr auto
+    parameter_argument(k_params const &state,
+                       core::lambda_parameter const &parameter) const
+        -> std::optional<value>;
+    [[nodiscard]] constexpr auto bind_argument_tail(k_params const &state)
+        -> foundation::result<value>;
 
     /// Returns @p env extended by binding @p params to @p args pairwise.
     [[nodiscard]] constexpr auto bind_parameters(
@@ -508,9 +522,9 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         }
         auto const &lambda =
             std::get<core::core_lambda>(self->program_.branch(state.node).tag);
-        auto const &parameter = lambda.optional[state.next];
+        auto const &parameter = lambda.bindings[state.next];
         bool const supplied =
-            lambda.params.size() + state.next < state.args.size();
+            self->parameter_argument(state, parameter).has_value();
         auto const bound = foundation::and_then(
             environment::extend(self->store_, state.env.variables,
                                 parameter.name, self->pending_.as_value()),
@@ -943,8 +957,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::enter_closure(
         return;
     }
     if (args.size() < lambda->params.size() ||
-        (!lambda->rest.valid() &&
-         args.size() > lambda->params.size() + lambda->optional.size())) {
+        (!lambda->rest.valid() && !lambda->has_key &&
+         args.size() > lambda->params.size() + lambda->optional_count)) {
         complete(
             outcome{foundation::parse_error{{}, "wrong number of arguments"}});
         return;
@@ -961,24 +975,128 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::enter_closure(
 // 7fb628ca-8a1d-4af4-ac88-3a05726e237f end
 
 // 485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b
+// 1823f249-cc21-4e8d-b9f3-6da0c78da9e2
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::find_keyword(
+    arg_list const &args, int first, symbol::symbol_id keyword) const
+    -> std::optional<value> {
+    auto const pairs = args | std::views::drop(first) | std::views::chunk(2);
+    auto const found = std::ranges::find_if(pairs, [&](auto const &pair) {
+        return is_symbol(*pair.begin(), keyword);
+    });
+    if (found == pairs.end()) {
+        return std::nullopt;
+    }
+    auto const pair = *found;
+    return *std::next(pair.begin());
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::validate_keywords(
+    core::core_lambda const &lambda, arg_list const &args) const
+    -> foundation::result<bool> {
+    if (!lambda.has_key) {
+        return true;
+    }
+    int const first =
+        std::min(args.size(), lambda.params.size() + lambda.optional_count);
+    if ((args.size() - first) % 2 != 0) {
+        return foundation::parse_error{{}, "odd number of keyword arguments"};
+    }
+    auto const allow_id = symbols_.find(":ALLOW-OTHER-KEYS");
+    auto const allowed = allow_id ? find_keyword(args, first, *allow_id)
+                                  : std::optional<value>{};
+    if (lambda.allow_other_keys || (allowed && !is_false(*allowed, known_))) {
+        return true;
+    }
+    auto const pairs = args | std::views::drop(first) | std::views::chunk(2);
+    bool const recognized = std::ranges::all_of(pairs, [&](auto const &pair) {
+        auto const &name = *pair.begin();
+        return (allow_id && is_symbol(name, *allow_id)) ||
+               std::ranges::any_of(lambda.bindings, [&](auto const &parameter) {
+                   return parameter.kind == core::parameter_kind::keyword &&
+                          is_symbol(name, parameter.keyword);
+               });
+    });
+    if (!recognized) {
+        return foundation::parse_error{{}, "unrecognized keyword argument"};
+    }
+    return true;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::parameter_argument(
+    k_params const &state, core::lambda_parameter const &parameter) const
+    -> std::optional<value> {
+    auto const &lambda =
+        std::get<core::core_lambda>(program_.branch(state.node).tag);
+    if (parameter.kind == core::parameter_kind::optional) {
+        int const index = lambda.params.size() + state.next;
+        return index < state.args.size()
+                   ? std::optional<value>{state.args[index]}
+                   : std::nullopt;
+    }
+    if (parameter.kind == core::parameter_kind::keyword) {
+        return find_keyword(state.args,
+                            lambda.params.size() + lambda.optional_count,
+                            parameter.keyword);
+    }
+    return std::nullopt;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_argument_tail(
+    k_params const &state) -> foundation::result<value> {
+    auto const &lambda =
+        std::get<core::core_lambda>(program_.branch(state.node).tag);
+    return foundation::and_then(
+        validate_keywords(lambda, state.args),
+        [&](bool) -> foundation::result<value> {
+            if (!lambda.rest.valid()) {
+                return state.env.variables;
+            }
+            auto const rest = foundation::fold_left_short(
+                state.args |
+                    std::views::drop(lambda.params.size() +
+                                     lambda.optional_count) |
+                    std::views::reverse,
+                nil_value(known_), [this](value tail, value const &head) {
+                    return store_.cons(head, std::move(tail));
+                });
+            return foundation::and_then(rest, [&](value const &list) {
+                return environment::extend(store_, state.env.variables,
+                                           lambda.rest, list);
+            });
+        });
+}
+
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_next(k_params state)
     -> void {
     auto const &definition = program_.branch(state.node);
     auto const &lambda = std::get<core::core_lambda>(definition.tag);
-    if (state.next < lambda.optional.size()) {
-        auto const &parameter = lambda.optional[state.next];
-        int const argument = lambda.params.size() + state.next;
+    if (!state.tail_bound && state.next >= lambda.optional_count) {
+        auto const scope = bind_argument_tail(state);
+        if (!scope.has_value()) {
+            complete(outcome{scope.error()});
+            return;
+        }
+        state.env.variables = scope.value();
+        state.tail_bound = true;
+    }
+    if (state.next < lambda.bindings.size()) {
+        auto const &parameter = lambda.bindings[state.next];
         if (parameter.initializer < -1 ||
             parameter.initializer >= definition.children.size() - 1) {
             malformed();
             return;
         }
+        auto const supplied = parameter_argument(state, parameter);
         if (!push(frame{state})) {
             return;
         }
-        if (argument < state.args.size()) {
-            complete(outcome{state.args[argument]});
+        if (supplied) {
+            complete(outcome{*supplied});
         } else if (parameter.initializer >= 0) {
             go_to(definition.children[parameter.initializer], state.env);
         } else {
@@ -986,30 +1104,9 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_next(k_params state)
         }
         return;
     }
-    auto const scope = [&]() -> foundation::result<value> {
-        if (!lambda.rest.valid()) {
-            return state.env.variables;
-        }
-        auto const rest = foundation::fold_left_short(
-            state.args |
-                std::views::drop(lambda.params.size() +
-                                 lambda.optional.size()) |
-                std::views::reverse,
-            nil_value(known_), [this](value tail, value const &head) {
-                return store_.cons(head, std::move(tail));
-            });
-        return foundation::and_then(rest, [&](value const &list) {
-            return environment::extend(store_, state.env.variables, lambda.rest,
-                                       list);
-        });
-    }();
-    if (!scope.has_value()) {
-        complete(outcome{scope.error()});
-        return;
-    }
-    state.env.variables = scope.value();
     go_to(definition.children[definition.children.size() - 1], state.env);
 }
+// 1823f249-cc21-4e8d-b9f3-6da0c78da9e2 end
 // 485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b end
 
 template <limits Limits, class CoreTree, class SymbolTable>

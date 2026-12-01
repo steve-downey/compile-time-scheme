@@ -51,3 +51,13 @@ Defaults execute in the partially bound callee environment through machine conti
 The original required-only restriction is removed for this prefix.
 `&key`, `&allow-other-keys`, `&aux` and the parameter/argument capacity review remain for C2b; macro lambda lists remain for C5c.
 The record remains open for those remaining forms.
+
+## 2026-12-01 — C2b disposition: ordinary lambda lists implemented
+
+Ordinary lambda lists now support `&key`, explicit external keyword names, supplied-p variables, `&allow-other-keys` and sequential `&aux`, in addition to C2a's optional/rest prefix.
+One binder handles named functions, lambdas, `funcall` and `apply`.
+Keyword validation covers repeated arguments, unknown names, odd tails and the leftmost call-site `:allow-other-keys` value.
+Aux variables may shadow earlier variables.
+The parameter and default call-argument capacities are now 64; tests configure reader/core storage explicitly to exercise 50-parameter forms.
+DIV-0024 is closed for ordinary lambda lists.
+Macro lambda lists, destructuring, `&whole` and `&environment` remain outside this claim and belong to C5c.

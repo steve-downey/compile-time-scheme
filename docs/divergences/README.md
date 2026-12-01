@@ -64,7 +64,7 @@ Five classes:
 | DIV-0021 | same-named inner exit scope shadows permanently | `defect` | ANSI-nonconforming, and the environment grows without bound in a loop; needs D13 |
 | DIV-0022 | reader has no dotted-pair consing-dot syntax | `scope-decision` | deferred by the pivot's D6; carried into R3 unreopened; bit during R6 |
 | DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | ANSI-nonconforming; needs an elaborator ordering fix, forced by iteration macros |
-| DIV-0024 | ordinary keyword/aux and macro lambda lists remain | `scope-decision` | C2a implements optional/rest; C2b and C5c own the remainder |
+| DIV-0024 | ordinary lambda lists implemented; macro lists remain | `scope-decision` | ordinary lists closed by C2b; macro lists belong to C5c |
 | DIV-0025 | `lambda`/`#'f`/`funcall`/`apply` not executable | `scope-decision` | C1 implements the direct-language channel; see the dated disposition for the sender result-ownership limit |
 | DIV-0026 | GCC trunk r16-8246 misfolds memchr-lowered `find` | `toolchain` | GCC defect; keep the predicate-search workaround in `reader/number.hpp` |
 | DIV-0027 | elaborator/evaluator diagnostics carry no source position | `scope-decision` | needs a position/span column on `tagged_tree`; reader and foundation work |

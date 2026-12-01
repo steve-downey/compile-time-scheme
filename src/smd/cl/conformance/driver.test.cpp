@@ -13,7 +13,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <optional>
+#include <ranges>
+#include <string>
 #include <string_view>
 #include <variant>
 
@@ -208,4 +211,110 @@ TEST_CASE("DriverTest - ParameterBindingObeysMachineLimits") {
 }
 TEST_CASE("DriverTest - ReturnedRestListsOwnTheirStorage") {
     CHECK(returned_rest_lists_own_their_storage());
+}
+
+namespace {
+constexpr auto numbered_terms(std::string_view prefix, int count)
+    -> std::string {
+    return std::ranges::fold_left(std::views::iota(0, count), std::string{},
+                                  [prefix](std::string text, int n) {
+                                      text += ' ';
+                                      text += prefix;
+                                      text += static_cast<char>('0' + n / 10);
+                                      text += static_cast<char>('0' + n % 10);
+                                      return text;
+                                  });
+}
+
+constexpr auto initialized_terms(std::string_view marker, int count)
+    -> std::string {
+    return std::ranges::fold_left(std::views::iota(0, count),
+                                  std::string{marker},
+                                  [](std::string text, int n) {
+                                      text += " (p";
+                                      text += static_cast<char>('0' + n / 10);
+                                      text += static_cast<char>('0' + n % 10);
+                                      text += ' ';
+                                      text += static_cast<char>('0' + n / 10);
+                                      text += static_cast<char>('0' + n % 10);
+                                      text += ')';
+                                      return text;
+                                  });
+}
+
+constexpr auto wide_program_yields(std::string_view source, int expected)
+    -> bool {
+    auto const report =
+        evaluate_program<smd::cl::eval::limits{}, 192, 64, 96, 64, 192, 1024>(
+            source);
+    return report.how.is_value() &&
+           report.how.as_value() ==
+               smd::cl::eval::value{value_fixnum{expected}};
+}
+
+constexpr auto fifty_required_parameters_work() -> bool {
+    auto const source = "((lambda (" + numbered_terms("p", 50) +
+                        ") (+ p00 p49))" + numbered_terms("", 50) + ")";
+    return wide_program_yields(source, 49);
+}
+constexpr auto fifty_optional_parameters_work() -> bool {
+    return wide_program_yields(
+        "((lambda (" + initialized_terms("&optional", 50) + ") p49))", 49);
+}
+constexpr auto fifty_keyword_parameters_work() -> bool {
+    return wide_program_yields(
+        "((lambda (" + initialized_terms("&key", 50) + ") p49))", 49);
+}
+constexpr auto fifty_aux_parameters_work() -> bool {
+    return wide_program_yields(
+        "((lambda (" + initialized_terms("&aux", 50) + ") p49))", 49);
+}
+
+constexpr auto ordinary_lambda_capacity_overflows_are_diagnosed() -> bool {
+    auto const too_many_parameters =
+        "(lambda (" + numbered_terms("p", 65) + ") 0)";
+    auto const parameters =
+        evaluate_program<smd::cl::eval::limits{}, 192, 80, 96, 80, 192, 1024>(
+            too_many_parameters);
+    auto const too_many_arguments = "(+" + numbered_terms("", 65) + ")";
+    auto const arguments =
+        evaluate_program<smd::cl::eval::limits{}, 192, 80, 96, 80, 192, 1024>(
+            too_many_arguments);
+    return parameters.how.is_error() &&
+           parameters.how.as_error().message ==
+               std::string_view{"too many parameters"} &&
+           arguments.how.is_error() &&
+           arguments.how.as_error().message ==
+               std::string_view{"too many arguments in one call"};
+}
+
+constexpr auto keyword_aux_binding_obeys_limits() -> bool {
+    using smd::cl::eval::limits;
+    return error_is<limits{.cells = 0}>("((lambda (&key x) x))",
+                                        "heap is full") &&
+           error_is<limits{.cells = 0}>("((lambda (&aux x) x))",
+                                        "heap is full") &&
+           error_is<limits{.frames = 8}>("(defun f (&key (x (f))) x) (f)",
+                                         "control stack overflow") &&
+           error_is<limits{.steps = 80}>("(defun f (&aux (x (f))) x) (f)",
+                                         "evaluation step limit exceeded");
+}
+} // namespace
+
+static_assert(fifty_required_parameters_work());
+static_assert(fifty_optional_parameters_work());
+static_assert(fifty_keyword_parameters_work());
+static_assert(fifty_aux_parameters_work());
+static_assert(keyword_aux_binding_obeys_limits());
+static_assert(ordinary_lambda_capacity_overflows_are_diagnosed());
+
+TEST_CASE("DriverTest - OrdinaryLambdaListsMeetAnsiMinimumParameterCounts") {
+    CHECK(fifty_required_parameters_work());
+    CHECK(fifty_optional_parameters_work());
+    CHECK(fifty_keyword_parameters_work());
+    CHECK(fifty_aux_parameters_work());
+}
+TEST_CASE("DriverTest - KeywordAndAuxBindingObeysLimits") {
+    CHECK(keyword_aux_binding_obeys_limits());
+    CHECK(ordinary_lambda_capacity_overflows_are_diagnosed());
 }
