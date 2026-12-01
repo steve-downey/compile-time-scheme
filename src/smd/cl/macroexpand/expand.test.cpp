@@ -170,3 +170,35 @@ TEST_CASE("ExpandTest - RewriteAndStorageLimits") {
     CHECK(capacity_and_rewrite_failures_are_diagnosed());
     CHECK(list_and_symbol_storage_failures_are_diagnosed());
 }
+
+namespace {
+constexpr auto backquote_limits_and_data() -> bool {
+    table symbols;
+    auto const input =
+        smd::cl::reader::read<64, 16>("`(1 ,x ,@xs . ,tail)", symbols);
+    auto const zero = smd::cl::macroexpand::expand<256>(input.value(), symbols,
+                                                        {.rewrites = 0});
+    auto const small = smd::cl::macroexpand::expand<12>(input.value(), symbols);
+    auto const good = smd::cl::macroexpand::expand<256>(input.value(), symbols);
+    auto const vector = smd::cl::reader::read<64, 16>("`#(1 ,x)", symbols);
+    auto const unsupported =
+        smd::cl::macroexpand::expand<128>(vector.value(), symbols);
+    auto const quoted = smd::cl::reader::read<64, 16>("'`(,x)", symbols);
+    auto const data =
+        smd::cl::macroexpand::expand<128>(quoted.value(), symbols);
+    auto const combined =
+        smd::cl::reader::read<64, 16>("`(,(or nil x))", symbols);
+    auto const fuel = smd::cl::macroexpand::expand<256>(
+        combined.value(), symbols, {.rewrites = 1});
+    auto const narrow_input = smd::cl::reader::read<32, 1>("`(,x)", symbols);
+    auto const narrow =
+        smd::cl::macroexpand::expand<128>(narrow_input.value(), symbols);
+    return !narrow.has_value() && !zero.has_value() && !small.has_value() &&
+           good.has_value() && !unsupported.has_value() && data.has_value() &&
+           !fuel.has_value();
+}
+} // namespace
+static_assert(backquote_limits_and_data());
+TEST_CASE("ExpandTest - BackquoteLimitsAndQuotedTemplates") {
+    CHECK(backquote_limits_and_data());
+}

@@ -163,3 +163,17 @@ static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
     return (verified_base_case<smd::cl::conformance::host_conditionals, I> &&
             ...);
 }(std::make_index_sequence<smd::cl::conformance::host_conditionals.size()>{}));
+
+TEST_CASE("CorpusTest - BackquoteAndGensym") {
+    std::ranges::for_each(smd::cl::conformance::backquote_gensym,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}
+
+static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
+    return (verified_base_case<smd::cl::conformance::backquote_gensym, I> &&
+            ...);
+}(std::make_index_sequence<smd::cl::conformance::backquote_gensym.size()>{}));

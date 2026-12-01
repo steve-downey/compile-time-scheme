@@ -57,3 +57,11 @@ Appended, not edited in place, per the append-only rule for these docs.
 **Class: `defect`.**
 A nested template silently becomes literal data rather than being diagnosed, so this is a wrong answer, not a rejected program.
 Depth tracking is required work in the rebuild, not an optional extension.
+
+## Live-tree disposition (2026-12-01, C5b)
+
+Closed for list templates in `src/smd/cl`.
+Inside-out template expansion handles nested commas and splices at the appropriate depth, including double and triple commas.
+Side-effect witnesses compare semantic results with SBCL rather than implementation-dependent expansion printing.
+Dotted templates are included; vector templates remain diagnosed under DIV-0036.
+The archived iterations remain unchanged.
