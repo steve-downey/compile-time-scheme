@@ -61,3 +61,10 @@ Appended, not edited in place, per the append-only rule for these docs.
 Macro capture is a bug, not a chosen limit: a colliding user identifier is silently shadowed rather than diagnosed.
 Closes under D12 (`docs/cl-rebuild-plan.md`), which makes `gensym` an ordinary uninterned symbol.
 No test may pin the capturing behaviour.
+
+## Live-tree disposition (2026-12-01, C5b)
+
+Closed for the currently executable host-macro surface in `src/smd/cl`.
+C5a's OR temporary already uses a fresh uninterned identity; C5b adds the public GENSYM function and identity/counter/capture witnesses.
+COND and CASE join that surface in C5d and must use the same identity discipline.
+The archived iterations remain unchanged.

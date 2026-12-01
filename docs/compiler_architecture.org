@@ -221,7 +221,8 @@ The oracle wrapper evaluates the source program before printing, preserving top-
 =macroexpand::expand= transforms datum trees before either conformance-driver path elaborates them.
 A =scan_down= role pass distinguishes executable forms, literal data, function operands, ordinary lambda lists, binding lists and their initialization forms.
 Operator recognition compares resolved symbol identities.
-Quote and the currently unimplemented backquote family remain opaque.
+Ordinary quote remains opaque to host macros.
+Backquote normalization precedes that role pass, including in quoted source.
 Declarations, variable names and external keyword names are syntax rather than macro calls.
 
 #+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::55ebbb23-ce83-4066-9ca9-1f74480c9f15]] :lines 2- :src cpp :end "55ebbb23-ce83-4066-9ca9-1f74480c9f15 end"
@@ -244,6 +245,40 @@ Unchanged trees retain their original nodes and indices.
 The C5a corpus has 36 spec-derived cases: 34 scalar results and two malformed-form errors checked with SBCL 2.2.9.debian.
 Compile-time checks are instantiated per corpus case rather than aggregating a whole table into one constant evaluation.
 The scalar oracle compares values; it does not compare expansion printing or condition text.
+
+** List backquote, dotted syntax and fresh symbols
+:PROPERTIES:
+:CUSTOM_ID: e254e5b4-f864-4af1-ade7-04afc605b464
+:END:
+
+Backquote normalization runs inside-out over the datum column.
+A template scheme stops at comma operands; enclosing backquotes then quote the generated source and consume the next level of commas.
+Literal fragments retain their source index and acquire a quote only when a constructor needs an expression.
+Dynamic lists lower to =CONS= and =APPEND= calls; the latter copies proper prefixes and accepts any final cdr.
+Host macros expand afterward, so template data stays data while executable comma operands use the ordinary expression roles.
+Backquotes and host macro occurrences share rewrite fuel.
+Vector templates remain diagnosed under DIV-0036.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::e3bf205e-849b-4d62-9206-91df14e5a9ec]] :lines 2- :src cpp :end "e3bf205e-849b-4d62-9206-91df14e5a9ec end"
+
+A =dotted_list= datum stores a nonempty prefix followed by its final cdr.
+The reader recognizes only an unescaped whole-token dot and requires exactly one tail datum before the closing parenthesis.
+Quoted elaboration builds hermetic pairs from that tail.
+The datum printer flattens cons-shaped tails for canonical printing, including proper, dotted and quote-family tails.
+Reader differential cases compare those results and malformed-dot diagnostics with SBCL.
+
+#+transclude: [[file:../src/smd/cl/reader/detail/forms.hpp::8aabe5dd-401e-4c52-ae9e-07f21a7c763c]] :lines 2- :src cpp :end "8aabe5dd-401e-4c52-ae9e-07f21a7c763c end"
+
+=GENSYM= accepts no argument, a string prefix, or a nonnegative fixnum suffix (CLHS =GENSYM=).
+The default prefix is =G=; a string prefix is copied verbatim.
+Implicit suffixes read and increment the proclaimed special =*GENSYM-COUNTER*=, initialized to zero during builtin installation; explicit integer suffixes leave it alone.
+Every call allocates a new uninterned identity, even when names coincide.
+Names are copied into the symbol table's pool, with entry and character capacity checked before allocation.
+Wrong arity, invalid arguments or counters, exhausted storage and implicit-counter fixnum overflow diagnose.
+The numeric tower's existing execution limit also applies to GENSYM suffixes and counters.
+The machine intercepts GENSYM invocation because it needs the shared symbol table and heap string storage.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::c70bfa18-d14e-44d8-bd95-a7e5bed07fa1]] :lines 2- :src cpp :end "c70bfa18-d14e-44d8-bd95-a7e5bed07fa1 end"
 
 ** The interned symbol table survives into the runtime program
 

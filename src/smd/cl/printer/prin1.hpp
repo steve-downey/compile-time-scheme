@@ -25,12 +25,13 @@
 /// sufficient for comparing against an outside Common Lisp implementation,
 /// not a full ANSI printer.
 ///
-/// Deliberately **not** rendered: `|...|` multiple-escape quoting of symbol
-/// names (the reader upcases unescaped names, DIV-0001, so the common case
-/// round-trips; a name needing escapes does not, and this printer does not
-/// pretend otherwise), `*print-circle*`/`*print-level*`/`*print-length*`,
-/// packages, readtable case other than upcase, and pretty-printer layout.
-/// The quote family (`backquote`, `unquote`, `unquote_splice`) renders with
+/// Apart from the bare-dot symbol, `|...|` multiple-escape quoting of symbol
+/// names is not rendered (the reader upcases unescaped names, DIV-0001, so the
+/// common case round-trips; a name needing escapes does not, and this printer
+/// does not pretend otherwise),
+/// `*print-circle*`/`*print-level*`/`*print-length*`, packages, readtable case
+/// other than upcase, and pretty-printer layout. The quote family (`backquote`,
+/// `unquote`, `unquote_splice`) renders with
 /// `` ` ``/`,`/`,@` prefixes so the printer is total, but those three are
 /// excluded from every oracle comparison: SBCL 2.2.9 prints them as
 /// implementation-specific reader-macro objects, which ANSI permits.
@@ -38,7 +39,7 @@ namespace smd::cl::printer {
 
 /// Maximum characters one rendered datum may occupy.
 ///
-/// A provisional decision, not a load-bearing one: `foundation::cata_short`
+/// A provisional decision, not a load-bearing one: `foundation::para_short`
 /// materialises one carrier per node, so a fold over an `MaxNodes`-node tree
 /// holds `MaxNodes * max_print_chars` bytes — 32 KiB at this step's test
 /// sizes. Revisit this only if a consumer actually wants a wide tree printed
@@ -142,7 +143,9 @@ template <class SymbolTable>
                 return render_fixnum(value.value);
             } else if constexpr (std::same_as<value_type,
                                               reader::datum_symbol>) {
-                return render_verbatim(symbols.name(value.id));
+                auto const name = symbols.name(value.id);
+                return render_verbatim(name == "." ? std::string_view{"|.|"}
+                                                   : name);
             } else if constexpr (std::same_as<value_type,
                                               reader::datum_keyword>) {
                 return render_verbatim(symbols.name(value.id));
@@ -220,6 +223,9 @@ render_branch(reader::datum_branch tag,
             return render_verbatim("NIL");
         }
         return join_delimited("(", children, ")");
+    case reader::datum_branch::dotted_list:
+        return foundation::parse_error{{},
+                                       "dotted printing requires tail shape"};
     case reader::datum_branch::vector:
         return join_delimited("#(", children, ")");
     case reader::datum_branch::quote:
@@ -282,16 +288,64 @@ prin1(reader::datum_tree<MaxNodes, MaxList> const &tree,
     using layer = foundation::node_f<reader::datum_atom, reader::datum_branch,
                                      print_text, MaxList>;
     auto const algebra =
-        [&symbols](layer const &node) -> foundation::result<print_text> {
+        [&symbols](auto const &source, int index,
+                   layer const &node) -> foundation::result<print_text> {
         if (auto const *leaf = std::get_if<reader::datum_atom>(&node)) {
             return detail::render_leaf(*leaf, symbols);
         }
         auto const &branch = std::get<
             foundation::branch_f<reader::datum_branch, print_text, MaxList>>(
             node);
+        if (branch.tag == reader::datum_branch::dotted_list) {
+            int const tail_index =
+                source.branch(index).children[branch.children.size() - 1];
+            auto const &tail = branch.children[branch.children.size() - 1];
+            bool const nil =
+                source.is_leaf(tail_index)
+                    ? (std::holds_alternative<reader::datum_symbol>(
+                           source.leaf(tail_index)) &&
+                       symbols.name(std::get<reader::datum_symbol>(
+                                        source.leaf(tail_index))
+                                        .id) == "NIL")
+                    : (source.branch(tail_index).tag ==
+                           reader::datum_branch::list &&
+                       source.branch(tail_index).children.empty());
+            bool const cons =
+                !source.is_leaf(tail_index) &&
+                (source.branch(tail_index).tag == reader::datum_branch::list ||
+                 source.branch(tail_index).tag ==
+                     reader::datum_branch::dotted_list ||
+                 source.branch(tail_index).tag == reader::datum_branch::quote ||
+                 source.branch(tail_index).tag ==
+                     reader::datum_branch::function);
+            foundation::static_vector<print_text, MaxList> prefix;
+            prefix.append_range(branch.children |
+                                std::views::take(branch.children.size() - 1));
+            return foundation::and_then(
+                detail::join_delimited("(", prefix, ""),
+                [&](print_text out) -> foundation::result<print_text> {
+                    auto const contents = detail::view_of(tail);
+                    auto const suffix =
+                        cons && !nil ? contents.substr(1, contents.size() - 2)
+                                     : contents;
+                    int const extra =
+                        nil ? 0
+                            : (cons ? 1 : 3) + static_cast<int>(suffix.size());
+                    if (!detail::fits(out.size() + extra + 1))
+                        return detail::overflow();
+                    if (!nil) {
+                        out.append_range(cons ? std::string_view{" "}
+                                              : std::string_view{" . "});
+                        out.append_range(suffix);
+                    }
+                    out.push_back(')');
+                    return out;
+                });
+        }
         return detail::render_branch(branch.tag, branch.children);
     };
-    return foundation::cata_short<print_text>(tree, algebra);
+    // Paramorphism: a dotted tail's syntax distinguishes a cons from an atom.
+    return foundation::para_short<print_text>(tree, algebra);
 }
 // d67e6809-36c9-43c2-84cf-14f2d189aa77 end
 

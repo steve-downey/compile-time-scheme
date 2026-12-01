@@ -543,3 +543,28 @@ TEST_CASE("ReadTest - Errors") {
 TEST_CASE("ReadTest - TraverseOverReadData") {
     CHECK(traverse_propagates_reader_facts());
 }
+
+namespace {
+constexpr auto dotted_reader_contract() -> bool {
+    sym_table symbols;
+    auto const pair = read_one("(1 2 . 7)", symbols);
+    if (!pair.has_value())
+        return false;
+    auto const &branch = pair.value().branch(pair.value().root());
+    if (branch.tag != datum_branch::dotted_list || branch.children.size() != 3)
+        return false;
+    auto const escaped = read_one("|.|", symbols);
+    auto const adjacent = read_one("(.foo . 7)", symbols);
+    auto const missing = read_one("(1 .)", symbols);
+    auto const extra = read_one("(1 . 2 3)", symbols);
+    auto const misplaced = read_one("(. 1)", symbols);
+    auto const narrow = read<16, 1>("(1 . 2)", symbols);
+    return escaped.has_value() && adjacent.has_value() &&
+           !missing.has_value() && !extra.has_value() &&
+           !misplaced.has_value() && !narrow.has_value();
+}
+} // namespace
+static_assert(dotted_reader_contract());
+TEST_CASE("ReaderTest - DottedSyntaxAndDiagnostics") {
+    CHECK(dotted_reader_contract());
+}

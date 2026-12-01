@@ -321,3 +321,65 @@ TEST_CASE("BuiltinTest - Installation") {
     CHECK(every_builtin_is_installed());
     CHECK(a_table_too_small_is_diagnosed());
 }
+
+namespace {
+constexpr auto gensym_names_counter_and_storage() -> bool {
+    table_type symbols;
+    auto const installed = install_builtins(symbols);
+    if (!installed.has_value())
+        return false;
+    store_type store;
+    auto const a = smd::cl::eval::make_gensym(args_of({}), store, symbols);
+    auto const b =
+        smd::cl::eval::make_gensym(args_of({number(0)}), store, symbols);
+    auto const text = store.make_string("lower-");
+    auto const c =
+        smd::cl::eval::make_gensym(args_of({text.value()}), store, symbols);
+    if (!a.has_value() || !b.has_value() || !c.has_value())
+        return false;
+    auto const first = std::get<smd::cl::eval::value_symbol>(a.value()).id;
+    auto const second = std::get<smd::cl::eval::value_symbol>(b.value()).id;
+    auto const third = std::get<smd::cl::eval::value_symbol>(c.value()).id;
+    if (first == second || symbols.is_interned(first) ||
+        symbols.name(first) != "G0" || symbols.name(second) != "G0" ||
+        symbols.name(third) != "lower-1")
+        return false;
+    auto const counter = *symbols.find("*GENSYM-COUNTER*");
+    if (symbols.value(counter) != number(2))
+        return false;
+    symbols.set_value(counter, number(-1));
+    if (smd::cl::eval::make_gensym(args_of({}), store, symbols).has_value())
+        return false;
+    if (!smd::cl::eval::make_gensym(args_of({number(4)}), store, symbols)
+             .has_value())
+        return false;
+    smd::cl::eval::symbol_table<1, 1> tiny;
+    return !smd::cl::eval::make_gensym(args_of({number(1)}), store, tiny)
+                .has_value();
+}
+constexpr auto append_proper_prefix_final_tail_and_errors() -> bool {
+    store_type store;
+    auto const one = store.cons(number(1), nil());
+    auto const appended = apply_builtin(
+        builtin_op::append, args_of({one.value(), number(7)}), store, known);
+    if (!appended.is_value())
+        return false;
+    auto const &cell = store.cell(smd::cl::eval::as_cons(appended.as_value()));
+    auto const bad =
+        apply_builtin(builtin_op::append, args_of({appended.as_value(), nil()}),
+                      store, known);
+    return cell.car == number(1) && cell.cdr == number(7) && bad.is_error() &&
+           apply_builtin(builtin_op::append, args_of({}), store, known)
+                   .as_value() == nil() &&
+           apply_builtin(builtin_op::append, args_of({number(9)}), store, known)
+                   .as_value() == number(9);
+}
+} // namespace
+static_assert(gensym_names_counter_and_storage());
+static_assert(append_proper_prefix_final_tail_and_errors());
+TEST_CASE("BuiltinTest - GensymNamesCounterAndStorage") {
+    CHECK(gensym_names_counter_and_storage());
+}
+TEST_CASE("BuiltinTest - AppendProperPrefixesAndArbitraryTail") {
+    CHECK(append_proper_prefix_final_tail_and_errors());
+}

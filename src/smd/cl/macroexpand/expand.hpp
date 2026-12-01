@@ -30,7 +30,8 @@ struct limits {
     int rewrites = 256;
 };
 
-/// Expands executable host conditional macros, leaving data and syntax opaque.
+/// Normalizes list backquotes, then expands executable host conditional macros.
+/// Ordinary quoted forms and binding syntax remain opaque to host macros.
 /// OutputNodes == 0 selects the input arena capacity; callers may supply more.
 /// Each host macro occurrence consumes one rewrite. Capacity failures diagnose
 /// output storage, list width, symbol entries or pooled name characters.
@@ -42,6 +43,13 @@ expand(reader::datum_tree<InputNodes, MaxList> const &source,
         OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>>;
 
 namespace detail {
+
+template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
+[[nodiscard]] constexpr auto
+expand_hosts(reader::datum_tree<InputNodes, MaxList> const &source,
+             SymbolTable &symbols, limits budget)
+    -> foundation::result<reader::datum_tree<
+        OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>>;
 
 enum class host_macro { when, unless, conjunction, disjunction };
 enum class syntax {
@@ -100,6 +108,21 @@ struct builder {
     [[nodiscard]] constexpr auto rewrite(host_macro op, children const &values)
         -> foundation::result<int>;
 };
+
+/// Lower one template with a scheme, stopping at comma operands.
+/// Literal fragments stay unquoted until an enclosing constructor needs them.
+struct fragment {
+    int node = -1;
+    bool evaluated = false;
+    bool splice = false;
+};
+template <class Tree, class Symbols>
+[[nodiscard]] constexpr auto backquote(builder<Tree, Symbols> &ctx, int root)
+    -> foundation::result<int>;
+template <class Tree, class Symbols>
+[[nodiscard]] constexpr auto
+normalize_backquotes(Tree const &source, Symbols &symbols, limits budget)
+    -> foundation::result<Tree>;
 
 /// Reindex the reachable tree into left-to-right postorder, preserving I1/I2.
 /// Generated parents may refer to earlier input subtrees in a different order;
@@ -347,6 +370,134 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
 
 // b2207604-9847-458a-983e-c339953cf6de end
 
+// e3bf205e-849b-4d62-9206-91df14e5a9ec
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::backquote(builder<Tree, Symbols> &ctx, int root)
+    -> foundation::result<int> {
+    using tag = reader::datum_branch;
+    using parts =
+        foundation::static_vector<fragment,
+                                  (typename Tree::child_list{}).capacity()>;
+    auto source = ctx.out;
+    source.set_root(root);
+    auto const active = foundation::scan_down<bool>(
+        source, [](Tree const &within, int index, bool const *parent) {
+            if (index == within.root())
+                return true;
+            if (!parent || !*parent)
+                return false;
+            auto const p = within.link(index).parent;
+            auto const kind = within.branch(p).tag;
+            return kind != tag::unquote && kind != tag::unquote_splice;
+        });
+    auto const expression = [&](fragment part) -> foundation::result<int> {
+        return part.evaluated ? foundation::result<int>{part.node}
+                              : ctx.branch(tag::quote, ctx.pack({part.node}));
+    };
+    // Paramorphism: literal fragments retain their original syntax index.
+    auto const result = foundation::para_short<fragment>(
+        source,
+        [&](Tree const &, int index,
+            auto const &layer) -> foundation::result<fragment> {
+            if (!active[index] || source.is_leaf(index))
+                return fragment{index};
+            auto const &branch = std::get<foundation::branch_f<
+                tag, fragment, (typename Tree::child_list{}).capacity()>>(
+                layer);
+            if (branch.tag == tag::unquote ||
+                branch.tag == tag::unquote_splice) {
+                return fragment{branch.children[0].node, true,
+                                branch.tag == tag::unquote_splice};
+            }
+            if (branch.tag == tag::vector) {
+                return foundation::parse_error{
+                    {}, "vector backquote templates are not yet executable"};
+            }
+            if (std::ranges::none_of(branch.children,
+                                     [](fragment p) { return p.evaluated; })) {
+                return fragment{index};
+            }
+            if constexpr ((typename Tree::child_list{}).capacity() < 3) {
+                return foundation::parse_error{{},
+                                               "macro expansion list too wide"};
+            }
+            parts elements = branch.children;
+            if (branch.tag == tag::quote || branch.tag == tag::function) {
+                if (elements.size() == elements.capacity())
+                    return foundation::parse_error{
+                        {}, "macro expansion list too wide"};
+                auto const head =
+                    ctx.named(branch.tag == tag::quote ? "QUOTE" : "FUNCTION");
+                if (!head.has_value())
+                    return head.error();
+                elements = {};
+                elements.push_back(fragment{head.value()});
+                elements.append_range(branch.children);
+            }
+            bool const dotted = branch.tag == tag::dotted_list;
+            auto const tail = dotted ? expression(elements[elements.size() - 1])
+                                     : ctx.named("NIL");
+            if (dotted && elements[elements.size() - 1].splice) {
+                return foundation::parse_error{
+                    {}, "comma-splicing is not a dotted tail"};
+            }
+            return foundation::and_then(tail, [&](int final) {
+                return foundation::fmap(
+                    [](int node) { return fragment{node, true}; },
+                    foundation::fold_left_short(
+                        elements |
+                            std::views::take(elements.size() -
+                                             (dotted ? 1 : 0)) |
+                            std::views::reverse,
+                        final, [&](int cdr, fragment car) {
+                            return foundation::and_then(
+                                expression(car), [&](int first) {
+                                    return ctx.form(car.splice ? "APPEND"
+                                                               : "CONS",
+                                                    ctx.pack({first, cdr}));
+                                });
+                        }));
+            });
+        });
+    return foundation::and_then(
+        result, [&](fragment part) -> foundation::result<int> {
+            if (part.splice)
+                return foundation::parse_error{
+                    {}, "comma-splicing requires a list element"};
+            return expression(part);
+        });
+}
+
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::normalize_backquotes(
+    Tree const &source, Symbols &symbols, limits budget)
+    -> foundation::result<Tree> {
+    using tag = reader::datum_branch;
+    builder<Tree, Symbols> ctx{{}, symbols, budget.rewrites};
+    // Inner backquotes become source before the outer template quotes them.
+    auto const root = foundation::cata_short<int>(
+        source, [&](auto const &layer) -> foundation::result<int> {
+            if (auto const *leaf = std::get_if<reader::datum_atom>(&layer))
+                return ctx.leaf(*leaf);
+            auto const &branch = std::get<typename Tree::branch_type>(layer);
+            if (branch.tag != tag::backquote)
+                return ctx.branch(branch.tag, branch.children);
+            if (ctx.remaining-- <= 0)
+                return foundation::parse_error{
+                    {}, "macro expansion rewrite limit exceeded"};
+            return backquote(ctx, branch.children[0]);
+        });
+    return foundation::fmap(
+        [&](int index) {
+            ctx.out.set_root(index);
+            return source_order(ctx.out);
+        },
+        root);
+}
+
+// e3bf205e-849b-4d62-9206-91df14e5a9ec end
+
 // 054fa156-1b86-4415-9fd3-bd406d7e7bf8
 template <class Tree>
 constexpr auto smd::cl::macroexpand::detail::source_order(Tree const &tree)
@@ -416,7 +567,7 @@ constexpr auto smd::cl::macroexpand::detail::source_order(Tree const &tree)
 // 054fa156-1b86-4415-9fd3-bd406d7e7bf8 end
 
 template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
-constexpr auto smd::cl::macroexpand::expand(
+constexpr auto smd::cl::macroexpand::detail::expand_hosts(
     reader::datum_tree<InputNodes, MaxList> const &source, SymbolTable &symbols,
     limits budget)
     -> foundation::result<reader::datum_tree<
@@ -443,6 +594,10 @@ constexpr auto smd::cl::macroexpand::expand(
                 return ctx.leaf(*leaf);
             }
             auto const &branch = std::get<typename tree::branch_type>(layer);
+            if (branch.tag == reader::datum_branch::unquote ||
+                branch.tag == reader::datum_branch::unquote_splice) {
+                return foundation::parse_error{{}, "comma outside backquote"};
+            }
             auto const id = detail::head_id(within, index);
             if (plans[index] == detail::role::expression && id.valid()) {
                 auto const found = std::ranges::find(hosts, id);
@@ -462,6 +617,34 @@ constexpr auto smd::cl::macroexpand::expand(
                        : detail::source_order(ctx.out);
         },
         emitted);
+}
+
+template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
+constexpr auto smd::cl::macroexpand::expand(
+    reader::datum_tree<InputNodes, MaxList> const &source, SymbolTable &symbols,
+    limits budget)
+    -> foundation::result<reader::datum_tree<
+        OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>> {
+    using tree = reader::datum_tree<OutputNodes == 0 ? InputNodes : OutputNodes,
+                                    MaxList>;
+    int const count =
+        std::ranges::count_if(source.nodes(), [](auto const &node) {
+            auto const *branch = std::get_if<
+                typename reader::datum_tree<InputNodes, MaxList>::branch_type>(
+                &node);
+            return branch && branch->tag == reader::datum_branch::backquote;
+        });
+    if (count == 0)
+        return detail::expand_hosts<OutputNodes>(source, symbols, budget);
+    if (source.size() > tree{}.capacity())
+        return foundation::parse_error{{}, "macro expansion output full"};
+    auto widened = tree::from_nodes(source.nodes(), source.root());
+    return foundation::and_then(
+        detail::normalize_backquotes(widened, symbols, budget),
+        [&](tree const &normalized) {
+            return detail::expand_hosts<0>(
+                normalized, symbols, {.rewrites = budget.rewrites - count});
+        });
 }
 
 #endif
