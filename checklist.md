@@ -151,3 +151,20 @@ The ordinals are reading order only and collide with [blog-backfill](#blog-backf
 - [x] Step B6 — [forms-and-tokens](tmp/plan/step-B6.md): forms: the quote family and token data
 - [x] Step B7 — [readtable-dispatch](tmp/plan/step-B7.md): sharpsign dispatch and `read_node`
 - [x] Step B8 — [combinator-integration](tmp/plan/step-B8.md): integration: the D30 measurement, DIV-0028 dissolved, architecture section, project checklist
+
+## language-spine
+
+Proposed implementation steps in [the language plan](docs/cl-language-plan.md), drafted against the ratified language scope.
+Write each step's bounded execution brief before implementation; the completed `tmp/plan/` tracker belongs to the earlier A/B series.
+Boxes below track the complete step, including its independently drafted and reviewed post under the plan's §7.
+Record code acceptance separately while its post is pending.
+
+- [ ] C1 — function-values: callable values, lambda expressions, `function`, `funcall`, and `apply`
+- [ ] C2a — optional-and-rest: ordinary optional parameters, supplied-p and rest binding
+- [ ] C2b — keyword-and-aux: complete ordinary lambda lists
+- [ ] C3 — lexical-bindings: `let`, `let*`, `setq`, and shared captured locations
+- [ ] C4 — special-variables: global values, declarations and dynamic restoration
+- [ ] C5a — expansion-pass: datum expansion with host conditional macros
+- [ ] C5b — backquote-and-gensym: nested backquote, splicing and fresh symbol identity
+- [ ] C5c — macro-functions: `defmacro`, macro lambda lists and source-order visibility
+- [ ] C5d — macro-integration: remaining host macros, spine corpus and later-lane dependency review
