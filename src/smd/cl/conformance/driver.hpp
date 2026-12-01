@@ -14,6 +14,7 @@
 #include <smd/cl/foundation/result_instances.hpp>
 #include <smd/cl/foundation/tagged_tree_schemes.hpp>
 #include <smd/cl/foundation/trampoline.hpp>
+#include <smd/cl/macroexpand/expand.hpp>
 #include <smd/cl/reader/cursor.hpp>
 #include <smd/cl/reader/datum.hpp>
 #include <smd/cl/reader/read.hpp>
@@ -38,6 +39,9 @@ namespace smd::cl::conformance {
 
 /// Default datum-tree node capacity for the convenience entry points below.
 inline constexpr int default_datum_nodes = 128;
+
+/// Minimum expansion arena capacity; wider input arenas retain their capacity.
+inline constexpr int default_expansion_nodes = 256;
 
 /// Default per-list element capacity for the convenience entry points.
 inline constexpr int default_datum_list = 16;
@@ -89,8 +93,9 @@ namespace detail {
 
 // 74829ac7-6ad9-4158-b990-7c59ffa5b40b
 /// Reads every top-level datum in @p source, interning into @p symbols and
-/// elaborating each into @p program — which may already hold earlier forms
-/// — and returns each form's root index, in source order.
+/// expanding executable macros and elaborating each into @p program — which may
+/// already hold earlier forms — and returns each form's root index, in source
+/// order.
 ///
 /// This is the sequence unfold R5's step brief left available but unwritten:
 /// @ref reader::read_datum already returns the cursor positioned after the
@@ -128,7 +133,15 @@ template <int DatumNodes, int DatumList, class SymbolTable, class CoreTree>
             reader::read_datum<DatumNodes, DatumList>(cur, symbols),
             [&](auto const &read) -> foundation::result<reader::cursor> {
                 return foundation::and_then(
-                    elaborator::elaborate_into(read.value, symbols, program),
+                    foundation::and_then(
+                        macroexpand::expand<(
+                            DatumNodes < default_expansion_nodes
+                                ? default_expansion_nodes
+                                : DatumNodes)>(read.value, symbols),
+                        [&](auto const &expanded) {
+                            return elaborator::elaborate_into(expanded, symbols,
+                                                              program);
+                        }),
                     [&](int root) -> foundation::result<reader::cursor> {
                         if (roots.size() >= roots.capacity()) {
                             return foundation::parse_error{
@@ -218,7 +231,16 @@ read_and_run_all(std::string_view source, SymbolTable &symbols,
                 return foundation::step_status::done;
             }
             st.read_any = true;
-            auto form = read.value().value;
+            auto const expanded =
+                macroexpand::expand<(DatumNodes < default_expansion_nodes
+                                         ? default_expansion_nodes
+                                         : DatumNodes)>(read.value().value,
+                                                        symbols);
+            if (!expanded.has_value()) {
+                st.how = eval::outcome{expanded.error()};
+                return foundation::step_status::done;
+            }
+            auto form = expanded.value();
             auto const roots = top_level_forms(form, symbols);
             st.how = std::ranges::fold_left(
                 roots, st.how, [&](eval::outcome previous, int index) {
@@ -304,9 +326,9 @@ using program_report = basic_program_report<>;
 
 // e0cc2579-ecbe-41f7-973e-5649f0ba5bc6
 /// Runs @p source — one or more top-level forms — start to finish: installs
-/// the builtins, then reads, elaborates and runs each top-level form in order.
-/// The core arena and machine heap survive across forms; the evaluation step
-/// budget applies to each top-level form. Top-level PROGN propagates this
+/// the builtins, then reads, expands, elaborates and runs top-level forms in
+/// order. The core arena and machine heap survive across forms; the evaluation
+/// step budget applies to each top-level form. Top-level PROGN propagates this
 /// order.
 ///
 /// This formalizes the chain `install_builtins` -> `read` ->

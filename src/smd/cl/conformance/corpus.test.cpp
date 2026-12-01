@@ -16,23 +16,18 @@ using smd::cl::conformance::satisfies;
 using smd::cl::conformance::spec_derived;
 
 namespace {
-
-constexpr auto every_ansi_test_adapted_case_holds() -> bool {
-    return std::ranges::all_of(ansi_test_adapted, satisfies);
-}
-
-constexpr auto every_spec_derived_case_holds() -> bool {
-    return std::ranges::all_of(spec_derived, satisfies);
-}
-
+template <auto const &Table, std::size_t Index>
+constexpr bool verified_base_case = [] {
+    static_assert(satisfies(Table[Index]));
+    return true;
+}();
 } // namespace
-
-// The compile-time twin: the whole corpus, run through `cl/eval` at compile
-// time, exactly as the pipeline it exercises is constant-evaluable end to
-// end (decision D14 keeps every runtime object capacity-free; nothing here
-// depends on I/O or the clock).
-static_assert(every_ansi_test_adapted_case_holds());
-static_assert(every_spec_derived_case_holds());
+static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
+    return (verified_base_case<ansi_test_adapted, I> && ...);
+}(std::make_index_sequence<ansi_test_adapted.size()>{}));
+static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
+    return (verified_base_case<spec_derived, I> && ...);
+}(std::make_index_sequence<spec_derived.size()>{}));
 
 TEST_CASE("CorpusTest - HeaderIsIdempotent") { REQUIRE(true); }
 
@@ -154,3 +149,17 @@ constexpr bool verified_special_case = [] {
 static_assert([]<std::size_t... Indices>(std::index_sequence<Indices...>) {
     return (verified_special_case<Indices> && ...);
 }(std::make_index_sequence<smd::cl::conformance::special_variables.size()>{}));
+
+TEST_CASE("CorpusTest - HostConditionals") {
+    std::ranges::for_each(smd::cl::conformance::host_conditionals,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}
+
+static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
+    return (verified_base_case<smd::cl::conformance::host_conditionals, I> &&
+            ...);
+}(std::make_index_sequence<smd::cl::conformance::host_conditionals.size()>{}));
