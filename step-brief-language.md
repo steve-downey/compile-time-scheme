@@ -1,66 +1,60 @@
-# Language lane: C4 — special-variables
+# Language lane: C5a — expansion-pass
 
-Continue the stack from `cl-lexical-bindings` in a new worktree.
-The C4 PR targets that branch while the earlier PRs remain unmerged.
+Continue the stack from `cl-special-variables` in a new worktree.
+The C5a PR targets that branch while its predecessors remain unmerged.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-Implement `defvar`, `defparameter`, proclaimed special variables and local `(declare (special ...))` in supported body positions.
-Bind special function parameters, `let` variables and `let*` variables dynamically, independent of their spelling.
-`defvar` preserves an existing value and leaves an unbound variable unbound when no init form is supplied.
-`defparameter` evaluates and installs its initializer on every evaluation.
-Lexical capture and dynamic lookup must disagree in the prescribed case.
-Restore dynamic bindings, including unboundness, after normal return, diagnosed error and nonlocal exit through `unwind-protect`.
-A subsequent invocation must not observe an abandoned binding.
+Add a datum-to-datum expansion stage with `when`, `unless`, `and` and `or` as its first consumers.
+Preserve selected values, short circuiting and evaluation count.
+Keep quoted data opaque and distinguish executable forms from names, binding syntax and declarations with inherited roles or an equivalent scheme.
+Traverse executable lambda bodies and initialization forms in their proper scopes.
+Use uninterned symbol identity for the temporary that prevents `or` from evaluating a successful test twice.
+The Lisp-visible `gensym` function belongs to C5b.
 
-Before changing top-level processing, define how declarations and global proclamations become visible across the driver's read/elaborate/run phases.
-Preserve declaration scope; recognizing a declaration without implementing its effect does not meet acceptance.
-Source programs may be copied from the retired tag, but expectations come from the standard and SBCL.
 Demonstrate red before implementation.
+Test nested expansions, quote opacity, name collisions, unchanged programs, output capacity and rewrite-limit diagnoses.
 Run compile, test, lint, Debug and Asan matrix legs, interface-header verification and transclusion verification.
-Record oracle version and actual comparisons.
+Record the SBCL version and actual comparisons; scalar comparisons do not compare conditions or heap identity.
 
 ## Exact file scope
 
-- `src/smd/cl/symbol/symbol_table.hpp`, `symbol_table.test.cpp`
-- `src/smd/cl/core/ast.hpp`, `ast.test.cpp`
-- `src/smd/cl/elaborator/elaborate.hpp`, `elaborate.test.cpp`
-- `src/smd/cl/eval/builtin.hpp`
-- `src/smd/cl/eval/environment.hpp`, `environment.test.cpp`
-- `src/smd/cl/eval/machine.hpp`, `machine.test.cpp`
+- `src/smd/cl/macroexpand/expand.hpp`, `expand.test.cpp`, `CMakeLists.txt` (new)
+- `src/smd/cl/CMakeLists.txt`
+- `src/smd/cl/conformance/CMakeLists.txt`
 - `src/smd/cl/conformance/driver.hpp`, `driver.test.cpp`
 - `src/smd/cl/conformance/corpus.hpp`, `corpus.test.cpp`
 - `src/smd/cl/conformance/sbcl_differential.test.cpp`
-- `src/smd/cl/sender/machine_sender.test.cpp`
 - `docs/compiler_architecture.org`
-- the existing DIV-0014 record and `docs/divergences/README.md`
 - `checklist.md`, `step-brief-language.md`
+
+If a separate component becomes necessary, make its scope concrete before editing it.
+No later macro-function or backquote implementation belongs in this step.
 
 ## Satisfied dependencies
 
-Ordinary binding: architecture custom ID `d725bf3c-5e1a-499c-9014-5ca666bff940`.
-Shared lexical locations and global values: architecture custom ID `e946e42c-c162-41c1-90b8-acf5bad9e971`.
-Captured exits and result storage: architecture custom ID `2081f92c-f421-4102-a5fc-5b6c22995f13`.
-C3 source anchors for its eventual post:
+Ordinary lambda binding: architecture custom ID `d725bf3c-5e1a-499c-9014-5ca666bff940`.
+Shared lexical locations: architecture custom ID `e946e42c-c162-41c1-90b8-acf5bad9e971`.
+Declaration and proclamation scope: architecture custom ID `213fb8c8-78cb-48bb-aef2-68f3170ec4e9`.
+C4 source anchors for its eventual post:
 
-- Binding lowering: `elaborator/elaborate.hpp`, `f1012fb6-74ae-42be-b676-32575806d919`.
-- Shared locations: `eval/environment.hpp`, `020a6c1e-eff0-4465-9be6-d212b975d4d7`.
-- Assignment continuation: `eval/machine.hpp`, `ceb78089-417c-4b88-8dac-60950f2cae4d`.
+- Body declarations: `elaborator/elaborate.hpp`, `e7f82659-b888-41bb-a9ac-2ad3d775ca8a`.
+- Inherited reference classification: `elaborator/elaborate.hpp`, `722bb8d3-66bf-4d01-938e-1c59b5677719`.
+- Dynamic restoration and budget exit: `eval/machine.hpp`, `ebf5ab4f-2564-4243-8b06-4fdeba63e416`.
 
 ## Design obligations
 
-`let` calls carry their callable last to preserve the source leaf-order invariant; regular immediate lambda calls carry it first.
-`let*` uses ordinary aux descriptors and permits repeated names.
-`setq` waits for its value, mutates the nearest lexical pair or the global value slot, and never creates a lexical pair as a fallback.
-Global variable lookup currently follows lexical lookup; introduce dynamic lookup with explicit declaration/proclamation semantics rather than a name convention.
-The parameter binder resumes initializers through one frame and retains captured lexical block activations.
-Restoring a special binding must preserve whether its previous value slot was unbound.
-The trampoline can stop on step-budget exhaustion before continuation frames resume; include that exit in dynamic restoration rather than relying only on a normal frame pop.
-The sender still diagnoses final closures because its completion cannot carry their storage.
+The convenience driver now reads, elaborates and runs each top-level form in order, retaining one arena, symbol table and machine heap.
+Top-level `progn` exposes its forms in source order, including nested top-level `progn`.
+Each evaluated top-level form receives a fresh evaluation step budget.
+A `defvar` or `defparameter` proclamation affects subsequent top-level elaboration; earlier lambda binding classifications remain fixed.
+The elaboration-only `read_and_elaborate_all` API executes no proclamations.
+Integrate expansion before elaboration without changing these visibility rules; C5c will use the same ordering for macro definitions.
 
-DIV-0035 records an SBCL 2.2.9 compiler discrepancy for a required parameter captured by an optional initializer and later assigned.
-The checked-in scalar oracle uses interpretation only for `closure.optional-capture`; other cases and manually checked error outcomes use compiled evaluation.
-Do not broaden that exception: the interpreter accepts malformed duplicate `let` bindings.
+The oracle wrapper evaluates the source program before printing it, since a bare source `progn` inside `prin1` loses top-level proclamation visibility.
+DIV-0035 retains the one interpreter exception for `closure.optional-capture`; do not broaden it.
+The sender still diagnoses final closures because its completion cannot carry their storage.
+Do not draft the blog post as the implementing agent.
 
 Final reading before C++ edits: `docs/cpp-rules.md`.

@@ -18,6 +18,7 @@
 #include <smd/cl/symbol/symbol_table.hpp>
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <ranges>
 #include <string>
@@ -232,7 +233,9 @@ enum class form_kind : unsigned char {
     function,            ///< FUNCTION special operator.
     parallel_bindings,   ///< LET.
     sequential_bindings, ///< LET*.
-    assignment           ///< SETQ.
+    assignment,          ///< SETQ.
+    variable_definition, ///< DEFVAR or DEFPARAMETER.
+    declaration          ///< DECLARE, consumed by its enclosing body.
 };
 
 // 20b081ea-5806-495c-8476-d89fee98acdc
@@ -275,6 +278,8 @@ struct child_roles {
     case form_kind::sequence:
     case form_kind::protection:
     case form_kind::assignment:
+    case form_kind::variable_definition:
+    case form_kind::declaration:
         break;
     }
     return child_roles{0, node_role::evaluate};
@@ -293,6 +298,10 @@ struct node_plan {
 /// The special operators this elaborator recognizes, resolved to ids once
 /// per elaboration so that recognition is id comparison (decision D12).
 struct operator_ids {
+    symbol::symbol_id defvar{};
+    symbol::symbol_id defparameter{};
+    symbol::symbol_id declare{};
+    symbol::symbol_id special{};
     symbol::symbol_id let{};
     symbol::symbol_id let_star{};
     symbol::symbol_id setq{};
@@ -311,7 +320,11 @@ struct operator_ids {
 template <class SymbolTable>
 [[nodiscard]] constexpr auto resolve_operators(SymbolTable const &symbols)
     -> operator_ids {
-    return operator_ids{find_or_invalid(symbols, "LET"),
+    return operator_ids{find_or_invalid(symbols, "DEFVAR"),
+                        find_or_invalid(symbols, "DEFPARAMETER"),
+                        find_or_invalid(symbols, "DECLARE"),
+                        find_or_invalid(symbols, "SPECIAL"),
+                        find_or_invalid(symbols, "LET"),
                         find_or_invalid(symbols, "LET*"),
                         find_or_invalid(symbols, "SETQ"),
                         find_or_invalid(symbols, "LAMBDA"),
@@ -347,6 +360,12 @@ head_symbol(lowered_tree<MaxNodes, MaxList> const &tree,
     -> form_kind {
     if (!head.valid()) {
         return form_kind::call;
+    }
+    if (head == operators.defvar || head == operators.defparameter) {
+        return form_kind::variable_definition;
+    }
+    if (head == operators.declare) {
+        return form_kind::declaration;
     }
     if (head == operators.let) {
         return form_kind::parallel_bindings;
@@ -452,6 +471,12 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
          parent_plan.form == form_kind::sequential_bindings) &&
         link.ordinal == 1) {
         return node_role::binding_list;
+    }
+    if (parent_plan.form == form_kind::declaration) {
+        return node_role::unreachable;
+    }
+    if (parent_plan.form == form_kind::variable_definition) {
+        return link.ordinal == 2 ? node_role::evaluate : node_role::unreachable;
     }
     if (parent_plan.form == form_kind::assignment) {
         return link.ordinal % 2 == 0 ? node_role::evaluate
@@ -608,6 +633,9 @@ template <class OutChildren, class EmittedChildren>
         children | std::views::drop(skip), OutChildren{},
         [](OutChildren collected,
            int child) -> foundation::result<OutChildren> {
+            if (child < 0) {
+                return collected;
+            }
             if (collected.size() >= collected.capacity()) {
                 return foundation::parse_error{{},
                                                "too many subforms in one form"};
@@ -1056,15 +1084,139 @@ template <class Ctx>
 // 884459e1-a7f4-4807-812d-282564d677a2 end
 // 35ba1c34-2b0a-45ef-b849-d19b54b13052 end
 
-/// Appends the body after the explicit init forms in the lambda's child list.
+// e7f82659-b888-41bb-a9ac-2ad3d775ca8a
+using special_names =
+    foundation::static_vector<symbol::symbol_id, core::max_lambda_params * 2>;
+
+template <class Ctx>
+[[nodiscard]] constexpr auto is_declaration(Ctx const &ctx, int index) -> bool {
+    return !ctx.source.is_leaf(index) &&
+           ctx.plans[index].form == form_kind::declaration;
+}
+
 template <class Ctx>
 [[nodiscard]] constexpr auto
-emit_parameterized_body(Ctx &ctx,
-                        parsed_parameters<typename Ctx::out_children> params,
-                        int body) -> foundation::result<int> {
-    params.initializers.push_back(body);
-    return add_branch_checked(ctx, core::core_tag{params.lambda},
-                              std::move(params.initializers));
+body_declarations(Ctx const &ctx, typename Ctx::source_children const &children,
+                  int skip) -> foundation::result<special_names> {
+    auto const declarations =
+        children | std::views::drop(skip) |
+        std::views::take_while([&](int i) { return is_declaration(ctx, i); });
+    return foundation::fold_left_short(
+        declarations, special_names{},
+        [&](special_names names,
+            int index) -> foundation::result<special_names> {
+            auto const clauses =
+                ctx.source.branch(index).children | std::views::drop(1);
+            return foundation::fold_left_short(
+                clauses, names,
+                [&](special_names declared,
+                    int clause) -> foundation::result<special_names> {
+                    if (ctx.source.is_leaf(clause)) {
+                        return foundation::parse_error{{},
+                                                       "malformed declaration"};
+                    }
+                    auto const &spec = ctx.source.branch(clause);
+                    if (spec.tag != reader::datum_branch::list ||
+                        spec.children.empty() ||
+                        name_at(ctx, spec.children[0]) !=
+                            find_or_invalid(ctx.symbols, "SPECIAL")) {
+                        return foundation::parse_error{
+                            {}, "unsupported declaration"};
+                    }
+                    return foundation::fold_left_short(
+                        spec.children | std::views::drop(1), declared,
+                        [&](special_names result, int name_index)
+                            -> foundation::result<special_names> {
+                            auto const name = name_at(ctx, name_index);
+                            if (!name.valid()) {
+                                return foundation::parse_error{
+                                    {},
+                                    "special declaration requires variable "
+                                    "names"};
+                            }
+                            if (!std::ranges::contains(result, name)) {
+                                if (result.size() == result.capacity()) {
+                                    return foundation::parse_error{
+                                        {}, "too many special declarations"};
+                                }
+                                result.push_back(name);
+                            }
+                            return result;
+                        });
+                });
+        });
+}
+
+template <class Ctx>
+[[nodiscard]] constexpr auto classify_bindings(Ctx const &ctx,
+                                               core::core_lambda lambda,
+                                               special_names declarations)
+    -> core::core_lambda {
+    lambda.declarations = std::move(declarations);
+    auto const classify = [&](special_names names, symbol::symbol_id name) {
+        if (name.valid() && !std::ranges::contains(names, name) &&
+            (ctx.symbols.is_special(name) ||
+             std::ranges::contains(lambda.declarations, name))) {
+            names.push_back(name);
+        }
+        return names;
+    };
+    lambda.specials =
+        std::ranges::fold_left(lambda.params, special_names{}, classify);
+    lambda.specials = classify(std::move(lambda.specials), lambda.rest);
+    lambda.specials = std::ranges::fold_left(
+        lambda.bindings, std::move(lambda.specials),
+        [&](special_names names, core::lambda_parameter const &p) {
+            return classify(classify(std::move(names), p.name), p.supplied);
+        });
+    return lambda;
+}
+
+/// Validate the declaration's body position before omitting its runtime node.
+template <class Ctx>
+[[nodiscard]] constexpr auto emit_declaration(Ctx const &ctx, int index)
+    -> foundation::result<int> {
+    auto const link = ctx.source.link(index);
+    if (link.parent < 0) {
+        return foundation::parse_error{
+            {}, "declare is only valid at the start of a body"};
+    }
+    auto const parent = ctx.plans[link.parent].form;
+    int const start = parent == form_kind::definition ? 3 : 2;
+    bool const body = parent == form_kind::definition ||
+                      parent == form_kind::lambda ||
+                      parent == form_kind::parallel_bindings ||
+                      parent == form_kind::sequential_bindings;
+    auto const &siblings = ctx.source.branch(link.parent).children;
+    if (!body || link.ordinal < start ||
+        !std::ranges::all_of(
+            siblings | std::views::drop(start) |
+                std::views::take(link.ordinal - start),
+            [&](int i) { return is_declaration(ctx, i); })) {
+        return foundation::parse_error{
+            {}, "declare is only valid at the start of a body"};
+    }
+    return foundation::fmap([](special_names const &) { return -1; },
+                            body_declarations(ctx, siblings, start));
+}
+
+// e7f82659-b888-41bb-a9ac-2ad3d775ca8a end
+
+/// Appends the body after the explicit init forms in the lambda's child list.
+template <class Ctx>
+[[nodiscard]] constexpr auto emit_parameterized_body(
+    Ctx &ctx, parsed_parameters<typename Ctx::out_children> params, int body,
+    typename Ctx::source_children const &source_children, int skip)
+    -> foundation::result<int> {
+    return foundation::and_then(
+        body_declarations(ctx, source_children, skip),
+        [&](special_names names) {
+            params.lambda =
+                classify_bindings(ctx, params.lambda, std::move(names));
+            params.initializers.push_back(body);
+            return add_branch_checked(ctx, core::core_tag{params.lambda},
+                                      std::move(params.initializers));
+        });
 }
 
 /// Emits a branch with exactly one child.
@@ -1121,13 +1273,14 @@ emit_definition(Ctx &ctx, typename Ctx::source_children const &source_children,
     }
     return foundation::and_then(
         read_lambda_list(ctx, source_children[2]),
-        [&ctx, &children,
+        [&ctx, &children, &source_children,
          name](parsed_parameters<typename Ctx::out_children> const &params) {
             return foundation::and_then(
                 emit_named_block(ctx, children, 3, name),
-                [&ctx, &params, name](int body) {
+                [&ctx, &params, &source_children, name](int body) {
                     return foundation::and_then(
-                        emit_parameterized_body(ctx, params, body),
+                        emit_parameterized_body(ctx, params, body,
+                                                source_children, 3),
                         [&ctx, name](int function) {
                             return emit_wrapper(
                                 ctx, core::core_tag{core::core_defun{name}},
@@ -1152,18 +1305,19 @@ emit_lambda(Ctx &ctx, typename Ctx::source_children const &source_children,
     }
     return foundation::and_then(
         read_lambda_list(ctx, source_children[1]),
-        [&ctx, &children](
+        [&ctx, &children, &source_children](
             parsed_parameters<typename Ctx::out_children> const &params) {
             return foundation::and_then(
                 collect_emitted<typename Ctx::out_children>(children, 2),
-                [&ctx, &params](typename Ctx::out_children body) {
+                [&ctx, &params,
+                 &source_children](typename Ctx::out_children body) {
                     return foundation::and_then(
                         add_branch_checked(ctx,
                                            core::core_tag{core::core_progn{}},
                                            std::move(body)),
-                        [&ctx, &params](int sequence) {
-                            return emit_parameterized_body(ctx, params,
-                                                           sequence);
+                        [&ctx, &params, &source_children](int sequence) {
+                            return emit_parameterized_body(
+                                ctx, params, sequence, source_children, 2);
                         });
                 });
         });
@@ -1274,6 +1428,14 @@ emit_local_bindings(Ctx &ctx,
                             } else {
                                 lambda.params = bindings.names;
                             }
+                            auto const declared =
+                                body_declarations(ctx, source_children, 2);
+                            if (!declared.has_value()) {
+                                return foundation::result<int>{
+                                    declared.error()};
+                            }
+                            lambda = classify_bindings(ctx, lambda,
+                                                       declared.value());
                             lambda_children.push_back(sequence);
                             return foundation::and_then(
                                 add_branch_checked(ctx, core::core_tag{lambda},
@@ -1334,6 +1496,36 @@ emit_assignments(Ctx &ctx, typename Ctx::source_children const &source_children,
         });
 }
 // f1012fb6-74ae-42be-b676-32575806d919 end
+
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_variable_definition(Ctx &ctx, typename Ctx::source_children const &syntax,
+                         typename Ctx::source_children const &children)
+    -> foundation::result<int> {
+    bool const always =
+        name_at(ctx, syntax[0]) == find_or_invalid(ctx.symbols, "DEFPARAMETER");
+    if (syntax.size() < (always ? 3 : 2) || syntax.size() > 4) {
+        return foundation::parse_error{{}, "malformed variable definition"};
+    }
+    auto const name = name_at(ctx, syntax[1]);
+    if (!name.valid()) {
+        return foundation::parse_error{
+            {}, "variable definition requires a variable name"};
+    }
+    if (syntax.size() == 4 && (!ctx.source.is_leaf(syntax[3]) ||
+                               !std::holds_alternative<core::core_string>(
+                                   ctx.source.leaf(syntax[3])))) {
+        return foundation::parse_error{
+            {}, "variable documentation must be a string"};
+    }
+    typename Ctx::out_children initializer;
+    if (syntax.size() >= 3) {
+        initializer.push_back(children[2]);
+    }
+    return add_branch_checked(ctx,
+                              core::core_tag{core::core_defvar{name, always}},
+                              std::move(initializer));
+}
 
 /// Emits `(block name form...)`, the source form.
 template <class Ctx>
@@ -1405,6 +1597,10 @@ emit_compound(Ctx &ctx, node_plan const &plan,
         return add_leaf_checked(ctx, core::core_leaf{core::core_nil{}});
     }
     switch (plan.form) {
+    case form_kind::declaration:
+        return foundation::parse_error{{}, "misplaced declaration"};
+    case form_kind::variable_definition:
+        return emit_variable_definition(ctx, source_children, children);
     case form_kind::parallel_bindings:
         return emit_local_bindings(ctx, source_children, children, false);
     case form_kind::sequential_bindings:
@@ -1487,7 +1683,12 @@ template <class Ctx>
 [[nodiscard]] constexpr auto
 emit_node(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
           typename Ctx::layer const &node) -> foundation::result<int> {
-    switch (ctx.plans[index].role) {
+    auto const plan = ctx.plans[index];
+    if (plan.role == node_role::evaluate &&
+        plan.form == form_kind::declaration) {
+        return emit_declaration(ctx, index);
+    }
+    switch (plan.role) {
     case node_role::unreachable:
     case node_role::operator_name:
         return -1;
@@ -1542,6 +1743,89 @@ emit_node(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
     return -1;
 }
 
+// 722bb8d3-66bf-4d01-938e-1c59b5677719
+/// Inherited declaration scope over core edges; the node map preserves indices.
+/// A lambda's initializer children see only bindings already established.
+template <class Tree, class SymbolTable>
+constexpr auto classify_references(Tree &tree, SymbolTable const &symbols,
+                                   int first) -> void {
+    using scope = std::array<bool, SymbolTable{}.capacity()>;
+    scope globals{};
+    std::ranges::transform(
+        std::views::iota(0, symbols.size()), globals.begin(),
+        [&](int i) { return symbols.is_special(symbol::symbol_id{i}); });
+    auto const scopes = foundation::scan_down<scope>(
+        tree, [&](Tree const &within, int index, scope const *parent) {
+            scope names = parent ? *parent : globals;
+            auto const link = within.link(index);
+            if (link.parent < 0 || within.is_leaf(link.parent)) {
+                return names;
+            }
+            auto const &branch = within.branch(link.parent);
+            auto const *lambda = std::get_if<core::core_lambda>(&branch.tag);
+            if (!lambda) {
+                return names;
+            }
+            bool const body = link.ordinal == branch.children.size() - 1;
+            auto const current =
+                std::ranges::find(lambda->bindings, link.ordinal,
+                                  &core::lambda_parameter::initializer);
+            int const prior =
+                body ? lambda->bindings.size()
+                     : static_cast<int>(current - lambda->bindings.begin());
+            auto const bind = [&](scope result, symbol::symbol_id name) {
+                if (name.valid()) {
+                    result[name.index()] =
+                        std::ranges::contains(lambda->specials, name);
+                }
+                return result;
+            };
+            names = std::ranges::fold_left(lambda->params, names, bind);
+            if (body || prior >= lambda->optional_count) {
+                names = bind(names, lambda->rest);
+            }
+            names = std::ranges::fold_left(
+                lambda->bindings | std::views::take(prior), names,
+                [&](scope result, core::lambda_parameter const &p) {
+                    return bind(bind(result, p.name), p.supplied);
+                });
+            if (body) {
+                names = std::ranges::fold_left(
+                    lambda->declarations, names,
+                    [](scope result, symbol::symbol_id name) {
+                        result[name.index()] = true;
+                        return result;
+                    });
+            }
+            return names;
+        });
+    auto nodes =
+        std::views::zip(tree.nodes(), scopes) | std::views::enumerate |
+        std::views::transform(
+            [first](auto const &entry) -> typename Tree::node_type {
+                auto const &[index, pair] = entry;
+                auto const &[original, names] = pair;
+                auto node = original;
+                if (index < first) {
+                    return node;
+                }
+                if (auto *leaf = std::get_if<core::core_leaf>(&node)) {
+                    if (auto *variable =
+                            std::get_if<core::core_variable>(leaf)) {
+                        variable->special = names[variable->id.index()];
+                    }
+                } else {
+                    if (auto *assignment = std::get_if<core::core_assign>(
+                            &std::get<typename Tree::branch_type>(node).tag)) {
+                        assignment->special = names[assignment->name.index()];
+                    }
+                }
+                return node;
+            });
+    tree = Tree::from_nodes(nodes, tree.root());
+}
+// 722bb8d3-66bf-4d01-938e-1c59b5677719 end
+
 } // namespace detail
 
 /// Elaborates one datum @p form into @p out, which may already hold earlier
@@ -1594,12 +1878,19 @@ elaborate_into(reader::datum_tree<DatumNodes, DatumList> const &form,
             // root's index, which is the one fact the caller needs.
             // para_short's value is the root's carrier: the emitted
             // form's root index, which is the one fact the caller needs.
-            return foundation::para_short<int>(
+            int const first = out.size();
+            auto const emitted = foundation::para_short<int>(
                 lowered,
                 [&ctx](typename context::source_tree const &tree, int index,
                        typename context::layer const &layer) {
                     return detail::emit_node(ctx, tree, index, layer);
                 });
+            return foundation::fmap(
+                [&](int root) {
+                    detail::classify_references(out, symbols, first);
+                    return root;
+                },
+                emitted);
         });
 }
 
