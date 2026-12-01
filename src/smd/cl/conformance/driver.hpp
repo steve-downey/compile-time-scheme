@@ -12,13 +12,18 @@
 #include <smd/cl/foundation/parse_error.hpp>
 #include <smd/cl/foundation/result.hpp>
 #include <smd/cl/foundation/result_instances.hpp>
+#include <smd/cl/foundation/tagged_tree_schemes.hpp>
+#include <smd/cl/foundation/trampoline.hpp>
 #include <smd/cl/reader/cursor.hpp>
 #include <smd/cl/reader/datum.hpp>
 #include <smd/cl/reader/read.hpp>
 #include <smd/cl/reader/readtable.hpp>
 #include <smd/cl/symbol/symbol_table.hpp>
 
+#include <algorithm>
+#include <ranges>
 #include <string_view>
+#include <variant>
 
 /// The conformance driver: the fourth file of R6, and the answer to R5's
 /// step brief noting that driving a program is four steps — install, read,
@@ -145,6 +150,103 @@ template <int DatumNodes, int DatumList, class SymbolTable, class CoreTree>
 
 namespace detail {
 
+/// Top-level PROGN propagates top-level processing to its children.
+/// scan_down identifies the frontier; index order preserves source order.
+template <class DatumTree, class SymbolTable>
+[[nodiscard]] constexpr auto top_level_forms(DatumTree const &form,
+                                             SymbolTable const &symbols) {
+    enum class role { ignore, sequence, form };
+    auto const progn = symbols.find("PROGN");
+    auto const is_sequence = [&](int i) {
+        if (!progn || form.is_leaf(i)) {
+            return false;
+        }
+        auto const &branch = form.branch(i);
+        if (branch.tag != reader::datum_branch::list ||
+            branch.children.size() < 2 || !form.is_leaf(branch.children[0])) {
+            return false;
+        }
+        auto const *head =
+            std::get_if<reader::datum_symbol>(&form.leaf(branch.children[0]));
+        return head && head->id == *progn;
+    };
+    auto const roles = foundation::scan_down<role>(
+        form, [&](DatumTree const &tree, int i, role const *parent) {
+            bool const top =
+                i == tree.root() || (parent && *parent == role::sequence &&
+                                     tree.link(i).ordinal > 0);
+            return !top             ? role::ignore
+                   : is_sequence(i) ? role::sequence
+                                    : role::form;
+        });
+    foundation::static_vector<int, DatumTree{}.capacity()> roots;
+    roots.append_range(roles | std::views::enumerate |
+                       std::views::filter([](auto const &entry) {
+                           return std::get<1>(entry) == role::form;
+                       }) |
+                       std::views::transform([](auto const &entry) {
+                           return static_cast<int>(std::get<0>(entry));
+                       }));
+    return roots;
+}
+
+/// Read/elaborate/run is a source-order unfold with one persistent machine.
+/// Later proclamations cannot change binding decisions in earlier code.
+template <int DatumNodes, int DatumList, class SymbolTable, class CoreTree,
+          class Machine>
+[[nodiscard]] constexpr auto
+read_and_run_all(std::string_view source, SymbolTable &symbols,
+                 CoreTree &program, Machine &running,
+                 eval::standard_symbols known) -> eval::outcome {
+    struct state {
+        reader::cursor next;
+        eval::outcome how;
+        bool read_any = false;
+    };
+    state current{
+        skip_between_forms(reader::cursor{source}, reader::standard_readtable),
+        eval::outcome{eval::nil_value(known)}};
+    auto const finished = foundation::trampoline(
+        current, static_cast<int>(source.size()) + 1, [&](state &st) {
+            if (st.next.empty() || !st.how.is_value()) {
+                return foundation::step_status::done;
+            }
+            auto const read =
+                reader::read_datum<DatumNodes, DatumList>(st.next, symbols);
+            if (!read.has_value()) {
+                st.how = eval::outcome{read.error()};
+                return foundation::step_status::done;
+            }
+            st.read_any = true;
+            auto form = read.value().value;
+            auto const roots = top_level_forms(form, symbols);
+            st.how = std::ranges::fold_left(
+                roots, st.how, [&](eval::outcome previous, int index) {
+                    if (!previous.is_value()) {
+                        return previous;
+                    }
+                    form.set_root(index);
+                    auto const elaborated =
+                        elaborator::elaborate_into(form, symbols, program);
+                    if (!elaborated.has_value()) {
+                        return eval::outcome{elaborated.error()};
+                    }
+                    program.set_root(elaborated.value());
+                    return running.run(elaborated.value());
+                });
+            st.next = skip_between_forms(read.value().rest,
+                                         reader::standard_readtable);
+            return foundation::step_status::running;
+        });
+    if (!finished.has_value()) {
+        return eval::outcome{finished.error()};
+    }
+    if (!current.read_any && current.how.is_value()) {
+        return eval::outcome{foundation::parse_error{{}, "no forms to read"}};
+    }
+    return current.how;
+}
+
 /// Returns @p roots as a single core index: the root itself when there is
 /// only one, otherwise a fresh @ref core::core_progn wrapping all of them —
 /// "this form, then that one" is what a program of several top-level forms
@@ -202,8 +304,10 @@ using program_report = basic_program_report<>;
 
 // e0cc2579-ecbe-41f7-973e-5649f0ba5bc6
 /// Runs @p source — one or more top-level forms — start to finish: installs
-/// the builtins, reads and elaborates every form into one arena, wraps more
-/// than one in a `progn`, and evaluates the result.
+/// the builtins, then reads, elaborates and runs each top-level form in order.
+/// The core arena and machine heap survive across forms; the evaluation step
+/// budget applies to each top-level form. Top-level PROGN propagates this
+/// order.
 ///
 /// This formalizes the chain `install_builtins` -> `read` ->
 /// `elaborate` -> `machine::run` that R5 left open-coded in
@@ -250,22 +354,12 @@ evaluate_program(std::string_view source, std::string_view witness_name = {})
         eval::install_builtins(symbols),
         [&](eval::standard_symbols k) -> foundation::result<eval::outcome> {
             known = k;
-            return foundation::and_then(
-                read_and_elaborate_all<DatumNodes, DatumList>(source, symbols,
-                                                              program),
-                [&](typename program_type::child_list const &roots)
-                    -> foundation::result<eval::outcome> {
-                    return foundation::and_then(
-                        detail::combine_roots(program, roots),
-                        [&](int root) -> foundation::result<eval::outcome> {
-                            program.set_root(root);
-                            eval::machine<Limits, program_type, table_type>
-                                running{program, symbols, k};
-                            auto const how = running.run();
-                            report.store = running.store();
-                            return how;
-                        });
-                });
+            eval::machine<Limits, program_type, table_type> running{program,
+                                                                    symbols, k};
+            auto const how = detail::read_and_run_all<DatumNodes, DatumList>(
+                source, symbols, program, running, k);
+            report.store = running.store();
+            return how;
         });
     bool witness_defined = false;
     if (!witness_name.empty()) {

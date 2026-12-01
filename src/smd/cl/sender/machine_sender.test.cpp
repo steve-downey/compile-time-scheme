@@ -272,3 +272,27 @@ TEST_CASE("MachineSenderTest - UnwindingAnAssignmentDoesNotStore") {
     REQUIRE(completed.is_value());
     CHECK(completed.as_value() == value{value_fixnum{8}});
 }
+
+TEST_CASE("MachineSenderTest - SpecialLookupAndRestoration") {
+    compiled prog = compile_source(
+        "(let ((x 1)) (declare (special x)) (let ((f (lambda () x))) "
+        "(let ((x 9)) (declare (special x)) (funcall f))))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{9}});
+    auto const x = prog.symbols.find("X");
+    REQUIRE(x);
+    CHECK_FALSE(prog.symbols.value(*x));
+}
+
+TEST_CASE("MachineSenderTest - SpecialRestorationOnError") {
+    compiled prog = compile_source("(let ((x 1)) (declare (special x)) "
+                                   "(unwind-protect (car 2) (setq x 8)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_error());
+    auto const x = prog.symbols.find("X");
+    REQUIRE(x);
+    CHECK_FALSE(prog.symbols.value(*x));
+}

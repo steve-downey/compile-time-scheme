@@ -105,6 +105,12 @@ class symbol_table {
     /// @pre @p id names an entry of this table
     constexpr auto set_value(symbol_id id, ValueSlot v) -> void;
 
+    /// Restores unboundness without changing the other slots.
+    constexpr auto clear_value(symbol_id id) -> void;
+    /// Global SPECIAL proclamation, independent of value boundness.
+    [[nodiscard]] constexpr auto is_special(symbol_id id) const -> bool;
+    constexpr auto proclaim_special(symbol_id id) -> void;
+
     /// Returns the function slot of @p id; empty means unbound.
     /// @pre @p id names an entry of this table
     [[nodiscard]] constexpr auto function(symbol_id id) const
@@ -129,6 +135,7 @@ class symbol_table {
         int name_offset{};
         int name_length{};
         bool interned{};
+        bool special = false;
         std::optional<ValueSlot> value{};
         std::optional<FunctionSlot> function{};
         std::optional<MacroSlot> macro{};
@@ -243,6 +250,29 @@ constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
                             MaxNameChars>::set_value(symbol_id id, ValueSlot v)
     -> void {
     entry_at(id).value = std::move(v);
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::clear_value(symbol_id id) -> void {
+    entry_at(id).value.reset();
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::is_special(symbol_id id) const
+    -> bool {
+    return entry_at(id).special;
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::proclaim_special(symbol_id id)
+    -> void {
+    entry_at(id).special = true;
 }
 
 template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,

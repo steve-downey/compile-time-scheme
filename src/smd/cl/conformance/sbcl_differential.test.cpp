@@ -91,7 +91,10 @@ void check_against_sbcl(std::span<corpus_case const> table) {
             form = "(let ((sb-ext:*evaluator-mode* :interpret)) (eval '" +
                    form + "))";
         }
-        auto const actual = sbcl_prin1(form);
+        // The oracle prints its argument, which makes a naked PROGN a
+        // non-top-level expression. EVAL preserves the source program's
+        // top-level proclamation and later macro-definition visibility.
+        auto const actual = sbcl_prin1("(eval '" + form + ")");
         REQUIRE(actual.has_value());
         CHECK(*actual == *expected);
     }
@@ -153,4 +156,13 @@ TEST_CASE("SbclDifferentialTest - LexicalBindingsAgreeWithSbcl") {
     }
     INFO("oracle: " << *version);
     check_against_sbcl(smd::cl::conformance::lexical_bindings);
+}
+
+TEST_CASE("SbclDifferentialTest - SpecialVariablesAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::special_variables);
 }
