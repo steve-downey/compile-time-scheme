@@ -159,7 +159,7 @@ Write each step's bounded execution brief before implementation; the completed `
 Boxes below track the complete step, including its independently drafted and reviewed post under the plan's §7.
 Record code acceptance separately while its post is pending.
 
-- [ ] C1 — function-values: callable values, lambda expressions, `function`, `funcall`, and `apply`
+- [ ] C1 — function-values: callable values, lambda expressions, `function`, `funcall`, and `apply` — implementation ready for review on `cl-function-values`; post pending its merge and pin
 - [ ] C2a — optional-and-rest: ordinary optional parameters, supplied-p and rest binding
 - [ ] C2b — keyword-and-aux: complete ordinary lambda lists
 - [ ] C3 — lexical-bindings: `let`, `let*`, `setq`, and shared captured locations

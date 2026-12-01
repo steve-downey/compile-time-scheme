@@ -51,3 +51,15 @@ together with at least one producer (`lambda` as an expression, or `#'f`)
 and at least one consumer (`funcall`, `apply`, or ordinary application of a
 value already known to hold one) in the same step — per D19, not a
 value alternative in isolation.
+
+## C1 disposition, 2026-12-01
+
+The function-value gap is closed in the proposed C1 implementation for `smd::cl`.
+`value_function` represents builtin and closure targets; lambda expressions, immediate lambda calls, `function` and `#'` produce them, and ordinary `funcall` and `apply` bindings consume them.
+The C1 corpus has 27 scalar-result witnesses and 14 error-outcome witnesses checked with SBCL 2.2.9.debian, including captured and expired lexical block activations.
+The checked-in SBCL test rechecks the scalar witnesses; error outcomes were checked separately without comparing implementation-specific condition text.
+
+The direct conformance driver returns the storage owning a callable outcome.
+The sender backend evaluates callable intermediates through the same machine and returns builtin function objects, but diagnoses a final closure result until a completion can carry its owning storage.
+That backend limit follows D17 and does not limit the direct language.
+This dated disposition supersedes the earlier prohibition on callable-value corpus entries; it does not change the historical account above.

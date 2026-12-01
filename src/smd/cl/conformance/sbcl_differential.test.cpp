@@ -109,3 +109,12 @@ TEST_CASE("SbclDifferentialTest - SpecDerivedCasesAgreeWithSbcl") {
     INFO("oracle: " << *version);
     check_against_sbcl(spec_derived);
 }
+
+TEST_CASE("SbclDifferentialTest - FunctionValuesAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; differential check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::function_values);
+}

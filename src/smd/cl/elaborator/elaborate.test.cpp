@@ -158,7 +158,7 @@ constexpr auto tower_literals_are_readable_but_not_executable() -> bool {
 }
 
 constexpr auto deferred_syntax_is_diagnosed() -> bool {
-    return fails("#(1 2)") && fails("#'car") && fails("`x") && fails(",x");
+    return fails("#(1 2)") && fails("`x") && fails(",x");
 }
 
 // ------------------------------------------------------------------
@@ -582,4 +582,32 @@ TEST_CASE("ElaborateTest - ErrorPropagation") {
     CHECK(the_leftmost_atom_error_wins());
     CHECK(exhausted_capacity_is_an_error());
     CHECK(too_many_subforms_is_an_error());
+}
+
+namespace {
+constexpr auto function_names_use_the_function_namespace() -> bool {
+    sym_table symbols;
+    auto const short_form = elaborate_text("#'f", symbols);
+    auto const long_form = elaborate_text("(function f)", symbols);
+    auto const f = symbols.find("F");
+    return short_form.has_value() && long_form.has_value() && f &&
+           short_form.value().leaf(short_form.value().root()) ==
+               core_leaf{smd::cl::core::core_function{*f}} &&
+           long_form.value().leaf(long_form.value().root()) ==
+               core_leaf{smd::cl::core::core_function{*f}};
+}
+
+constexpr auto malformed_functions_are_diagnosed() -> bool {
+    return fails("(function)") && fails("(function f g)") &&
+           fails("(function 42)") && fails("#'(progn 1)") &&
+           fails("(lambda)") && fails("(lambda (x x) x)") &&
+           fails("((if t (lambda () 1) (lambda () 2)))");
+}
+} // namespace
+static_assert(function_names_use_the_function_namespace());
+static_assert(malformed_functions_are_diagnosed());
+
+TEST_CASE("ElaborateTest - FunctionValues") {
+    CHECK(function_names_use_the_function_namespace());
+    CHECK(malformed_functions_are_diagnosed());
 }

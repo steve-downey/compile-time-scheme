@@ -204,10 +204,11 @@ lower_atoms(reader::datum_tree<MaxNodes, MaxList> const &form,
 
 /// What position a datum node occupies in the form being elaborated.
 enum class node_role : unsigned char {
-    unreachable,  ///< Not part of the program; emits nothing.
-    evaluate,     ///< An expression position.
-    quote_datum,  ///< Literal data.
-    operator_name ///< The head of a compound form, consumed by its parent.
+    unreachable,   ///< Not part of the program; emits nothing.
+    evaluate,      ///< An expression position.
+    quote_datum,   ///< Literal data.
+    function_name, ///< FUNCTION operand: symbol or lambda expression.
+    operator_name  ///< The head of a compound form, consumed by its parent.
 };
 
 /// Which form a compound datum in @ref node_role::evaluate denotes.
@@ -219,7 +220,9 @@ enum class form_kind : unsigned char {
     definition,  ///< `defun`.
     named_block, ///< `block`.
     block_exit,  ///< `return-from`.
-    protection   ///< `unwind-protect`.
+    protection,  ///< `unwind-protect`.
+    lambda,      ///< Anonymous function.
+    function     ///< FUNCTION special operator.
 };
 
 // 20b081ea-5806-495c-8476-d89fee98acdc
@@ -248,6 +251,10 @@ struct child_roles {
     switch (form) {
     case form_kind::quotation:
         return child_roles{0, node_role::quote_datum};
+    case form_kind::lambda:
+        return child_roles{1, node_role::evaluate};
+    case form_kind::function:
+        return child_roles{0, node_role::function_name};
     case form_kind::definition:
         return child_roles{2, node_role::evaluate};
     case form_kind::named_block:
@@ -275,6 +282,8 @@ struct node_plan {
 /// The special operators this elaborator recognizes, resolved to ids once
 /// per elaboration so that recognition is id comparison (decision D12).
 struct operator_ids {
+    symbol::symbol_id lambda{};      ///< `LAMBDA`.
+    symbol::symbol_id function{};    ///< `FUNCTION`.
     symbol::symbol_id quote{};       ///< `QUOTE`.
     symbol::symbol_id conditional{}; ///< `IF`.
     symbol::symbol_id sequence{};    ///< `PROGN`.
@@ -288,7 +297,9 @@ struct operator_ids {
 template <class SymbolTable>
 [[nodiscard]] constexpr auto resolve_operators(SymbolTable const &symbols)
     -> operator_ids {
-    return operator_ids{find_or_invalid(symbols, "QUOTE"),
+    return operator_ids{find_or_invalid(symbols, "LAMBDA"),
+                        find_or_invalid(symbols, "FUNCTION"),
+                        find_or_invalid(symbols, "QUOTE"),
                         find_or_invalid(symbols, "IF"),
                         find_or_invalid(symbols, "PROGN"),
                         find_or_invalid(symbols, "DEFUN"),
@@ -319,6 +330,12 @@ head_symbol(lowered_tree<MaxNodes, MaxList> const &tree,
     -> form_kind {
     if (!head.valid()) {
         return form_kind::call;
+    }
+    if (head == operators.lambda) {
+        return form_kind::lambda;
+    }
+    if (head == operators.function) {
+        return form_kind::function;
     }
     if (head == operators.quote) {
         return form_kind::quotation;
@@ -373,6 +390,7 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
         return node_role::unreachable;
     case node_role::quote_datum:
         return node_role::quote_datum;
+    case node_role::function_name:
     case node_role::evaluate:
         break;
     }
@@ -380,13 +398,19 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
     if (parent_branch.tag == reader::datum_branch::quote) {
         return node_role::quote_datum;
     }
+    if (parent_branch.tag == reader::datum_branch::function) {
+        return node_role::function_name;
+    }
     if (parent_branch.tag != reader::datum_branch::list) {
-        // `#(...)`, `#'f` and the backquote family have no evaluated
+        // `#(...)` and the backquote family have no evaluated
         // subforms yet: the emission pass reports, and reporting needs no
         // planned child.
         return node_role::unreachable;
     }
     if (link.ordinal == 0) {
+        if (parent_plan.form == form_kind::call && !tree.is_leaf(index)) {
+            return node_role::evaluate;
+        }
         return node_role::operator_name;
     }
     auto const shape = roles_of(parent_plan.form);
@@ -409,7 +433,8 @@ template <int MaxNodes, int MaxList>
 [[nodiscard]] constexpr auto
 form_of(lowered_tree<MaxNodes, MaxList> const &tree,
         operator_ids const &operators, int index, node_role role) -> form_kind {
-    if (role != node_role::evaluate || tree.is_leaf(index)) {
+    if ((role != node_role::evaluate && role != node_role::function_name) ||
+        tree.is_leaf(index)) {
         return form_kind::call;
     }
     auto const &branch = tree.branch(index);
@@ -678,6 +703,17 @@ emit_call(Ctx &ctx, typename Ctx::source_children const &source_children,
     // the read that makes emission a paramorphism rather than a plain
     // catamorphism.
     auto const callee = head_symbol(ctx.source, source_children);
+    if (!callee.valid() && !source_children.empty() &&
+        !ctx.source.is_leaf(source_children[0]) &&
+        ctx.plans[source_children[0]].form == form_kind::lambda) {
+        return foundation::and_then(
+            collect_emitted<typename Ctx::out_children>(children, 0),
+            [&ctx](typename Ctx::out_children operands) {
+                return add_branch_checked(ctx,
+                                          core::core_tag{core::core_invoke{}},
+                                          std::move(operands));
+            });
+    }
     if (!callee.valid()) {
         return foundation::parse_error{
             {}, "the head of a form must name a function"};
@@ -722,6 +758,10 @@ using parameter_list =
 template <class Ctx>
 [[nodiscard]] constexpr auto read_lambda_list(Ctx const &ctx, int index)
     -> foundation::result<parameter_list> {
+    if (ctx.source.is_leaf(index) &&
+        std::holds_alternative<core::core_nil>(ctx.source.leaf(index))) {
+        return parameter_list{};
+    }
     if (ctx.source.is_leaf(index) ||
         ctx.source.branch(index).tag != reader::datum_branch::list) {
         return foundation::parse_error{
@@ -739,6 +779,9 @@ template <class Ctx>
             if (ctx.symbols.name(name).starts_with('&')) {
                 return foundation::parse_error{
                     {}, "lambda list keywords are not yet supported"};
+            }
+            if (std::ranges::find(params, name) != params.end()) {
+                return foundation::parse_error{{}, "duplicate parameter name"};
             }
             if (params.size() >= params.capacity()) {
                 return foundation::parse_error{{}, "too many parameters"};
@@ -820,6 +863,38 @@ emit_definition(Ctx &ctx, typename Ctx::source_children const &source_children,
 }
 // d398d3f2-8862-4663-9e03-28262372feae end
 
+// 50138b42-e420-48f2-8619-2900be92715c
+/// Emits a lambda from syntax read by the same parameter parser as DEFUN.
+/// The paramorphism supplies the lambda list as syntax and the body as results.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_lambda(Ctx &ctx, typename Ctx::source_children const &source_children,
+            typename Ctx::source_children const &children)
+    -> foundation::result<int> {
+    if (children.size() < 2) {
+        return foundation::parse_error{{},
+                                       "lambda takes a lambda list and a body"};
+    }
+    return foundation::and_then(
+        read_lambda_list(ctx, source_children[1]),
+        [&ctx, &children](parameter_list const &params) {
+            return foundation::and_then(
+                collect_emitted<typename Ctx::out_children>(children, 2),
+                [&ctx, &params](typename Ctx::out_children body) {
+                    return foundation::and_then(
+                        add_branch_checked(ctx,
+                                           core::core_tag{core::core_progn{}},
+                                           std::move(body)),
+                        [&ctx, &params](int sequence) {
+                            return emit_wrapper(
+                                ctx, core::core_tag{core::core_lambda{params}},
+                                sequence);
+                        });
+                });
+        });
+}
+// 50138b42-e420-48f2-8619-2900be92715c end
+
 /// Emits `(block name form...)`, the source form.
 template <class Ctx>
 [[nodiscard]] constexpr auto
@@ -890,6 +965,14 @@ emit_compound(Ctx &ctx, node_plan const &plan,
         return add_leaf_checked(ctx, core::core_leaf{core::core_nil{}});
     }
     switch (plan.form) {
+    case form_kind::lambda:
+        return emit_lambda(ctx, source_children, children);
+    case form_kind::function:
+        if (children.size() != 2) {
+            return foundation::parse_error{
+                {}, "function takes exactly one argument"};
+        }
+        return children[1];
     case form_kind::quotation:
         if (children.size() != 2) {
             return foundation::parse_error{{},
@@ -936,7 +1019,7 @@ emit_evaluated(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
         return foundation::parse_error{
             {}, "vector literals are not yet executable"};
     case reader::datum_branch::function:
-        return foundation::parse_error{{}, "#'f is not yet executable"};
+        return branch.children[0];
     case reader::datum_branch::backquote:
     case reader::datum_branch::unquote:
     case reader::datum_branch::unquote_splice:
@@ -962,6 +1045,19 @@ emit_node(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
     case node_role::unreachable:
     case node_role::operator_name:
         return -1;
+    case node_role::function_name:
+        if (tree.is_leaf(index)) {
+            auto const id = name_at(ctx, index);
+            if (id.valid()) {
+                return add_leaf_checked(
+                    ctx, core::core_leaf{core::core_function{id}});
+            }
+        } else if (tree.branch(index).tag == reader::datum_branch::list &&
+                   ctx.plans[index].form == form_kind::lambda) {
+            return emit_evaluated(ctx, tree, index, node, ctx.plans[index]);
+        }
+        return foundation::parse_error{
+            {}, "function requires a name or lambda expression"};
     case node_role::evaluate:
         return emit_evaluated(ctx, tree, index, node, ctx.plans[index]);
     case node_role::quote_datum:
@@ -1040,7 +1136,7 @@ elaborate_into(reader::datum_tree<DatumNodes, DatumList> const &form,
 /// expression position is a call, with the callee resolved in the function
 /// namespace (Lisp-2). Self-evaluating atoms are fixnums, characters,
 /// strings, keywords, `NIL` and `T`; a numeric-tower literal is readable but
-/// not yet executable (decision D19), as are vectors, `#'f` and the
+/// not yet executable (decision D19), as are vectors and the
 /// backquote family.
 ///
 /// @tparam MaxNodes    Core-tree node capacity.

@@ -177,12 +177,28 @@ combine_roots(CoreTree &program, typename CoreTree::child_list const &roots)
 /// only the protected form's outcome). Asking whether a chosen symbol's
 /// function slot became defined is the same probe @c machine.test.cpp
 /// reaches for, formalized so a corpus case does not hand-roll it.
-struct program_report {
-    eval::outcome how;            ///< The program's completion.
-    eval::standard_symbols known; ///< Resolved `NIL` and `T`.
-    bool witness_defined = false; ///< Whether the witness symbol, if any,
-                                  ///< acquired a function definition.
+/// Owns every arena referenced by its outcome, including escaping closures.
+/// Copies retain valid index handles because the storage owns no interior
+/// pointers.
+template <eval::limits Limits = default_limits,
+          int CoreNodes = default_core_nodes,
+          int CoreChildren = default_core_children,
+          int MaxSymbols = default_max_symbols,
+          int MaxNameChars = default_max_name_chars>
+struct basic_program_report {
+    eval::outcome how{eval::value{}}; ///< The program's completion.
+    eval::standard_symbols known{};   ///< Resolved NIL/T identities.
+    bool witness_defined = false; ///< Whether the witness function was defined.
+    core::core_tree<CoreNodes, CoreChildren>
+        program{}; ///< Owned function bodies.
+    eval::symbol_table<MaxSymbols, MaxNameChars>
+        symbols{}; ///< Owned names and slots.
+    eval::heap<Limits.cells, Limits.string_chars, Limits.closures>
+        store{}; ///< Owned objects.
 };
+
+/// The report with the convenience driver's default capacities.
+using program_report = basic_program_report<>;
 
 // e0cc2579-ecbe-41f7-973e-5649f0ba5bc6
 /// Runs @p source — one or more top-level forms — start to finish: installs
@@ -219,13 +235,17 @@ template <
     int MaxNameChars = default_max_name_chars>
 [[nodiscard]] constexpr auto
 evaluate_program(std::string_view source, std::string_view witness_name = {})
-    -> program_report {
+    -> basic_program_report<Limits, CoreNodes, CoreChildren, MaxSymbols,
+                            MaxNameChars> {
     using table_type = eval::symbol_table<MaxSymbols, MaxNameChars>;
     using program_type = core::core_tree<CoreNodes, CoreChildren>;
 
-    table_type symbols;
-    program_type program;
-    eval::standard_symbols known{};
+    basic_program_report<Limits, CoreNodes, CoreChildren, MaxSymbols,
+                         MaxNameChars>
+        report;
+    auto &symbols = report.symbols;
+    auto &program = report.program;
+    auto &known = report.known;
     auto const ran = foundation::and_then(
         eval::install_builtins(symbols),
         [&](eval::standard_symbols k) -> foundation::result<eval::outcome> {
@@ -241,7 +261,9 @@ evaluate_program(std::string_view source, std::string_view witness_name = {})
                             program.set_root(root);
                             eval::machine<Limits, program_type, table_type>
                                 running{program, symbols, k};
-                            return running.run();
+                            auto const how = running.run();
+                            report.store = running.store();
+                            return how;
                         });
                 });
         });
@@ -251,9 +273,9 @@ evaluate_program(std::string_view source, std::string_view witness_name = {})
             witness_defined = symbols.function(*found).has_value();
         }
     }
-    return program_report{ran.has_value() ? ran.value()
-                                          : eval::outcome{ran.error()},
-                          known, witness_defined};
+    report.how = ran.has_value() ? ran.value() : eval::outcome{ran.error()};
+    report.witness_defined = witness_defined;
+    return report;
 }
 // e0cc2579-ecbe-41f7-973e-5649f0ba5bc6 end
 
