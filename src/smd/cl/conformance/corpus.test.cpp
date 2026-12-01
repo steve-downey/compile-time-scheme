@@ -74,3 +74,24 @@ TEST_CASE("CorpusTest - FunctionValues") {
                               CHECK(satisfies(c));
                           });
 }
+
+namespace {
+template <std::size_t Index>
+constexpr bool verified_optional_case = [] {
+    static_assert(satisfies(smd::cl::conformance::optional_rest[Index]));
+    return true;
+}();
+} // namespace
+
+static_assert([]<std::size_t... Indices>(std::index_sequence<Indices...>) {
+    return (verified_optional_case<Indices> && ...);
+}(std::make_index_sequence<smd::cl::conformance::optional_rest.size()>{}));
+
+TEST_CASE("CorpusTest - OptionalAndRest") {
+    std::ranges::for_each(smd::cl::conformance::optional_rest,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

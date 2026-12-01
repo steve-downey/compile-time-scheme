@@ -56,7 +56,7 @@ The handle contains no capacity, and a closure's variable environment retains th
 #+transclude: [[file:../src/smd/cl/eval/value.hpp::6c76aa23-f1b9-411e-a355-5fdc398d4f38]] :lines 2- :src cpp :end "6c76aa23-f1b9-411e-a355-5fdc398d4f38 end"
 
 =core_function= distinguishes function lookup from variable lookup.
-=core_lambda= is now executable, and the elaborator emits an anonymous lambda's implicit =progn= through the same required-parameter reader used by =defun=.
+=core_lambda= is now executable, and the elaborator emits an anonymous lambda's implicit =progn= through the same ordinary-parameter reader used by =defun=.
 =core_invoke= is the one new branch tag: an immediate lambda call must evaluate its callee, which a named =core_call= cannot express.
 =funcall= and =apply= remain ordinary function bindings.
 
@@ -79,6 +79,37 @@ Copying a report copies those owners, preserving index handles without borrowing
 =machine::run= itself returns handles borrowed from the caller-owned machine, program and symbol table, which must outlive their use.
 The sender adapter can use closures during evaluation, but diagnoses a final closure result because its completion does not carry an owner.
 A builtin function result needs no heap owner and can use the value completion.
+
+** Optional and rest parameter binding
+:PROPERTIES:
+:CUSTOM_ID: 4e1d229a-bb53-4682-94ce-9d90cea14431
+:END:
+
+A =core_lambda= keeps required names, optional descriptors and an optional rest name in its tag.
+An optional descriptor names its variable and supplied-p variable, with a child ordinal for an explicit initializer or =-1= for an implicit =nil=.
+The lambda's children contain those initializer expressions followed by the body, so core traversal and storage ownership cover every expression.
+
+#+transclude: [[file:../src/smd/cl/core/ast.hpp::4e0247ba-930a-4f0c-9be3-4a3b67cb99b5]] :lines 2- :src cpp :end "4e0247ba-930a-4f0c-9be3-4a3b67cb99b5 end"
+
+The elaborator's inherited roles distinguish lambda lists and parameter specifications from expressions.
+Only a specification's initializer child is evaluated syntax; parameter names and supplied-p names emit no variable references.
+The emission algebra appends a sparse table of synthesized initializer indices keyed by source specification index.
+The enclosing lambda reads that table while parsing names, and attaches the emitted initializers as its own children.
+The parser tracks the required, optional and rest-name phases and checks duplicate names across all binding positions.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::35ba1c34-2b0a-45ef-b849-d19b54b13052]] :lines 2- :src cpp :end "35ba1c34-2b0a-45ef-b849-d19b54b13052 end"
+
+Every invocation path enters the same binder.
+Required parameters extend the closure's captured variable environment first.
+A =k_parameters= frame then waits for each supplied value or omitted argument's initializer; resuming it binds the variable and supplied-p flag before moving to the next parameter.
+An initializer runs in the partially extended callee environment, retaining the closure's lexical block activations, and may call a function, fail or unwind through the ordinary machine channels.
+Once optional binding finishes, a reverse fold constructs the remaining arguments' rest list in source order and the machine enters the body.
+The temporary binding frame is gone before the body runs.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b]] :lines 2- :src cpp :end "485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b end"
+
+The C2a corpus has 24 scalar witnesses and 17 error outcomes, all checked with SBCL 2.2.9.debian.
+C2b owns keyword/aux binding and the review of parameter and argument limits; C2a retains the existing bounded capacities.
 
 ** The interned symbol table survives into the runtime program
 

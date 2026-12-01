@@ -168,3 +168,44 @@ TEST_CASE("DriverTest - ReturnedClosuresOwnTheirStorage") {
 TEST_CASE("DriverTest - IndirectCallsObeyMachineLimits") {
     CHECK(indirect_calls_obey_machine_limits());
 }
+
+namespace {
+constexpr auto parameter_binding_obeys_machine_limits() -> bool {
+    using smd::cl::eval::limits;
+    return error_is<limits{.cells = 0}>("((lambda (&rest xs) xs) 1)",
+                                        "heap is full") &&
+           error_is<limits{.cells = 0}>("((lambda (&optional x) x))",
+                                        "heap is full") &&
+           error_is<limits{.steps = 80}>("(defun f (&optional (x (f))) x) (f)",
+                                         "evaluation step limit exceeded") &&
+           error_is<limits{.frames = 8}>("(defun f (&optional (x (f))) x) (f)",
+                                         "control stack overflow");
+}
+
+constexpr auto returned_rest_lists_own_their_storage() -> bool {
+    auto original = evaluate_program("((lambda (&rest xs) xs) 1 2 3)");
+    auto const copy = original;
+    original = {};
+    if (!copy.how.is_value()) {
+        return false;
+    }
+    auto const first = smd::cl::eval::as_cons(copy.how.as_value());
+    return first.valid() &&
+           copy.store.cell(first).car ==
+               smd::cl::eval::value{value_fixnum{1}} &&
+           std::get<value_fixnum>(
+               copy.store
+                   .cell(smd::cl::eval::as_cons(copy.store.cell(first).cdr))
+                   .car)
+                   .value == 2;
+}
+} // namespace
+
+static_assert(parameter_binding_obeys_machine_limits());
+static_assert(returned_rest_lists_own_their_storage());
+TEST_CASE("DriverTest - ParameterBindingObeysMachineLimits") {
+    CHECK(parameter_binding_obeys_machine_limits());
+}
+TEST_CASE("DriverTest - ReturnedRestListsOwnTheirStorage") {
+    CHECK(returned_rest_lists_own_their_storage());
+}

@@ -43,3 +43,11 @@ least one lambda-list keyword, which is its own scoped piece of work
 (binding semantics, not just recognition — `&optional`'s default-value
 forms are themselves expressions needing evaluation in the right
 environment).
+
+## 2026-12-01 — C2a disposition
+
+Ordinary functions now bind `&optional` parameters, initialization forms, supplied-p variables and a trailing `&rest` parameter through the same binder for named and anonymous calls.
+Defaults execute in the partially bound callee environment through machine continuations.
+The original required-only restriction is removed for this prefix.
+`&key`, `&allow-other-keys`, `&aux` and the parameter/argument capacity review remain for C2b; macro lambda lists remain for C5c.
+The record remains open for those remaining forms.
