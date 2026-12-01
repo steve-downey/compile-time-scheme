@@ -213,6 +213,38 @@ The C4 corpus has 41 spec-derived cases: 35 scalar results and six errors, check
 The checked-in differential test compares scalar expectations; it does not compare condition identities or messages.
 The oracle wrapper evaluates the source program before printing, preserving top-level proclamation visibility; putting a bare source =progn= inside =prin1= makes it non-top-level and changes those results.
 
+** Datum expansion before elaboration
+:PROPERTIES:
+:CUSTOM_ID: 114eb762-0f63-4a15-a328-c8c029a3a02f
+:END:
+
+=macroexpand::expand= transforms datum trees before either conformance-driver path elaborates them.
+A =scan_down= role pass distinguishes executable forms, literal data, function operands, ordinary lambda lists, binding lists and their initialization forms.
+Operator recognition compares resolved symbol identities.
+Quote and the currently unimplemented backquote family remain opaque.
+Declarations, variable names and external keyword names are syntax rather than macro calls.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::55ebbb23-ce83-4066-9ca9-1f74480c9f15]] :lines 2- :src cpp :end "55ebbb23-ce83-4066-9ca9-1f74480c9f15 end"
+
+A short-circuiting paramorphism rewrites =when=, =unless=, =and= and =or= onto supported source forms.
+=or= binds each non-final operand to an uninterned temporary before testing and returning its value, so a successful operand runs once.
+Separate expansions allocate distinct identities even when the temporary has the same print name as a user variable.
+One host macro occurrence consumes one rewrite; rewrite fuel, output node capacity, list width, symbol entries and name-pool exhaustion are diagnosed independently.
+The standalone default output capacity equals the input capacity; the convenience driver reserves at least 256 expansion nodes and retains wider input arenas.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::b2207604-9847-458a-983e-c339953cf6de]] :lines 2- :src cpp :end "b2207604-9847-458a-983e-c339953cf6de end"
+
+Synthesizing a wrapper after its input children preserves I1 but can reorder leaves relative to the generated tree's shape.
+After a rewrite, a size catamorphism and inherited-offset scan assign reachable nodes their left-to-right postorder positions.
+Reindexing drops unused macro heads and restores I2 before elaboration.
+Unchanged trees retain their original nodes and indices.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::054fa156-1b86-4415-9fd3-bd406d7e7bf8]] :lines 2- :src cpp :end "054fa156-1b86-4415-9fd3-bd406d7e7bf8 end"
+
+The C5a corpus has 36 spec-derived cases: 34 scalar results and two malformed-form errors checked with SBCL 2.2.9.debian.
+Compile-time checks are instantiated per corpus case rather than aggregating a whole table into one constant evaluation.
+The scalar oracle compares values; it does not compare expansion printing or condition text.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

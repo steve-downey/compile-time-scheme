@@ -164,7 +164,7 @@ Record code acceptance separately while its post is pending.
 - [ ] C2b — keyword-and-aux: complete ordinary lambda lists — implementation ready for review on `cl-keyword-aux`; post pending its merge and pin
 - [ ] C3 — lexical-bindings: `let`, `let*`, `setq`, and shared captured locations — implementation ready for review on `cl-lexical-bindings`; post pending its merge and pin
 - [ ] C4 — special-variables: global values, declarations and dynamic restoration — implementation ready for review on `cl-special-variables`; post pending its merge and pin
-- [ ] C5a — expansion-pass: datum expansion with host conditional macros
+- [ ] C5a — expansion-pass: datum expansion with host conditional macros — implementation ready for review on `cl-expansion-pass`; post pending its merge and pin
 - [ ] C5b — backquote-and-gensym: nested backquote, splicing and fresh symbol identity
 - [ ] C5c — macro-functions: `defmacro`, macro lambda lists and source-order visibility
 - [ ] C5d — macro-integration: remaining host macros, spine corpus and later-lane dependency review
