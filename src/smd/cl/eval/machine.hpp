@@ -78,6 +78,16 @@ struct k_arguments {
         collected{}; ///< Subform values so far, left to right.
 };
 
+/// Waiting for an optional initializer, or an already-supplied argument.
+/// Keeping binding in a frame lets defaults call Lisp functions or unwind.
+template <int MaxArgs>
+struct k_parameters {
+    int node = -1;
+    lexical_scope env{};
+    foundation::static_vector<value, MaxArgs> args{};
+    int next = 0;
+};
+
 /// Waiting for a block's body, ready to catch an unwind aimed at this name.
 struct k_block {
     symbol::symbol_id name{}; ///< The name this exit point answers to.
@@ -167,9 +177,10 @@ class machine {
   private:
     using branch_type = typename CoreTree::branch_type;
     using k_args = detail::k_arguments<Limits.call_args + 1>;
+    using k_params = detail::k_parameters<Limits.call_args + 1>;
     using frame =
         std::variant<detail::k_if, detail::k_sequence, k_args, detail::k_block,
-                     detail::k_return_from, detail::k_protect>;
+                     detail::k_return_from, detail::k_protect, k_params>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -244,6 +255,9 @@ class machine {
 
     /// Enters the closure @p ref with @p args bound to its parameters.
     constexpr auto enter_closure(closure_ref ref, arg_list const &args) -> void;
+
+    /// Schedules one optional initializer, or enters the fully bound body.
+    constexpr auto bind_next(k_params state) -> void;
 
     /// Returns @p env extended by binding @p params to @p args pairwise.
     [[nodiscard]] constexpr auto bind_parameters(
@@ -484,6 +498,38 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         arg_list const args = f.collected;
         self->konts_.pop_back();
         self->combine(node, args);
+    }
+
+    constexpr auto operator()(k_params const &f) const -> void {
+        k_params state = f;
+        self->konts_.pop_back();
+        if (!self->pending_.is_value()) {
+            return;
+        }
+        auto const &lambda =
+            std::get<core::core_lambda>(self->program_.branch(state.node).tag);
+        auto const &parameter = lambda.optional[state.next];
+        bool const supplied =
+            lambda.params.size() + state.next < state.args.size();
+        auto const bound = foundation::and_then(
+            environment::extend(self->store_, state.env.variables,
+                                parameter.name, self->pending_.as_value()),
+            [&](value scope) -> foundation::result<value> {
+                if (!parameter.supplied.valid()) {
+                    return scope;
+                }
+                return environment::extend(
+                    self->store_, scope, parameter.supplied,
+                    supplied ? symbol_value(self->known_.t)
+                             : nil_value(self->known_));
+            });
+        if (!bound.has_value()) {
+            self->complete(outcome{bound.error()});
+            return;
+        }
+        state.env.variables = bound.value();
+        ++state.next;
+        self->bind_next(std::move(state));
     }
 
     constexpr auto operator()(detail::k_block const &f) const -> void {
@@ -896,7 +942,9 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::enter_closure(
             foundation::parse_error{{}, "malformed function definition"}});
         return;
     }
-    if (lambda->params.size() != args.size()) {
+    if (args.size() < lambda->params.size() ||
+        (!lambda->rest.valid() &&
+         args.size() > lambda->params.size() + lambda->optional.size())) {
         complete(
             outcome{foundation::parse_error{{}, "wrong number of arguments"}});
         return;
@@ -906,17 +954,63 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::enter_closure(
         complete(outcome{bound.error()});
         return;
     }
-    // No frame: the body's value is the call's value, so whatever frame is
-    // already underneath continues with its own environment. Entering a
-    // function therefore costs no continuation frame of its own. It is not
-    // yet a tail call in the usual sense, because the implicit `block` a
-    // `defun` body sits in does push one and cannot pop it until the body
-    // finishes — a self-call in tail position costs one frame per call
-    // rather than none.
-    go_to(definition.children[0],
-          detail::lexical_scope{bound.value(), entered.blocks});
+    bind_next(k_params{entered.lambda_node,
+                       detail::lexical_scope{bound.value(), entered.blocks},
+                       args, 0});
 }
 // 7fb628ca-8a1d-4af4-ac88-3a05726e237f end
+
+// 485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_next(k_params state)
+    -> void {
+    auto const &definition = program_.branch(state.node);
+    auto const &lambda = std::get<core::core_lambda>(definition.tag);
+    if (state.next < lambda.optional.size()) {
+        auto const &parameter = lambda.optional[state.next];
+        int const argument = lambda.params.size() + state.next;
+        if (parameter.initializer < -1 ||
+            parameter.initializer >= definition.children.size() - 1) {
+            malformed();
+            return;
+        }
+        if (!push(frame{state})) {
+            return;
+        }
+        if (argument < state.args.size()) {
+            complete(outcome{state.args[argument]});
+        } else if (parameter.initializer >= 0) {
+            go_to(definition.children[parameter.initializer], state.env);
+        } else {
+            complete(outcome{nil_value(known_)});
+        }
+        return;
+    }
+    auto const scope = [&]() -> foundation::result<value> {
+        if (!lambda.rest.valid()) {
+            return state.env.variables;
+        }
+        auto const rest = foundation::fold_left_short(
+            state.args |
+                std::views::drop(lambda.params.size() +
+                                 lambda.optional.size()) |
+                std::views::reverse,
+            nil_value(known_), [this](value tail, value const &head) {
+                return store_.cons(head, std::move(tail));
+            });
+        return foundation::and_then(rest, [&](value const &list) {
+            return environment::extend(store_, state.env.variables, lambda.rest,
+                                       list);
+        });
+    }();
+    if (!scope.has_value()) {
+        complete(outcome{scope.error()});
+        return;
+    }
+    state.env.variables = scope.value();
+    go_to(definition.children[definition.children.size() - 1], state.env);
+}
+// 485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_parameters(

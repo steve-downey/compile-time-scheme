@@ -197,3 +197,41 @@ TEST_CASE("MachineSenderTest - ReturningABuiltinNeedsNoHeapOwner") {
     CHECK(std::get<smd::cl::eval::builtin_op>(function.target) ==
           smd::cl::eval::builtin_op::add);
 }
+
+TEST_CASE("MachineSenderTest - ParameterDefaultsAndRestUseTheSameBinder") {
+    compiled prog =
+        compile_source("(apply (lambda (x &optional (y (+ x 1) p) &rest xs) "
+                       "(+ x y (if p (car xs) 0))) 3 (list 4 5))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{12}});
+}
+
+TEST_CASE("MachineSenderTest - UnwindDuringParameterInitialization") {
+    compiled prog = compile_source(
+        "(block out ((lambda (&optional (x (return-from out 7))) 0)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{7}});
+}
+
+TEST_CASE("MachineSenderTest - OptionalDefaultsAndRestUseTheSameBinder") {
+    compiled prog =
+        compile_source("(apply (lambda (x &optional (y (+ x 1)) &rest xs) "
+                       "(+ x y (car xs))) 1 (list 3 4))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{8}});
+}
+
+TEST_CASE("MachineSenderTest - ParameterDefaultMayTransferControl") {
+    compiled prog = compile_source(
+        "(block out (funcall (lambda (&optional (x (return-from out 7))) 0)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{7}});
+}

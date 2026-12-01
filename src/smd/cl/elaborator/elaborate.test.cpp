@@ -371,9 +371,9 @@ constexpr auto malformed_definitions_are_diagnosed() -> bool {
            fails("(defun 1 (x) x)") && fails("(defun nil (x) x)") &&
            // The lambda list must be a list of symbols.
            fails("(defun f x x)") && fails("(defun f (1) x)") &&
-           // Lambda list keywords are diagnosed rather than bound as if they
-           // were ordinary parameters.
-           fails("(defun f (&optional x) x)");
+           // A rest name must be followed by the end of this lambda-list
+           // prefix.
+           fails("(defun f (&rest x y) x)");
 }
 
 constexpr auto blocks_carry_their_name_in_the_tag() -> bool {
@@ -610,4 +610,33 @@ static_assert(malformed_functions_are_diagnosed());
 TEST_CASE("ElaborateTest - FunctionValues") {
     CHECK(function_names_use_the_function_namespace());
     CHECK(malformed_functions_are_diagnosed());
+}
+
+namespace {
+constexpr auto initializers_are_owned_lambda_children() -> bool {
+    sym_table symbols;
+    auto const result = elaborate_text(
+        "(lambda (a &optional (b (+ a 1) p) c &rest xs) b)", symbols);
+    if (!result.has_value()) {
+        return false;
+    }
+    auto const &program = result.value();
+    auto const &branch = program.branch(program.root());
+    auto const &lambda = std::get<core_lambda>(branch.tag);
+    return lambda.params.size() == 1 && lambda.optional.size() == 2 &&
+           lambda.optional[0].name == *symbols.find("B") &&
+           lambda.optional[0].supplied == *symbols.find("P") &&
+           lambda.optional[0].initializer == 0 &&
+           lambda.optional[1].initializer == -1 &&
+           lambda.rest == *symbols.find("XS") && branch.children.size() == 2 &&
+           std::holds_alternative<core_call>(
+               program.branch(branch.children[0]).tag) &&
+           std::holds_alternative<core_progn>(
+               program.branch(branch.children[1]).tag);
+}
+} // namespace
+
+static_assert(initializers_are_owned_lambda_children());
+TEST_CASE("ElaborateTest - InitializersAreOwnedLambdaChildren") {
+    CHECK(initializers_are_owned_lambda_children());
 }
