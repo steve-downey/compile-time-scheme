@@ -71,6 +71,7 @@ Five classes:
 | DIV-0028 | parser combinator layer has no `cl` client | `process` | **dissolved 2026-09-11 (B8)**, not closed; B1–B7 put `cl`'s reader on `smd::kit::parser`. The two copies the "third client" counted are `smdscheme`'s `parser/`, deleted from trunk at A3, and `compile-time-forth`'s, which was never in this repository — corrected 2026-09-16, the 2026-09-11 note read them as three front ends here. One real client is the point, not a shortfall |
 | DIV-0029 | superseding a ratified decision | `process` | accepted-permanent; establishes the pattern D32 (`docs/cl-language-scoping.md`) follows |
 | DIV-0034 | `sbcl_differential.test.cpp` validates the corpus, not `cl` | `process` | accepted-permanent; the reader-layer differential the name promised lands separately, in `conformance/reader_differential.test.cpp` (A4, broadened A5) |
+| DIV-0035 | SBCL 2.2.9 copies a parameter captured by an optional default | `toolchain` | C3 uses the interpreter for this witness; `cl` retains shared locations |
 | DIV-0038 | SBCL compiles a top-level `progn` as one unit | `toolchain` | the SBCL differential runs every form under SBCL's interpreter |
 
 There is no DIV-0005; the number was never issued.

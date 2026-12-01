@@ -150,11 +150,24 @@ struct core_call {
     friend constexpr auto operator==(core_call, core_call) -> bool = default;
 };
 
-/// An immediate lambda call: first child the callable, then its arguments.
+/// An indirect call: one callable child and its argument expressions.
+/// The callable is first by default; lowered bindings may put it last.
 /// A named core_call cannot express evaluating its callee as a subform.
 struct core_invoke {
+    /// Lowered parallel bindings evaluate init forms before the callable.
+    bool callee_last = false;
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_invoke, core_invoke)
+        -> bool = default;
+};
+
+/// Stores its one child's value in the nearest lexical or global binding.
+/// Assignment cannot be expressed by the existing pure core operations.
+struct core_assign {
+    symbol::symbol_id name{};
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_assign, core_assign)
         -> bool = default;
 };
 
@@ -285,9 +298,10 @@ struct core_unwind_protect {
 /// grows this variant as it lowers more special operators; decision D18
 /// keeps that growth slow — prefer lowering onto existing forms over new
 /// tags.
-using core_tag = std::variant<core_call, core_invoke, core_if, core_progn,
-                              core_cons, core_lambda, core_defun, core_block,
-                              core_return_from, core_unwind_protect>;
+using core_tag =
+    std::variant<core_call, core_invoke, core_assign, core_if, core_progn,
+                 core_cons, core_lambda, core_defun, core_block,
+                 core_return_from, core_unwind_protect>;
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07 end
 
 /// The elaborated core tree: a self-contained @ref foundation::tagged_tree

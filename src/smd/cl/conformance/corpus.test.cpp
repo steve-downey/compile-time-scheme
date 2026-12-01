@@ -114,3 +114,23 @@ TEST_CASE("CorpusTest - KeywordAndAux") {
         CHECK(satisfies(c));
     });
 }
+
+namespace {
+template <std::size_t Index>
+constexpr bool verified_lexical_case = [] {
+    static_assert(satisfies(smd::cl::conformance::lexical_bindings[Index]));
+    return true;
+}();
+} // namespace
+static_assert([]<std::size_t... Indices>(std::index_sequence<Indices...>) {
+    return (verified_lexical_case<Indices> && ...);
+}(std::make_index_sequence<smd::cl::conformance::lexical_bindings.size()>{}));
+
+TEST_CASE("CorpusTest - LexicalBindings") {
+    std::ranges::for_each(smd::cl::conformance::lexical_bindings,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}
