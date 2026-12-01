@@ -54,6 +54,15 @@ struct core_variable {
         -> bool = default;
 };
 
+/// A FUNCTION-namespace lookup producing a first-class function object.
+struct core_function {
+    symbol::symbol_id id{}; ///< The function name, never a variable lookup.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_function, core_function)
+        -> bool = default;
+};
+
 /// A self-evaluating keyword literal.
 struct core_keyword {
     symbol::symbol_id id{}; ///< The interned keyword.
@@ -125,9 +134,9 @@ struct core_quoted_symbol {
 };
 
 /// A core-tree leaf: one expression that has no subexpressions.
-using core_leaf =
-    std::variant<core_fixnum, core_variable, core_keyword, core_nil, core_t,
-                 core_character, core_string, core_quoted_symbol>;
+using core_leaf = std::variant<core_fixnum, core_variable, core_keyword,
+                               core_nil, core_t, core_character, core_string,
+                               core_quoted_symbol, core_function>;
 // 01c40466-6b6c-4651-b7b6-98c7a289ef5d end
 
 // 60da8def-db67-496e-9b36-6c544c60bc1e
@@ -139,6 +148,14 @@ struct core_call {
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_call, core_call) -> bool = default;
+};
+
+/// An immediate lambda call: first child the callable, then its arguments.
+/// A named core_call cannot express evaluating its callee as a subform.
+struct core_invoke {
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_invoke, core_invoke)
+        -> bool = default;
 };
 
 /// A two- or three-armed conditional; children are test, then, and
@@ -176,12 +193,8 @@ struct core_cons {
 /// A function definition: the parameters it binds, and one child, the body
 /// it evaluates with them bound.
 ///
-/// Not an expression yet. Nothing in the R5 object language evaluates a
-/// @c core_lambda — @ref core_defun reads this node without evaluating it,
-/// which is why there is no function object among the evaluator's values.
-/// The step that makes `lambda` an expression and `#'f` executable gives
-/// this node an evaluation rule and adds that value alternative; it does
-/// not change this node.
+/// Evaluating this node allocates a closure over the current lexical
+/// environment; core_defun installs the same representation in a function slot.
 struct core_lambda {
     foundation::static_vector<symbol::symbol_id, max_lambda_params>
         params{}; ///< The parameter names, left to right.
@@ -244,9 +257,9 @@ struct core_unwind_protect {
 /// grows this variant as it lowers more special operators; decision D18
 /// keeps that growth slow — prefer lowering onto existing forms over new
 /// tags.
-using core_tag =
-    std::variant<core_call, core_if, core_progn, core_cons, core_lambda,
-                 core_defun, core_block, core_return_from, core_unwind_protect>;
+using core_tag = std::variant<core_call, core_invoke, core_if, core_progn,
+                              core_cons, core_lambda, core_defun, core_block,
+                              core_return_from, core_unwind_protect>;
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07 end
 
 /// The elaborated core tree: a self-contained @ref foundation::tagged_tree

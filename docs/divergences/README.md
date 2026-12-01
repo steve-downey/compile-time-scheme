@@ -65,7 +65,7 @@ Five classes:
 | DIV-0022 | reader has no dotted-pair consing-dot syntax | `scope-decision` | deferred by the pivot's D6; carried into R3 unreopened; bit during R6 |
 | DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | ANSI-nonconforming; needs an elaborator ordering fix, forced by iteration macros |
 | DIV-0024 | lambda-list keywords diagnosed, not bound | `scope-decision` | required-parameters-only is decision D19's deliberate scope |
-| DIV-0025 | `lambda`/`#'f`/`funcall`/`apply` not executable | `scope-decision` | D19: no value channel without both a producer and a consumer in one step |
+| DIV-0025 | `lambda`/`#'f`/`funcall`/`apply` not executable | `scope-decision` | C1 implements the direct-language channel; see the dated disposition for the sender result-ownership limit |
 | DIV-0026 | GCC trunk r16-8246 misfolds memchr-lowered `find` | `toolchain` | GCC defect; keep the predicate-search workaround in `reader/number.hpp` |
 | DIV-0027 | elaborator/evaluator diagnostics carry no source position | `scope-decision` | needs a position/span column on `tagged_tree`; reader and foundation work |
 | DIV-0028 | parser combinator layer has no `cl` client | `process` | **dissolved 2026-09-11 (B8)**, not closed; B1–B7 put `cl`'s reader on `smd::kit::parser`. The two copies the "third client" counted are `smdscheme`'s `parser/`, deleted from trunk at A3, and `compile-time-forth`'s, which was never in this repository — corrected 2026-09-16, the 2026-09-11 note read them as three front ends here. One real client is the point, not a shortfall |

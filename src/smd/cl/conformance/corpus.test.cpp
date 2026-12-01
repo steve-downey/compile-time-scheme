@@ -7,7 +7,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <ranges>
+#include <utility>
 
 using smd::cl::conformance::ansi_test_adapted;
 using smd::cl::conformance::satisfies;
@@ -48,4 +50,27 @@ TEST_CASE("CorpusTest - SpecDerived") {
         INFO(c.origin);
         CHECK(satisfies(c));
     }
+}
+
+namespace {
+// Each program gets an independent constant-evaluation budget. Growing the
+// corpus must not spend one compiler-wide expression budget on every case.
+template <std::size_t Index>
+constexpr bool verified_function_case = [] {
+    static_assert(satisfies(smd::cl::conformance::function_values[Index]));
+    return true;
+}();
+} // namespace
+
+static_assert([]<std::size_t... Indices>(std::index_sequence<Indices...>) {
+    return (verified_function_case<Indices> && ...);
+}(std::make_index_sequence<smd::cl::conformance::function_values.size()>{}));
+
+TEST_CASE("CorpusTest - FunctionValues") {
+    std::ranges::for_each(smd::cl::conformance::function_values,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.origin);
+                              CHECK(satisfies(c));
+                          });
 }
