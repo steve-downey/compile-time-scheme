@@ -1,78 +1,69 @@
-# Language lane: C5c — macro-functions
+# Language lane: C5d — macro-integration
 
-Continue the stack from `cl-backquote-gensym` in a new worktree.
-The C5c PR targets that branch while its predecessors remain unmerged.
+Continue the stack from `cl-macro-functions` in a new worktree.
+The C5d PR targets that branch while its predecessors remain unmerged.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-Implement DEFMACRO with persistent program-wide macro definitions.
-Use a distinct macro lambda-list front end supporting destructuring, &body,
-&whole and &environment in their specified contexts, and ordinary initialized
-parameters where their rules agree.
-Represent the expansion environment explicitly and document its supported use.
-Run macro bodies through the authoritative evaluator and copy their results into
-owned datum storage with diagnosed capacities.
+Complete host COND and CASE as expansions, including single evaluation of the
+CASE key form, implicit PROGN in clauses, the empty-clause and T/OTHERWISE
+rules, and the value of a test-only COND clause.
+Repair `(block nil ...)` in the affected elaborator role handling, closing
+DIV-0023 with a language-level witness.
+Rerun the full spine corpus through the integrated pipeline and show that
+macroexpansion has not changed non-macro programs.
 
-Process top-level forms and top-level PROGN children in source order so later
-forms can use earlier macro definitions and helper functions.
-Document how this source evaluator differs from COMPILE-FILE/EVAL-WHEN.
-A macro may return another macro call; repeat expansion with bounded fuel.
-Quoted calls remain data.
+Record which parts of the retired pivot's language surface now have
+independently checked witnesses and which belong to later lanes.
+Review the later lanes' prerequisites against the resulting representation,
+then write their separate briefs and file-ownership rules before dispatch.
+Nonlocal control and multiple values remain below the spine.
 
 Demonstrate red before implementation; check semantic results against SBCL.
-Witness persistent definitions, macro-to-macro expansion, expansion loops,
-malformed output, exhausted datum storage, and errors in macro bodies.
-Address the live-tree portions of DIV-0010 and DIV-0024 that this implements.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
 - `src/smd/cl/macroexpand/expand.hpp`, `expand.test.cpp`
-- New macro lambda-list and datum/value bridge components under `src/smd/cl/macroexpand/`, with their tests and local CMake entries
-- `src/smd/cl/symbol/symbol_table.hpp`, `symbol_table.test.cpp` if macro-slot operations need changes
-- `src/smd/cl/eval/builtin.hpp`, `builtin.test.cpp`, `machine.hpp`, `machine.test.cpp`, `value.hpp` if expansion-environment values need representation
-- `src/smd/cl/conformance/driver.hpp`, `driver.test.cpp`
-- `src/smd/cl/conformance/corpus.hpp`, `corpus.test.cpp`, `sbcl_differential.test.cpp`
-- `src/smd/cl/conformance/CMakeLists.txt` if the public bridge needs dependency propagation
+- `src/smd/cl/elaborator/elaborate.hpp`, `elaborate.test.cpp` for BLOCK NIL
+- `src/smd/cl/conformance/corpus.hpp`, `corpus.test.cpp`, `sbcl_differential.test.cpp`, `driver.test.cpp`
 - `docs/compiler_architecture.org`
-- `docs/divergences/DIV-0010-defmacro-scope-and-lambda-list.md`, `DIV-0024-lambda-list-keywords-diagnosed.md`, `README.md`
+- `docs/divergences/DIV-0023-block-nil-rejected.md`, `README.md`, and any record a witness closes
+- `docs/cl-language-plan.md` §4 for the reviewed lane prerequisites
 - `checklist.md`, `step-brief-language.md`
 
 Make additional required file scope concrete before editing it.
-COND, CASE and BLOCK NIL belong to C5d.
 
 ## Satisfied dependencies
 
-Declaration/source-order processing: architecture custom ID `213fb8c8-78cb-48bb-aef2-68f3170ec4e9`.
-Host expansion and storage invariants: `114eb762-0f63-4a15-a328-c8c029a3a02f`.
+Macro functions and top-level processing: architecture custom ID `fc6fa06b-b9e3-49ab-80bc-d40a66f74981`.
 Backquote, dotted data and GENSYM: `e254e5b4-f864-4af1-ade7-04afc605b464`.
-C5b source anchors for its eventual post:
+Host expansion and storage invariants: `114eb762-0f63-4a15-a328-c8c029a3a02f`.
+C5c source anchors for its eventual post:
 
-- Backquote normalization: `macroexpand/expand.hpp`, `e3bf205e-849b-4d62-9206-91df14e5a9ec`.
-- Dotted reader syntax: `reader/detail/forms.hpp`, `8aabe5dd-401e-4c52-ae9e-07f21a7c763c`.
-- GENSYM protocol: `eval/builtin.hpp`, `c70bfa18-d14e-44d8-bd95-a7e5bed07fa1`.
+- Macro lambda-list translation: `macroexpand/macro_lambda.hpp`, `5ee36dc2-e041-4da8-bb44-1338e929e2d0`.
+- Datum to heap reflection: `macroexpand/datum_value.hpp`, `8401733f-c558-4fbc-8998-e5ffe0cf4f9f`.
+- Heap to datum reification: `macroexpand/datum_value.hpp`, `a65ae425-b6ed-487c-881f-28c295cbee74`.
+- Splice and call search: `macroexpand/expand.hpp`, `6a27d4f1-b760-48ad-baf7-a0c5afdec6f4`.
+- Expansion loop: `macroexpand/expand.hpp`, `68d06a55-5bb9-40ad-b5ee-f284dc150c2f`.
+- Top-level processing: `conformance/driver.hpp`, `d4799082-584a-4508-8297-ac0d43a432af`.
 
 ## Design obligations
 
-The current expansion API is stateless except for its shared symbol table.
-The evaluator table's macro slot is still std::monostate; replace that with an
-honest binding representation without borrowing from per-form source storage.
-The driver retains one core arena and heap across top-level evaluations.
-Earlier function closures and special-variable proclamations therefore persist.
-The elaboration-only driver path evaluates no definitions or proclamations.
+Host macros expand after user macros, bottom-up, in `detail::expand_hosts`.
+COND and CASE join WHEN, UNLESS, AND and OR there; keep evaluation counts and
+short-circuiting, and use fresh uninterned temporaries for a CASE key.
+User macros may expand into COND or CASE, and a user macro must still see a
+host conditional in its arguments as written.
 
-Backquote normalization runs before host expansion, even within quoted source;
-ordinary quoted macro-looking lists remain opaque.
-Normalize macro arguments consistently with that reader-style representation.
-GENSYM reads the dynamic *GENSYM-COUNTER* slot; explicit integer arguments do
-not read or increment it. Names are copied into symbol storage.
-Vector templates remain diagnosed under DIV-0036.
-Dotted data is a nonempty prefix plus final cdr, and may occur in macro results;
-a dotted expression may still be malformed executable source.
+The macro slot holds a `closure_ref`; DEFMACRO and DEFUN replace each other.
+Every expansion permanently spends heap cells and closures, as LET already
+does; size corpus cases to the default limits or configure them explicitly.
+DEFMACRO is top-level only, expansions must have source syntax, and keyword
+destructuring is diagnosed, all under DIV-0037.
 
-Preserve I1/I2 when synthesizing or reifying source.
-No returned macro expansion may borrow a cons cell or string from scratch storage.
+Preserve I1/I2 when synthesizing source.
 Do not draft the blog post as the implementing agent.
 
 Final reading before C++ edits: `docs/cpp-rules.md`.

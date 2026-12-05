@@ -280,6 +280,56 @@ The machine intercepts GENSYM invocation because it needs the shared symbol tabl
 
 #+transclude: [[file:../src/smd/cl/eval/builtin.hpp::c70bfa18-d14e-44d8-bd95-a7e5bed07fa1]] :lines 2- :src cpp :end "c70bfa18-d14e-44d8-bd95-a7e5bed07fa1 end"
 
+** Macro functions and top-level processing
+:PROPERTIES:
+:CUSTOM_ID: fc6fa06b-b9e3-49ab-80bc-d40a66f74981
+:END:
+
+DEFMACRO produces an ordinary closure, stored in the evaluator symbol table's macro slot as a =closure_ref=.
+The macro slot shares an owner with the heap, so a definition persists for the program like any DEFUN.
+DEFMACRO clears the function slot of its name; DEFUN clears the macro slot.
+
+The macro lambda list (CLHS 3.4.4) is translated to source before elaboration.
+Each pattern splits into ordinary lambda lists at its nested patterns, and the pieces chain through =APPLY=, with =FUNCALL= for =&whole= and =&environment=.
+A split closes its segment with a fresh =&rest= variable, so the elements after a nested pattern bind after its variables and their defaults can refer to them.
+Defaults, supplied-p variables, keywords, =&aux= and arity errors are then the C2b binder's, unchanged.
+=&body= and dotted tails spell =&rest=; keyword destructuring is diagnosed under DIV-0037.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/macro_lambda.hpp::5ee36dc2-e041-4da8-bb44-1338e929e2d0]] :lines 2- :src cpp :end "5ee36dc2-e041-4da8-bb44-1338e929e2d0 end"
+
+A macro call crosses the datum/value bridge twice.
+The call form is reflected into heap objects; the quote family becomes =(QUOTE x)= and =(FUNCTION x)= lists.
+=machine::call= then runs the closure on the form and =NIL=, from an empty frame stack, so a macro's own calls remain machine states.
+The returned object is reified into an independent datum tree by an unfold over the heap: a cyclic structure exhausts the node budget, and an object without source syntax is diagnosed.
+Neither side borrows storage from the other.
+The heap is not collected, so each expansion permanently spends its argument cells and the closures of its binding chain; =LET= already spends closures the same way.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/datum_value.hpp::8401733f-c558-4fbc-8998-e5ffe0cf4f9f]] :lines 2- :src cpp :end "8401733f-c558-4fbc-8998-e5ffe0cf4f9f end"
+
+#+transclude: [[file:../src/smd/cl/macroexpand/datum_value.hpp::a65ae425-b6ed-487c-881f-28c295cbee74]] :lines 2- :src cpp :end "a65ae425-b6ed-487c-881f-28c295cbee74 end"
+
+=expand_with= expands user macro calls before host conditionals.
+Each round finds the leftmost outermost call in an executable position, expands it, and splices the result into a freshly emitted tree, preserving I1 and I2.
+Outermost-first matters: a macro sees its arguments as written, including host conditionals it may quote.
+Every call spends one rewrite from the budget that backquotes and host macros also use, so a macro that returns its own call stops with a diagnosed rewrite limit.
+DEFMACRO in an executable position is diagnosed.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::6a27d4f1-b760-48ad-baf7-a0c5afdec6f4]] :lines 2- :src cpp :end "6a27d4f1-b760-48ad-baf7-a0c5afdec6f4 end"
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::68d06a55-5bb9-40ad-b5ee-f284dc150c2f]] :lines 2- :src cpp :end "68d06a55-5bb9-40ad-b5ee-f284dc150c2f end"
+
+The driver processes top-level forms as a worklist over one normalized read form (CLHS 3.2.3.1).
+A top-level PROGN contributes its subforms; a top-level macro call contributes its expansion, which is itself top level; DEFMACRO installs its function; anything else is expanded, elaborated and run.
+Each form runs before the next is examined, so later forms and later macro bodies see earlier macros, functions and proclamations.
+This is a source evaluator's order: every top-level form runs when it is processed.
+There is no COMPILE-FILE separation of compile time from load time, and EVAL-WHEN is not implemented.
+The elaboration-only path evaluates nothing and therefore diagnoses DEFMACRO.
+
+#+transclude: [[file:../src/smd/cl/conformance/driver.hpp::d4799082-584a-4508-8297-ac0d43a432af]] :lines 2- :src cpp :end "d4799082-584a-4508-8297-ac0d43a432af end"
+
+The expansion environment is =NIL=, which designates the null lexical environment.
+Without MACROLET or SYMBOL-MACROLET, that is the only environment an expansion here can have; the global definitions are the symbol table's slots.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
