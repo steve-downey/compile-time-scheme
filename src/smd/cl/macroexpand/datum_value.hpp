@@ -55,10 +55,9 @@ template <class Tree, class Heap, class SymbolTable>
 /// such as functions are diagnosed. A circular structure exhausts the node
 /// capacity and is diagnosed the same way.
 template <class Tree, class Heap, class SymbolTable>
-[[nodiscard]] constexpr auto to_datum(eval::value const &object,
-                                      Heap const &store,
-                                      SymbolTable const &symbols,
-                                      eval::standard_symbols known)
+[[nodiscard]] constexpr auto
+to_datum(eval::value const &object, Heap const &store,
+         SymbolTable const &symbols, eval::standard_symbols known)
     -> foundation::result<Tree>;
 
 namespace detail {
@@ -73,7 +72,8 @@ struct reify_task {
 };
 
 /// The list prefix of a cons chain and the object that ends it.
-template <int MaxList> struct chain {
+template <int MaxList>
+struct chain {
     foundation::static_vector<eval::value, MaxList + 1> elements;
     eval::value tail;
 };
@@ -110,8 +110,8 @@ constexpr auto smd::cl::macroexpand::to_value(Tree const &tree, Heap &store,
             return index == within.root() || (parent && *parent);
         });
     auto const nil = eval::nil_value(known);
-    auto const atom = [&](reader::datum_atom const &leaf)
-        -> foundation::result<eval::value> {
+    auto const atom =
+        [&](reader::datum_atom const &leaf) -> foundation::result<eval::value> {
         if (auto const *n = std::get_if<reader::datum_fixnum>(&leaf))
             return eval::value{eval::value_fixnum{n->value}};
         if (auto const *s = std::get_if<reader::datum_symbol>(&leaf))
@@ -150,10 +150,10 @@ constexpr auto smd::cl::macroexpand::to_value(Tree const &tree, Heap &store,
                 return cons_onto(branch.children, nil);
             }
             if (branch.tag == tag::dotted_list) {
-                return cons_onto(branch.children |
-                                     std::views::take(branch.children.size() -
-                                                      1),
-                                 branch.children[branch.children.size() - 1]);
+                return cons_onto(
+                    branch.children |
+                        std::views::take(branch.children.size() - 1),
+                    branch.children[branch.children.size() - 1]);
             }
             if (branch.tag == tag::quote || branch.tag == tag::function) {
                 return foundation::and_then(
@@ -196,7 +196,8 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
     };
     state current{};
     current.work.push_back(detail::reify_task{object});
-    auto const full = foundation::parse_error{{}, "macro expansion output full"};
+    auto const full =
+        foundation::parse_error{{}, "macro expansion output full"};
     auto const emit = [&](state &st, auto const &make) {
         if (st.out.size() == st.out.capacity()) {
             st.failure = full;
@@ -221,8 +222,8 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
             if (task.build) {
                 int const count = task.width + (task.dotted ? 1 : 0);
                 children parts;
-                parts.append_range(st.done | std::views::drop(st.done.size() -
-                                                              count));
+                parts.append_range(st.done |
+                                   std::views::drop(st.done.size() - count));
                 decltype(st.done) kept;
                 kept.append_range(st.done |
                                   std::views::take(st.done.size() - count));
@@ -240,8 +241,8 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
             if (auto const *c = std::get_if<eval::value_character>(&v))
                 return emit(st, leaf(reader::datum_character{c->value}));
             if (auto const *s = std::get_if<eval::value_symbol>(&v)) {
-                bool const keyword = s->id.valid() &&
-                                     symbols.name(s->id).starts_with(':');
+                bool const keyword =
+                    s->id.valid() && symbols.name(s->id).starts_with(':');
                 return emit(st, keyword ? leaf(reader::datum_keyword{s->id})
                                         : leaf(reader::datum_symbol{s->id}));
             }
@@ -264,13 +265,13 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
             }
             auto const parts = detail::split_chain<max_list>(v, store);
             if (parts.elements.size() > max_list) {
-                st.failure =
-                    foundation::parse_error{{}, "macro expansion list too wide"};
+                st.failure = foundation::parse_error{
+                    {}, "macro expansion list too wide"};
                 return foundation::step_status::done;
             }
             bool const dotted = !eval::is_false(parts.tail, known);
-            int const pending = static_cast<int>(parts.elements.size()) +
-                                (dotted ? 2 : 1);
+            int const pending =
+                static_cast<int>(parts.elements.size()) + (dotted ? 2 : 1);
             if (st.work.size() + pending > st.work.capacity()) {
                 st.failure = full;
                 return foundation::step_status::done;

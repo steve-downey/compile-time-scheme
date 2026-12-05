@@ -102,8 +102,8 @@ namespace {
 constexpr auto fresh_storage_exhaustion_is_diagnosed() -> bool {
     using small = smd::cl::symbol::symbol_table<int, int, int, 12, 96>;
     small symbols;
-    auto const input = smd::cl::reader::read<64, 16>(
-        "(defmacro m ((a) (b) (c)) a)", symbols);
+    auto const input =
+        smd::cl::reader::read<64, 16>("(defmacro m ((a) (b) (c)) a)", symbols);
     return input.has_value() &&
            !smd::cl::macroexpand::macro_function<tree>(input.value(), symbols)
                 .has_value();
