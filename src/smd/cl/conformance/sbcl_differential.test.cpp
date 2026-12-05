@@ -183,3 +183,12 @@ TEST_CASE("SbclDifferentialTest - BackquoteAndGensymAgreeWithSbcl") {
     INFO("oracle: " << *version);
     check_against_sbcl(smd::cl::conformance::backquote_gensym);
 }
+
+TEST_CASE("SbclDifferentialTest - MacroFunctionsAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::macro_functions);
+}

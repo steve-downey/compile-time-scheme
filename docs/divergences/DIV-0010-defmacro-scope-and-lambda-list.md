@@ -94,3 +94,19 @@ Appended, not edited in place, per the append-only rule for these docs.
 **Class: mixed.**
 Divergence 1 (registration scoped to one top-level form) is a `defect`: ANSI makes a `defmacro` visible to every later form, and this closes under D12's macro slot in a global symbol table.
 Divergences 2, 3 and 4 (the `(quote name)` rewrite, the reduced macro lambda list, the reification restrictions) are `scope-decision` and may be pinned by tests.
+
+## 2026-12-05 — C5c disposition for `cl`
+
+This records what `cl` now supports. It does not describe a change to `smdlisp`, which is frozen at `iteration/smdlisp-final`.
+
+Item 1, the `defect`: `cl` macro definitions live in the evaluator symbol table's macro slot and persist for the whole program.
+The driver processes top-level forms, top-level PROGN subforms and top-level macro expansions in source order.
+A later form, a later macro body and a later expansion can all use an earlier definition.
+This closes the defect for `cl`.
+
+Item 2: `cl`'s DEFMACRO installs a global definition and returns the macro name.
+Item 3: `cl` supports `&optional`, `&key`, `&aux`, `&body`, dotted rest, `&whole`, `&environment` and destructuring in required, optional and rest positions.
+Item 4: macro arguments see normalized backquote forms, and dotted expansions are representable.
+
+The remaining limits are recorded as scope decisions in DIV-0037.
+This record stays open only as the history of the retired iteration.

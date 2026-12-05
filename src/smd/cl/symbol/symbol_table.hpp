@@ -120,6 +120,10 @@ class symbol_table {
     /// @pre @p id names an entry of this table
     constexpr auto set_function(symbol_id id, FunctionSlot f) -> void;
 
+    /// Makes @p id's function slot unbound, leaving the other slots untouched.
+    /// @pre @p id names an entry of this table
+    constexpr auto clear_function(symbol_id id) -> void;
+
     /// Returns the macro slot of @p id; empty means no macro definition.
     /// @pre @p id names an entry of this table
     [[nodiscard]] constexpr auto macro(symbol_id id) const
@@ -128,6 +132,10 @@ class symbol_table {
     /// Writes the macro slot of @p id, leaving the other slots untouched.
     /// @pre @p id names an entry of this table
     constexpr auto set_macro(symbol_id id, MacroSlot m) -> void;
+
+    /// Removes @p id's macro definition, leaving the other slots untouched.
+    /// @pre @p id names an entry of this table
+    constexpr auto clear_macro(symbol_id id) -> void;
 
   private:
     // e8219367-476a-4b85-882a-87d179d1a271
@@ -306,6 +314,21 @@ constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
                             MaxNameChars>::set_macro(symbol_id id, MacroSlot m)
     -> void {
     entry_at(id).macro = std::move(m);
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::clear_function(symbol_id id)
+    -> void {
+    entry_at(id).function.reset();
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::clear_macro(symbol_id id) -> void {
+    entry_at(id).macro.reset();
 }
 
 template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,

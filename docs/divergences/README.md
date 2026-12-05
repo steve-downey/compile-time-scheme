@@ -50,7 +50,7 @@ Five classes:
 | DIV-0007 | datum arena is caller-owned | `defect` | dangling-view lifetime design; closes under D12 |
 | DIV-0008 | nested backquote has no depth tracking | `defect` | Closed for live list templates at C5b; vectors remain diagnosed under DIV-0036 |
 | DIV-0009 | recursive `defun` unsupported | `defect` | **the headline defect**; closes under D12, witnessed in R5 |
-| DIV-0010 | `defmacro` scope and lambda list | mixed | per-form scope is `defect` (closes under D12); the lambda-list subset and reification limits are `scope-decision` |
+| DIV-0010 | `defmacro` scope and lambda list | mixed | per-form scope `defect` closed for `cl` at C5c; remaining macro limits are DIV-0037 |
 | DIV-0011 | uncaught `throw` runs cleanups | `scope-decision` | needs a condition system; diagnosed, never silent |
 | DIV-0012 | `source_literal` copied not shared | `artifact-of-D1` | closes under D11 |
 | DIV-0013 | constexpr null compare under `-fsanitize=null` | `toolchain` | GCC defect; re-verify against the current trunk in R1 |
@@ -64,7 +64,7 @@ Five classes:
 | DIV-0021 | same-named inner exit scope shadows permanently | `defect` | ANSI-nonconforming, and the environment grows without bound in a loop; needs D13 |
 | DIV-0022 | reader has no dotted-pair consing-dot syntax | `scope-decision` | Closed for live `cl` at C5b; reader/printer differential coverage added |
 | DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | ANSI-nonconforming; needs an elaborator ordering fix, forced by iteration macros |
-| DIV-0024 | ordinary lambda lists implemented; macro lists remain | `scope-decision` | ordinary lists closed by C2b; macro lists belong to C5c |
+| DIV-0024 | ordinary and macro lambda lists implemented | `scope-decision` | ordinary lists closed by C2b; macro lists closed by C5c |
 | DIV-0025 | `lambda`/`#'f`/`funcall`/`apply` not executable | `scope-decision` | C1 implements the direct-language channel; see the dated disposition for the sender result-ownership limit |
 | DIV-0026 | GCC trunk r16-8246 misfolds memchr-lowered `find` | `toolchain` | GCC defect; keep the predicate-search workaround in `reader/number.hpp` |
 | DIV-0027 | elaborator/evaluator diagnostics carry no source position | `scope-decision` | needs a position/span column on `tagged_tree`; reader and foundation work |
@@ -73,6 +73,7 @@ Five classes:
 | DIV-0034 | `sbcl_differential.test.cpp` validates the corpus, not `cl` | `process` | accepted-permanent; the reader-layer differential the name promised lands separately, in `conformance/reader_differential.test.cpp` (A4, broadened A5) |
 | DIV-0035 | SBCL 2.2.9 copies a parameter captured by an optional default | `toolchain` | C3 uses the interpreter for this witness; `cl` retains shared locations |
 | DIV-0036 | vector backquote templates await value storage | `scope-decision` | diagnosed per the C5b plan; reopen when vectors execute |
+| DIV-0037 | top-level DEFMACRO, source-data expansions, no keyword destructuring | `scope-decision` | diagnosed per C5c; may be pinned |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.

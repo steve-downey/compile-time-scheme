@@ -20,6 +20,7 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <utility>
 #include <variant>
 
@@ -189,8 +190,19 @@ class machine {
     /// @pre the program has a root
     [[nodiscard]] constexpr auto run() -> outcome;
 
+    /// Invokes @p target on @p args from an empty control stack and returns
+    /// how the call completed. The macro expander enters Lisp code here: the
+    /// call is one more machine state, so a macro function's own calls stay
+    /// on the frame stack rather than the C++ stack.
+    [[nodiscard]] constexpr auto call(function_binding target,
+                                      std::span<value const> args) -> outcome;
+
     /// Returns the heap, so a caller can read the objects a value names.
     [[nodiscard]] constexpr auto store() const -> heap_type const &;
+
+    /// Returns the heap for a caller that builds argument objects, such as a
+    /// macro form reflected from source data before @ref call.
+    [[nodiscard]] constexpr auto store() -> heap_type &;
 
   private:
     using branch_type = typename CoreTree::branch_type;
@@ -211,6 +223,9 @@ class machine {
     struct branch_visitor;
     struct resume_visitor;
     struct combine_visitor;
+
+    /// Runs the state already loaded until no work remains.
+    [[nodiscard]] constexpr auto drive() -> outcome;
 
     /// Advances the machine one transition.
     constexpr auto step() -> foundation::step_status;
@@ -455,6 +470,8 @@ struct machine<Limits, CoreTree, SymbolTable>::branch_visitor {
             return;
         }
         self->symbols_.set_function(tag.name, function_binding{made.value()});
+        // A global function definition replaces a macro of the same name.
+        self->symbols_.clear_macro(tag.name);
         self->complete(outcome{symbol_value(tag.name)});
     }
 
@@ -931,6 +948,11 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::store() const
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::store() -> heap_type & {
+    return store_;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::complete(outcome o)
     -> void {
     control_ = -1;
@@ -1264,6 +1286,27 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::run(int root)
     konts_ = {};
     call_.reset();
     pending_ = outcome{nil_value(known_)};
+    return drive();
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::call(
+    function_binding target, std::span<value const> args) -> outcome {
+    control_ = -1;
+    env_ = detail::lexical_scope{nil_value(known_), nil_value(known_)};
+    konts_ = {};
+    call_.reset();
+    pending_ = outcome{nil_value(known_)};
+    auto const collected = collect_arguments(args);
+    if (!collected.has_value()) {
+        return outcome{collected.error()};
+    }
+    schedule_call(std::move(target), collected.value());
+    return drive();
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::drive() -> outcome {
     auto const steps = foundation::trampoline(
         *this, Limits.steps, [](machine &m) { return m.step(); });
     // A budget failure halts before pending continuations can restore bindings.

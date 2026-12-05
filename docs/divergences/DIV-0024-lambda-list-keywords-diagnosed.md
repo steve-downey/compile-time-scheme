@@ -61,3 +61,12 @@ Aux variables may shadow earlier variables.
 The parameter and default call-argument capacities are now 64; tests configure reader/core storage explicitly to exercise 50-parameter forms.
 DIV-0024 is closed for ordinary lambda lists.
 Macro lambda lists, destructuring, `&whole` and `&environment` remain outside this claim and belong to C5c.
+
+## 2026-12-05 — C5c disposition: macro lambda lists
+
+DEFMACRO now accepts macro lambda lists.
+A pattern is split into ordinary lambda lists at each nested pattern, and those lists are bound through the C2b binder.
+Defaults, supplied-p variables, keyword parsing, `&aux` and arity diagnostics therefore follow the same rules for macros as for functions.
+`&body` and dotted tails spell `&rest`; `&whole` and `&environment` are supported in their specified positions.
+Destructuring a keyword parameter is diagnosed under DIV-0037.
+The record is closed for `cl`.
