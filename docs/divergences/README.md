@@ -74,9 +74,11 @@ Five classes:
 | DIV-0035 | SBCL 2.2.9 copies a parameter captured by an optional default | `toolchain` | C3 uses the interpreter for this witness; `cl` retains shared locations |
 | DIV-0036 | vector backquote templates await value storage | `scope-decision` | diagnosed per the C5b plan; reopen when vectors execute |
 | DIV-0037 | top-level DEFMACRO, source-data expansions, no keyword destructuring | `scope-decision` | diagnosed per C5c; may be pinned |
+| DIV-0038 | SBCL compiles a top-level `progn` as one unit | `toolchain` | the SBCL differential runs every form under SBCL's interpreter |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.
+DIV-0035 through DIV-0037 are issued on the language branches and land with them.
 
 ## Tests that pin a defect
 
