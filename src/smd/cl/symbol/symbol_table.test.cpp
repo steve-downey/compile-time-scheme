@@ -259,3 +259,25 @@ static_assert(special_metadata_is_independent_of_boundness());
 TEST_CASE("SymbolTableTest - SpecialMetadataAndUnboundness") {
     CHECK(special_metadata_is_independent_of_boundness());
 }
+
+namespace {
+constexpr auto clearing_one_operator_slot_leaves_the_others() -> bool {
+    table symbols;
+    auto const m = symbols.intern("M");
+    symbols.set_value(m, value_slot{1});
+    symbols.set_function(m, function_slot{2});
+    symbols.set_macro(m, macro_slot{3});
+    symbols.clear_function(m);
+    if (symbols.function(m) || symbols.macro(m) != macro_slot{3}) {
+        return false;
+    }
+    symbols.set_function(m, function_slot{4});
+    symbols.clear_macro(m);
+    return !symbols.macro(m) && symbols.function(m) == function_slot{4} &&
+           symbols.value(m) == value_slot{1};
+}
+} // namespace
+static_assert(clearing_one_operator_slot_leaves_the_others());
+TEST_CASE("SymbolTableTest - ClearingOneOperatorSlotLeavesTheOthers") {
+    CHECK(clearing_one_operator_slot_leaves_the_others());
+}

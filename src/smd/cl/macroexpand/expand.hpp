@@ -9,6 +9,7 @@
 #include <smd/cl/foundation/static_vector.hpp>
 #include <smd/cl/foundation/tagged_tree.hpp>
 #include <smd/cl/foundation/tagged_tree_schemes.hpp>
+#include <smd/cl/foundation/trampoline.hpp>
 #include <smd/cl/reader/datum.hpp>
 #include <smd/cl/symbol/symbol_id.hpp>
 #include <smd/cl/symbol/symbol_table.hpp>
@@ -17,6 +18,7 @@
 #include <array>
 #include <functional>
 #include <initializer_list>
+#include <optional>
 #include <ranges>
 #include <string_view>
 #include <tuple>
@@ -42,7 +44,61 @@ expand(reader::datum_tree<InputNodes, MaxList> const &source,
     -> foundation::result<reader::datum_tree<
         OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>>;
 
+/// As @ref expand, first expanding calls to user-defined macros.
+///
+/// A call is a list in an executable position whose head symbol has a macro
+/// definition. The leftmost outermost call expands first, so a macro sees
+/// its arguments as written, including calls to other macros and host
+/// conditionals. @p call_macro receives a tree whose root is the call and
+/// returns the expansion; the expansion replaces the call and the search
+/// repeats over the whole result, so a macro may return another macro call.
+/// Each call consumes one rewrite from @p budget. DEFMACRO in an executable
+/// position is diagnosed: definitions are processed only at top level.
+///
+/// @tparam Expander Callable: `result<Tree>(Tree const&)` for the output
+///                  tree type.
+template <int OutputNodes = 0, int InputNodes, int MaxList, class SymbolTable,
+          class Expander>
+[[nodiscard]] constexpr auto
+expand_with(reader::datum_tree<InputNodes, MaxList> const &source,
+            SymbolTable &symbols, Expander &&call_macro, limits budget = {})
+    -> foundation::result<reader::datum_tree<
+        OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>>;
+
+/// Normalizes list backquotes into the source forms that build them, as the
+/// first stage of @ref expand. Macro calls then receive normalized data.
+template <int OutputNodes = 0, int InputNodes, int MaxList, class SymbolTable>
+[[nodiscard]] constexpr auto
+normalize(reader::datum_tree<InputNodes, MaxList> const &source,
+          SymbolTable &symbols, limits budget = {})
+    -> foundation::result<reader::datum_tree<
+        OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>>;
+
+/// A tree after @ref splice, with where each old node went.
+template <class Tree>
+struct spliced {
+    Tree tree{}; ///< The new tree.
+    foundation::static_vector<int, Tree{}.capacity()>
+        moved{}; ///< New index of each old node, or -1 if it was dropped.
+};
+
+/// Replaces the subtree at @p target with a copy of @p replacement.
+/// Emission follows @p tree's index order, so I1 and I2 are preserved and
+/// nodes no longer reachable from the root are not copied. The replacement
+/// root's new index is `moved[target]`.
+template <class Tree>
+[[nodiscard]] constexpr auto splice(Tree const &tree, int target,
+                                    Tree const &replacement)
+    -> foundation::result<spliced<Tree>>;
+
 namespace detail {
+
+/// The leftmost outermost user macro call in an executable position, or -1.
+/// DEFMACRO there is diagnosed.
+template <class Tree, class Symbols>
+[[nodiscard]] constexpr auto next_macro_call(Tree const &tree,
+                                             Symbols const &symbols)
+    -> foundation::result<int>;
 
 template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
 [[nodiscard]] constexpr auto
@@ -619,6 +675,130 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
         emitted);
 }
 
+// 6a27d4f1-b760-48ad-baf7-a0c5afdec6f4
+template <class Tree>
+constexpr auto smd::cl::macroexpand::splice(Tree const &tree, int target,
+                                            Tree const &replacement)
+    -> foundation::result<spliced<Tree>> {
+    auto const live = foundation::scan_down<bool>(
+        tree, [&](Tree const &within, int index, bool const *parent) {
+            return index == within.root() ||
+                   (parent && *parent && within.link(index).parent != target);
+        });
+    spliced<Tree> result{};
+    auto &out = result.tree;
+    auto const full =
+        foundation::parse_error{{}, "macro expansion output full"};
+    auto const copy = [&]() -> foundation::result<int> {
+        return foundation::cata_short<int>(
+            replacement, [&](auto const &layer) -> foundation::result<int> {
+                if (out.size() == out.capacity())
+                    return full;
+                if (auto const *leaf =
+                        std::get_if<typename Tree::leaf_type>(&layer))
+                    return out.add_leaf(*leaf);
+                auto const &branch =
+                    std::get<typename Tree::branch_type>(layer);
+                return out.add_branch(branch.tag, branch.children);
+            });
+    };
+    auto const emit = [&](int index,
+                          auto const &layer) -> foundation::result<int> {
+        if (!live[index])
+            return -1;
+        if (index == target)
+            return copy();
+        if (out.size() == out.capacity())
+            return full;
+        if (auto const *leaf = std::get_if<typename Tree::leaf_type>(&layer))
+            return out.add_leaf(*leaf);
+        auto const &branch = std::get<typename Tree::branch_type>(layer);
+        return out.add_branch(branch.tag, branch.children);
+    };
+    // Paramorphism: the target is recognized by its own index. The scheme
+    // visits in index order, so each result is appended at its own index.
+    auto const root = foundation::para_short<int>(
+        tree,
+        [&](Tree const &, int index,
+            auto const &layer) -> foundation::result<int> {
+            return foundation::fmap(
+                [&](int made) {
+                    result.moved.push_back(made);
+                    return made;
+                },
+                emit(index, layer));
+        });
+    return foundation::fmap(
+        [&](int index) {
+            out.set_root(index);
+            return result;
+        },
+        root);
+}
+
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::next_macro_call(
+    Tree const &tree, Symbols const &symbols) -> foundation::result<int> {
+    auto const plans = roles(tree, symbols);
+    auto const defmacro = symbols.find("DEFMACRO");
+    auto const executable = [&](int index) {
+        return index >= 0 && plans[index] == role::expression &&
+               head_id(tree, index).valid();
+    };
+    auto const is_call = [&](int index) {
+        return executable(index) &&
+               symbols.macro(head_id(tree, index)).has_value();
+    };
+    // Inherited: is some proper ancestor already a macro call?
+    auto const covered = foundation::scan_down<bool>(
+        tree, [&](Tree const &within, int index, bool const *parent) {
+            if (index == within.root() || !parent)
+                return false;
+            return *parent || is_call(within.link(index).parent);
+        });
+    if (defmacro &&
+        std::ranges::any_of(std::views::iota(0, tree.size()), [&](int index) {
+            return executable(index) && !covered[index] &&
+                   head_id(tree, index) == *defmacro;
+        })) {
+        return foundation::parse_error{
+            {}, "defmacro is supported only as a top-level form"};
+    }
+    // Postorder places a whole left subtree before its right sibling, so the
+    // smallest uncovered call is the leftmost outermost one.
+    auto calls =
+        std::views::iota(0, tree.size()) | std::views::filter([&](int index) {
+            return is_call(index) && !covered[index];
+        });
+    return calls.empty() ? -1 : *calls.begin();
+}
+// 6a27d4f1-b760-48ad-baf7-a0c5afdec6f4 end
+
+template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
+constexpr auto smd::cl::macroexpand::normalize(
+    reader::datum_tree<InputNodes, MaxList> const &source, SymbolTable &symbols,
+    limits budget)
+    -> foundation::result<reader::datum_tree<
+        OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>> {
+    using tree = reader::datum_tree<OutputNodes == 0 ? InputNodes : OutputNodes,
+                                    MaxList>;
+    if (source.root() < 0) {
+        return foundation::parse_error{{}, "macro expansion requires a root"};
+    }
+    if (source.size() > tree{}.capacity())
+        return foundation::parse_error{{}, "macro expansion output full"};
+    auto const widened = tree::from_nodes(source.nodes(), source.root());
+    bool const quoted =
+        std::ranges::any_of(source.nodes(), [](auto const &node) {
+            auto const *branch = std::get_if<
+                typename reader::datum_tree<InputNodes, MaxList>::branch_type>(
+                &node);
+            return branch && branch->tag == reader::datum_branch::backquote;
+        });
+    return quoted ? detail::normalize_backquotes(widened, symbols, budget)
+                  : foundation::result<tree>{widened};
+}
+
 template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
 constexpr auto smd::cl::macroexpand::expand(
     reader::datum_tree<InputNodes, MaxList> const &source, SymbolTable &symbols,
@@ -627,6 +807,31 @@ constexpr auto smd::cl::macroexpand::expand(
         OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>> {
     using tree = reader::datum_tree<OutputNodes == 0 ? InputNodes : OutputNodes,
                                     MaxList>;
+    return expand_with<OutputNodes>(
+        source, symbols,
+        [](tree const &) -> foundation::result<tree> {
+            return foundation::parse_error{{},
+                                           "macro call requires an evaluator"};
+        },
+        budget);
+}
+
+// 68d06a55-5bb9-40ad-b5ee-f284dc150c2f
+template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable,
+          class Expander>
+constexpr auto smd::cl::macroexpand::expand_with(
+    reader::datum_tree<InputNodes, MaxList> const &source, SymbolTable &symbols,
+    Expander &&call_macro, limits budget)
+    -> foundation::result<reader::datum_tree<
+        OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>> {
+    using tree = reader::datum_tree<OutputNodes == 0 ? InputNodes : OutputNodes,
+                                    MaxList>;
+    if (source.root() < 0) {
+        return foundation::parse_error{{}, "macro expansion requires a root"};
+    }
+    auto const normalized = normalize<OutputNodes>(source, symbols, budget);
+    if (!normalized.has_value())
+        return normalized.error();
     int const count =
         std::ranges::count_if(source.nodes(), [](auto const &node) {
             auto const *branch = std::get_if<
@@ -634,17 +839,49 @@ constexpr auto smd::cl::macroexpand::expand(
                 &node);
             return branch && branch->tag == reader::datum_branch::backquote;
         });
-    if (count == 0)
-        return detail::expand_hosts<OutputNodes>(source, symbols, budget);
-    if (source.size() > tree{}.capacity())
-        return foundation::parse_error{{}, "macro expansion output full"};
-    auto widened = tree::from_nodes(source.nodes(), source.root());
-    return foundation::and_then(
-        detail::normalize_backquotes(widened, symbols, budget),
-        [&](tree const &normalized) {
-            return detail::expand_hosts<0>(
-                normalized, symbols, {.rewrites = budget.rewrites - count});
+    struct state {
+        tree form;
+        int remaining;
+        std::optional<foundation::parse_error> failure;
+    };
+    state current{normalized.value(), budget.rewrites - count, {}};
+    auto const fail = [](state &st, foundation::parse_error error) {
+        st.failure = std::move(error);
+        return foundation::step_status::done;
+    };
+    // An unfold over successive programs: each step expands one call.
+    auto const finished =
+        foundation::trampoline(current, budget.rewrites + 2, [&](state &st) {
+            auto const next = detail::next_macro_call(st.form, symbols);
+            if (!next.has_value())
+                return fail(st, next.error());
+            if (next.value() < 0)
+                return foundation::step_status::done;
+            if (st.remaining-- <= 0)
+                return fail(
+                    st, foundation::parse_error{{},
+                                                "macro expansion rewrite limit "
+                                                "exceeded"});
+            auto call = st.form;
+            call.set_root(next.value());
+            auto const expansion = foundation::and_then(
+                std::invoke(call_macro, std::as_const(call)),
+                [&](tree const &replacement) {
+                    return splice(st.form, next.value(), replacement);
+                });
+            if (!expansion.has_value())
+                return fail(st, expansion.error());
+            st.form = expansion.value().tree;
+            return foundation::step_status::running;
         });
+    if (current.failure)
+        return *current.failure;
+    if (!finished.has_value())
+        return foundation::parse_error{
+            {}, "macro expansion rewrite limit exceeded"};
+    return detail::expand_hosts<0>(current.form, symbols,
+                                   {.rewrites = current.remaining});
 }
+// 68d06a55-5bb9-40ad-b5ee-f284dc150c2f end
 
 #endif

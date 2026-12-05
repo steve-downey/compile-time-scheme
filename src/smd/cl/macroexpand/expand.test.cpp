@@ -202,3 +202,68 @@ static_assert(backquote_limits_and_data());
 TEST_CASE("ExpandTest - BackquoteLimitsAndQuotedTemplates") {
     CHECK(backquote_limits_and_data());
 }
+
+namespace {
+using wide_tree = smd::cl::reader::datum_tree<128, 16>;
+
+/// Expands @p source with M defined as a macro whose expander is @p reply.
+template <class Reply>
+constexpr auto expand_user(std::string_view source, int rewrites, Reply reply)
+    -> smd::cl::foundation::result<wide_tree> {
+    table symbols;
+    symbols.set_macro(symbols.intern("M"), 0);
+    auto const input = smd::cl::reader::read<64, 16>(source, symbols);
+    if (!input.has_value()) {
+        return input.error();
+    }
+    return smd::cl::macroexpand::expand_with<128>(
+        input.value(), symbols,
+        [&](wide_tree const &call) { return reply(call, symbols); },
+        {.rewrites = rewrites});
+}
+
+// A macro whose expansion is its own call spends the whole budget.
+constexpr auto user_macro_loops_hit_the_rewrite_limit() -> bool {
+    auto const looped = expand_user(
+        "(+ 1 (m))", 3,
+        [](wide_tree const &call,
+           table &) -> smd::cl::foundation::result<wide_tree> { return call; });
+    return !looped.has_value() && std::string_view{looped.error().message} ==
+                                      "macro expansion rewrite limit exceeded";
+}
+
+// Outermost first: the outer call receives its argument unexpanded, and a
+// quoted call is never offered to the expander.
+constexpr auto outer_calls_expand_before_their_arguments() -> bool {
+    int calls = 0;
+    auto const expanded = expand_user(
+        "(list (m (m)) '(m))", 8,
+        [&](wide_tree const &call,
+            table &symbols) -> smd::cl::foundation::result<wide_tree> {
+            ++calls;
+            auto const &args = call.branch(call.root()).children;
+            // (m (m)) becomes 7 without its argument ever being expanded.
+            bool const nested = args.size() == 2;
+            return smd::cl::reader::read<128, 16>(nested ? "7" : "8", symbols);
+        });
+    return expanded.has_value() && calls == 1;
+}
+
+constexpr auto defmacro_in_an_executable_position_is_diagnosed() -> bool {
+    auto const nested = expand_user(
+        "(let () (defmacro n () 1))", 8,
+        [](wide_tree const &call,
+           table &) -> smd::cl::foundation::result<wide_tree> { return call; });
+    return !nested.has_value();
+}
+} // namespace
+static_assert(user_macro_loops_hit_the_rewrite_limit());
+static_assert(outer_calls_expand_before_their_arguments());
+static_assert(defmacro_in_an_executable_position_is_diagnosed());
+TEST_CASE("ExpandTest - UserMacroRewriteLimit") {
+    CHECK(user_macro_loops_hit_the_rewrite_limit());
+}
+TEST_CASE("ExpandTest - UserMacrosExpandOutermostFirst") {
+    CHECK(outer_calls_expand_before_their_arguments());
+    CHECK(defmacro_in_an_executable_position_is_diagnosed());
+}

@@ -177,3 +177,17 @@ static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
     return (verified_base_case<smd::cl::conformance::backquote_gensym, I> &&
             ...);
 }(std::make_index_sequence<smd::cl::conformance::backquote_gensym.size()>{}));
+
+TEST_CASE("CorpusTest - MacroFunctions") {
+    std::ranges::for_each(smd::cl::conformance::macro_functions,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}
+
+static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
+    return (verified_base_case<smd::cl::conformance::macro_functions, I> &&
+            ...);
+}(std::make_index_sequence<smd::cl::conformance::macro_functions.size()>{}));

@@ -91,16 +91,16 @@ inline constexpr std::array<builtin_entry, 22> builtins{{
 /// The symbol table a running program resolves names against: a @ref value
 /// in the value slot, a @ref function_binding in the function slot.
 ///
-/// The macro slot holds @c std::monostate, which is the honest type for
-/// "there is no macroexpander yet" — a placeholder that can hold nothing is
-/// better than a placeholder that can hold the wrong thing.
+/// The macro slot holds the closure DEFMACRO made: an ordinary function of
+/// the whole form and an expansion environment, called by the expander
+/// through @ref machine::call. Its handle names the program's heap, which is
+/// why the symbol table and the heap share an owner.
 ///
 /// @tparam MaxSymbols   Maximum entries.
 /// @tparam MaxNameChars Maximum total characters across all names.
 template <int MaxSymbols, int MaxNameChars>
-using symbol_table =
-    symbol::symbol_table<value, function_binding, std::monostate, MaxSymbols,
-                         MaxNameChars>;
+using symbol_table = symbol::symbol_table<value, function_binding, closure_ref,
+                                          MaxSymbols, MaxNameChars>;
 
 // feb024b9-0150-4cda-a395-00cdf2d2474c
 /// Interns `NIL`, `T` and every builtin's name into @p symbols, and puts
