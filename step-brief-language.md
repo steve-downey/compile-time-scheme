@@ -1,59 +1,67 @@
-# Language lane: C5a — expansion-pass
+# Language lane: C5b — backquote-and-gensym
 
-Continue the stack from `cl-special-variables` in a new worktree.
-The C5a PR targets that branch while its predecessors remain unmerged.
+Continue the stack from `cl-expansion-pass` in a new worktree.
+The C5b PR targets that branch while its predecessors remain unmerged.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-Add a datum-to-datum expansion stage with `when`, `unless`, `and` and `or` as its first consumers.
-Preserve selected values, short circuiting and evaluation count.
-Keep quoted data opaque and distinguish executable forms from names, binding syntax and declarations with inherited roles or an equivalent scheme.
-Traverse executable lambda bodies and initialization forms in their proper scopes.
-Use uninterned symbol identity for the temporary that prevents `or` from evaluating a successful test twice.
-The Lisp-visible `gensym` function belongs to C5b.
+Implement list backquote templates, nested depth, unquote and unquote-splicing as datum expansion.
+Spliced expressions run once; nested commas reach the correct depth.
+Implement Lisp-visible `gensym` with uninterned identities and document its supported argument surface and diagnostics against CLHS.
+Keep executable vector templates diagnosed and record that staging limit as a scope decision.
+
+The reader currently lacks dotted lists.
+Add dotted syntax and its datum/printer representation, with reader differential coverage, when testing dotted backquote templates.
+Do not claim full backquote while silently omitting dotted templates.
+Address DIV-0006 and DIV-0008 on the live surface, and update DIV-0022 when dotted syntax lands.
 
 Demonstrate red before implementation.
-Test nested expansions, quote opacity, name collisions, unchanged programs, output capacity and rewrite-limit diagnoses.
-Run compile, test, lint, Debug and Asan matrix legs, interface-header verification and transclusion verification.
-Record the SBCL version and actual comparisons; scalar comparisons do not compare conditions or heap identity.
+Check semantic results with SBCL; exact backquote expansions and uninterned print names are implementation-dependent.
+Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- `src/smd/cl/macroexpand/expand.hpp`, `expand.test.cpp`, `CMakeLists.txt` (new)
-- `src/smd/cl/CMakeLists.txt`
-- `src/smd/cl/conformance/CMakeLists.txt`
+- `src/smd/cl/macroexpand/expand.hpp`, `expand.test.cpp`
+- `src/smd/cl/reader/datum.hpp`, `datum.test.cpp`, `read.test.cpp`
+- `src/smd/cl/reader/detail/forms.hpp`, `read_context.hpp`, `token_datum.hpp`
+- `src/smd/cl/printer/prin1.hpp`, `prin1.test.cpp`
+- `src/smd/cl/elaborator/elaborate.hpp`, `elaborate.test.cpp`
+- `src/smd/cl/eval/builtin.hpp`, `builtin.test.cpp`, `machine.hpp`, `machine.test.cpp`
+- `src/smd/cl/symbol/symbol_table.hpp`, `symbol_table.test.cpp` if shared checked fresh-symbol construction is needed
 - `src/smd/cl/conformance/driver.hpp`, `driver.test.cpp`
-- `src/smd/cl/conformance/corpus.hpp`, `corpus.test.cpp`
-- `src/smd/cl/conformance/sbcl_differential.test.cpp`
+- `src/smd/cl/conformance/corpus.hpp`, `corpus.test.cpp`, `sbcl_differential.test.cpp`, `reader_differential.test.cpp`
+- `src/smd/cl/sender/machine_sender.test.cpp`
 - `docs/compiler_architecture.org`
+- the existing DIV-0006, DIV-0008 and DIV-0022 records, `docs/divergences/README.md`, and the vector-template scope-decision record
 - `checklist.md`, `step-brief-language.md`
 
-If a separate component becomes necessary, make its scope concrete before editing it.
-No later macro-function or backquote implementation belongs in this step.
+Make any additional required file scope concrete before editing it.
+User-defined macro functions belong to C5c.
 
 ## Satisfied dependencies
 
-Ordinary lambda binding: architecture custom ID `d725bf3c-5e1a-499c-9014-5ca666bff940`.
-Shared lexical locations: architecture custom ID `e946e42c-c162-41c1-90b8-acf5bad9e971`.
-Declaration and proclamation scope: architecture custom ID `213fb8c8-78cb-48bb-aef2-68f3170ec4e9`.
-C4 source anchors for its eventual post:
+Declaration and source-order processing: architecture custom ID `213fb8c8-78cb-48bb-aef2-68f3170ec4e9`.
+Datum expansion and storage: architecture custom ID `114eb762-0f63-4a15-a328-c8c029a3a02f`.
+C5a source anchors for its eventual post:
 
-- Body declarations: `elaborator/elaborate.hpp`, `e7f82659-b888-41bb-a9ac-2ad3d775ca8a`.
-- Inherited reference classification: `elaborator/elaborate.hpp`, `722bb8d3-66bf-4d01-938e-1c59b5677719`.
-- Dynamic restoration and budget exit: `eval/machine.hpp`, `ebf5ab4f-2564-4243-8b06-4fdeba63e416`.
+- Inherited syntax roles: `macroexpand/expand.hpp`, `55ebbb23-ce83-4066-9ca9-1f74480c9f15`.
+- Host conditional rewrites: `macroexpand/expand.hpp`, `b2207604-9847-458a-983e-c339953cf6de`.
+- Source-order reindexing: `macroexpand/expand.hpp`, `054fa156-1b86-4415-9fd3-bd406d7e7bf8`.
 
 ## Design obligations
 
-The convenience driver now reads, elaborates and runs each top-level form in order, retaining one arena, symbol table and machine heap.
-Top-level `progn` exposes its forms in source order, including nested top-level `progn`.
-Each evaluated top-level form receives a fresh evaluation step budget.
-A `defvar` or `defparameter` proclamation affects subsequent top-level elaboration; earlier lambda binding classifications remain fixed.
-The elaboration-only `read_and_elaborate_all` API executes no proclamations.
-Integrate expansion before elaboration without changing these visibility rules; C5c will use the same ordering for macro definitions.
+Expansion currently keeps the whole backquote family opaque; teach the role pass template depth and executable comma positions before rewriting it.
+It also knows ordinary lambda-list initialization positions, declarations, LET/LET* bindings and SETQ pairs.
+Generated source must retain I1 and I2; `detail::source_order` reindexes reachable nodes after a rewrite.
+The convenience driver reserves at least 256 expansion nodes and keeps wider input capacities.
+Each host macro occurrence consumes rewrite fuel; output and symbol storage failures diagnose.
+The OR temporary uses an uninterned `OR-TEMP` identity and does not implement the public GENSYM counter protocol.
 
-The oracle wrapper evaluates the source program before printing it, since a bare source `progn` inside `prin1` loses top-level proclamation visibility.
-DIV-0035 retains the one interpreter exception for `closure.optional-capture`; do not broaden it.
+The driver retains one arena and machine heap across read/expand/elaborate/run of top-level forms.
+Top-level PROGN propagates source-order evaluation; C5c must revisit expansion of definitions within that order before enabling user macros.
+The elaboration-only driver path expands host macros but evaluates no proclamations.
+The oracle evaluates source before printing and retains only the DIV-0035 optional-capture interpreter exception.
 The sender still diagnoses final closures because its completion cannot carry their storage.
 Do not draft the blog post as the implementing agent.
 

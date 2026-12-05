@@ -17,6 +17,7 @@ target_link_libraries(
         cl.elaborator
         cl.eval
         cl.foundation
+        cl.macroexpand
         cl.printer
         cl.reader
         cl.symbol
