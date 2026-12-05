@@ -25,7 +25,10 @@ The reader parses data but does not classify special forms. The elaborator recog
 
 Plans and status:
 
-- `tmp/plan/` — **the active plan**: the `tree-retirement` series, A0–A5 (retiring the two earlier iterations), and the `reader-combinators` series, B1–B8 (parser combinators in `cl`'s reader). `tmp/plan/checklist.md` is its status; `tmp/plan/README.md` is the orchestrator's view. Agents read their own step file, not the whole directory.
+- `docs/cl-language-plan.md` — the draft successor plan: the serial language spine, C1–C5d, followed by admission criteria for later lanes.
+  Its proposed implementation steps are in the root `checklist.md`; execution briefs remain to be written.
+- `tmp/plan/` — the completed `tree-retirement` series, A0–A5, and `reader-combinators` series, B1–B8.
+  Its tracker and step files describe that earlier run, not the language spine.
 - `docs/cl-parser-scoping.md` (D27–D31) and `docs/cl-language-scoping.md` (D22–D26) — the ratified reasoning the active plan executes. Read by numbered section, never wholesale.
 - `checklist.md` — step-by-step status for the original steps, the Common Lisp pivot, the rebuild, the blog backfill and the `tmp/plan/` fan-out. The later series are headed by slug (`blog-backfill`, `tree-retirement`, `reader-combinators`) and each of their steps is named by one; a step's ordinal is reading order, never its identity, and the letter-number ordinals collide across series.
 - `docs/cl-rebuild-plan.md` — closed at R8 by `docs/cl-rebuild-closing-note.md`; its phase list is finished. Still authoritative for decision records D11–D21, which are live. Read by named section.
