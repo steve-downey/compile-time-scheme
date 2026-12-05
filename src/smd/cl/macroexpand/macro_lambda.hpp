@@ -52,7 +52,8 @@ namespace smd::cl::macroexpand {
 
 /// A DEFMACRO form, translated: the macro's name and the source of its
 /// expansion function, a `(FUNCTION (LAMBDA (form environment) ...))` datum.
-template <class Tree> struct macro_definition {
+template <class Tree>
+struct macro_definition {
     symbol::symbol_id name{}; ///< The name whose macro slot receives it.
     Tree function{};          ///< Source for the expansion function.
 };
@@ -72,7 +73,7 @@ namespace detail {
 
 /// One link of the APPLY chain: bind @c lambda_list from @c source.
 struct binding_step {
-    int lambda_list = -1;      ///< Output list node of the ordinary list.
+    int lambda_list = -1;       ///< Output list node of the ordinary list.
     symbol::symbol_id source{}; ///< Variable holding the data; invalid means
                                 ///< the enclosing pattern's own input.
     bool spread = true;         ///< APPLY to a list, or FUNCALL on one object.
@@ -183,9 +184,8 @@ template <class Tree, class Symbols>
 
 // 5ee36dc2-e041-4da8-bb44-1338e929e2d0
 template <class Tree, class Source, class SymbolTable>
-constexpr auto
-smd::cl::macroexpand::macro_function(Source const &definition,
-                                     SymbolTable &symbols)
+constexpr auto smd::cl::macroexpand::macro_function(Source const &definition,
+                                                    SymbolTable &symbols)
     -> foundation::result<macro_definition<Tree>> {
     using namespace detail;
     using tag = reader::datum_branch;
@@ -201,10 +201,10 @@ smd::cl::macroexpand::macro_function(Source const &definition,
         return foundation::parse_error{{}, "macro expansion output full"};
     }
     auto const &form = definition.branch(root).children;
-    auto const *named = definition.is_leaf(form[1])
-                            ? std::get_if<reader::datum_symbol>(
-                                  &definition.leaf(form[1]))
-                            : nullptr;
+    auto const *named =
+        definition.is_leaf(form[1])
+            ? std::get_if<reader::datum_symbol>(&definition.leaf(form[1]))
+            : nullptr;
     if (!named) {
         return foundation::parse_error{{}, "defmacro name must be a symbol"};
     }
@@ -218,16 +218,16 @@ smd::cl::macroexpand::macro_function(Source const &definition,
         return nil && id && nil->id == *id;
     }();
     if (!empty_list && !is_list(definition, list)) {
-        return foundation::parse_error{
-            {}, "a macro lambda list must be a list"};
+        return foundation::parse_error{{},
+                                       "a macro lambda list must be a list"};
     }
 
     // Generated syntax is appended after a copy of the definition, so every
     // source node keeps its index and is referenced at most once.
-    builder<Tree, SymbolTable> ctx{
-        Tree::from_nodes(definition.nodes(), root), symbols, 0};
-    auto const fresh = [&](std::string_view name)
-        -> foundation::result<symbol::symbol_id> {
+    builder<Tree, SymbolTable> ctx{Tree::from_nodes(definition.nodes(), root),
+                                   symbols, 0};
+    auto const fresh =
+        [&](std::string_view name) -> foundation::result<symbol::symbol_id> {
         if (symbols.size() == symbols.capacity() ||
             symbols.name_chars_used() + static_cast<int>(name.size()) >
                 symbols.name_chars_capacity()) {
@@ -241,8 +241,8 @@ smd::cl::macroexpand::macro_function(Source const &definition,
     };
 
     auto const roles = foundation::scan_down<pattern_role>(
-        definition, [&](Source const &within, int index,
-                        pattern_role const *parent) {
+        definition,
+        [&](Source const &within, int index, pattern_role const *parent) {
             if (index == list && !empty_list)
                 return pattern_role::top_pattern;
             if (!parent || *parent == pattern_role::opaque)
@@ -275,21 +275,21 @@ smd::cl::macroexpand::macro_function(Source const &definition,
         {}, "macro lambda list has too many nested patterns"};
     // Closes the current segment, then appends a nested pattern's steps
     // reading from @p input.
-    auto const close = [&](walk state, binding_steps const &nested,
-                           symbol::symbol_id input)
-        -> foundation::result<walk> {
+    auto const close =
+        [&](walk state, binding_steps const &nested,
+            symbol::symbol_id input) -> foundation::result<walk> {
         if (state.out.size() + nested.size() + 1 > max_binding_steps)
             return too_many;
         auto const made = ctx.branch(tag::list, state.segment);
         if (!made.has_value())
             return made.error();
         state.out.push_back(binding_step{made.value(), state.source});
-        state.out.append_range(nested | std::views::transform(
-                                            [&](binding_step step) {
-                                                if (!step.source.valid())
-                                                    step.source = input;
-                                                return step;
-                                            }));
+        state.out.append_range(nested |
+                               std::views::transform([&](binding_step step) {
+                                   if (!step.source.valid())
+                                       step.source = input;
+                                   return step;
+                               }));
         state.segment = {};
         return state;
     };
@@ -322,15 +322,13 @@ smd::cl::macroexpand::macro_function(Source const &definition,
             bool const top = role == pattern_role::top_pattern;
             auto const &elements = within.branch(index).children;
             auto const where = sections(within, symbols, index);
-            bool const dotted =
-                within.branch(index).tag == tag::dotted_list;
+            bool const dotted = within.branch(index).tag == tag::dotted_list;
             bool environment_seen = false;
             auto const walked = foundation::fold_left_short(
                 std::views::zip(elements, nested.children, where) |
                     std::views::enumerate,
                 walk{},
-                [&](walk state,
-                    auto const &entry) -> foundation::result<walk> {
+                [&](walk state, auto const &entry) -> foundation::result<walk> {
                     auto const &[ordinal, row] = entry;
                     auto const &[element, inner, place] = row;
                     auto const word = marker(within, symbols, element);
@@ -343,8 +341,9 @@ smd::cl::macroexpand::macro_function(Source const &definition,
                     if (word == "&ENVIRONMENT") {
                         if (!top || environment_seen)
                             return foundation::parse_error{
-                                {}, "&environment may appear once, at top "
-                                    "level"};
+                                {},
+                                "&environment may appear once, at top "
+                                "level"};
                         environment_seen = true;
                         return state;
                     }
@@ -361,9 +360,8 @@ smd::cl::macroexpand::macro_function(Source const &definition,
                                    ? foundation::result<walk>{state}
                                    : foundation::result<walk>{wide};
                     }
-                    bool const tail =
-                        dotted &&
-                        static_cast<int>(ordinal) + 1 == elements.size();
+                    bool const tail = dotted && static_cast<int>(ordinal) + 1 ==
+                                                    elements.size();
                     if (tail) {
                         auto const rest = ctx.named("&REST");
                         if (!rest.has_value())
@@ -376,16 +374,18 @@ smd::cl::macroexpand::macro_function(Source const &definition,
                         if (!within.is_leaf(element))
                             return foundation::parse_error{
                                 {}, "&whole and &environment bind a variable"};
-                        auto const single = ctx.branch(
-                            tag::list, ctx.pack({element}));
+                        auto const single =
+                            ctx.branch(tag::list, ctx.pack({element}));
                         if (!single.has_value())
                             return single.error();
                         if (state.out.size() == max_binding_steps)
                             return too_many;
-                        binding_step const step{
-                            single.value(), {}, false,
-                            place == section::whole_name,
-                            place == section::environment_name};
+                        binding_step const step{single.value(),
+                                                {},
+                                                false,
+                                                place == section::whole_name,
+                                                place ==
+                                                    section::environment_name};
                         if (step.environment) {
                             binding_steps front;
                             front.push_back(step);
@@ -452,7 +452,8 @@ smd::cl::macroexpand::macro_function(Source const &definition,
                     }
                     if (roles[element] == pattern_role::optional_spec &&
                         !inner.empty()) {
-                        // (pattern init supplied-p) becomes (g init supplied-p).
+                        // (pattern init supplied-p) becomes (g init
+                        // supplied-p).
                         auto const g = fresh("DESTRUCTURE");
                         if (!g.has_value())
                             return g.error();
@@ -494,11 +495,11 @@ smd::cl::macroexpand::macro_function(Source const &definition,
                         auto const &spec = within.branch(element).children;
                         if (is_list(within, spec[0]) &&
                             within.branch(spec[0]).children.size() > 1 &&
-                            is_list(within,
-                                    within.branch(spec[0]).children[1]))
+                            is_list(within, within.branch(spec[0]).children[1]))
                             return foundation::parse_error{
-                                {}, "destructuring a keyword parameter is "
-                                    "not supported"};
+                                {},
+                                "destructuring a keyword parameter is "
+                                "not supported"};
                     }
                     return append(state, element)
                                ? foundation::result<walk>{state}
@@ -543,40 +544,38 @@ smd::cl::macroexpand::macro_function(Source const &definition,
             auto const source_id = step.environment ? environment_var.value()
                                    : step.source.valid() ? step.source
                                                          : form_var.value();
-            bool const rest_of_form = !step.source.valid() && !step.whole &&
-                                      !step.environment;
-            return foundation::and_then(
-                variable(source_id), [&](int source) {
-                    auto const argument =
-                        rest_of_form ? ctx.form("CDR", ctx.pack({source}))
-                                     : foundation::result<int>{source};
-                    return foundation::and_then(argument, [&](int data) {
-                        auto lambda = ctx.pack({step.lambda_list});
-                        lambda.append_range(inner);
-                        return foundation::and_then(
-                            ctx.form("LAMBDA", lambda), [&](int made) {
-                                return foundation::and_then(
-                                    ctx.form("FUNCTION", ctx.pack({made})),
-                                    [&](int function) {
-                                        return foundation::fmap(
-                                            [](int call) {
-                                                children one;
-                                                one.push_back(call);
-                                                return one;
-                                            },
-                                            ctx.form(step.spread ? "APPLY"
-                                                                 : "FUNCALL",
-                                                     ctx.pack({function,
-                                                               data})));
-                                    });
-                            });
-                    });
+            bool const rest_of_form =
+                !step.source.valid() && !step.whole && !step.environment;
+            return foundation::and_then(variable(source_id), [&](int source) {
+                auto const argument = rest_of_form
+                                          ? ctx.form("CDR", ctx.pack({source}))
+                                          : foundation::result<int>{source};
+                return foundation::and_then(argument, [&](int data) {
+                    auto lambda = ctx.pack({step.lambda_list});
+                    lambda.append_range(inner);
+                    return foundation::and_then(
+                        ctx.form("LAMBDA", lambda), [&](int made) {
+                            return foundation::and_then(
+                                ctx.form("FUNCTION", ctx.pack({made})),
+                                [&](int function) {
+                                    return foundation::fmap(
+                                        [](int call) {
+                                            children one;
+                                            one.push_back(call);
+                                            return one;
+                                        },
+                                        ctx.form(step.spread ? "APPLY"
+                                                             : "FUNCALL",
+                                                 ctx.pack({function, data})));
+                                });
+                        });
                 });
+            });
         });
     if (!wrapped.has_value())
         return wrapped.error();
-    auto const parameters = foundation::and_then(
-        variable(form_var.value()), [&](int whole) {
+    auto const parameters =
+        foundation::and_then(variable(form_var.value()), [&](int whole) {
             return foundation::and_then(
                 variable(environment_var.value()), [&](int environment) {
                     return ctx.branch(tag::list,
