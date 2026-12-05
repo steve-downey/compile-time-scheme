@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -209,7 +210,7 @@ enum class node_role : unsigned char {
     quote_datum,    ///< Literal data.
     function_name,  ///< FUNCTION operand: symbol or lambda expression.
     lambda_list,    ///< Parameter syntax, with initializer subforms.
-    parameter_spec, ///< A parameter name or optional specification.
+    parameter_spec, ///< A parameter name or initialized specification.
     operator_name   ///< The head of a compound form, consumed by its parent.
 };
 
@@ -231,13 +232,11 @@ enum class form_kind : unsigned char {
 /// How a form reads the children after its head: how many of them are
 /// *names* rather than subforms, and what every later child is.
 ///
-/// This is the whole of what the new special operators add to the role pass.
-/// `defun` reads two names — the function's, and its lambda list — and
-/// `block` and `return-from` read one; a name is left @ref
-/// node_role::unreachable so that no pass treats it as an expression, and
-/// the emission pass reads it straight out of the source tree. Nothing here
-/// bounds nesting or needs a stack, because the pass is still one descending
-/// sweep of the node array.
+/// The ordinary prefix treats names as syntax, read by the emission pass.
+/// Lambda lists get their own role before this prefix is consulted, exposing
+/// initializer subforms while keeping binding names out of expression roles.
+/// Nothing here bounds nesting or needs a stack: this remains one inherited
+/// attribute over the tree's link column.
 struct child_roles {
     int names = 0; ///< Children after the head that are names, not subforms.
     node_role rest =
@@ -761,52 +760,102 @@ template <class Ctx>
 }
 
 // 35ba1c34-2b0a-45ef-b849-d19b54b13052
-/// Parsing state for an ordinary lambda list's required/optional/rest prefix.
-enum class parameter_phase { required, optional, rest_name, finished };
+// 884459e1-a7f4-4807-812d-282564d677a2
+/// Parsing state for the ordered sections of an ordinary lambda list.
+enum class parameter_phase {
+    required,
+    optional,
+    rest_name,
+    after_rest,
+    keyword,
+    after_allow,
+    auxiliary
+};
 
 template <class Children>
 struct parsed_parameters {
     core::core_lambda lambda{};
     Children initializers{};
-    foundation::static_vector<symbol::symbol_id, core::max_lambda_params>
+    foundation::static_vector<symbol::symbol_id, 2 * core::max_lambda_params>
         names{};
     parameter_phase phase = parameter_phase::required;
 };
 
-/// Registers one bindable name, including supplied-p variables.
+/// Registers a bindable name; AUX may shadow an earlier binding.
 template <class Ctx, class Params>
 [[nodiscard]] constexpr auto register_parameter(Ctx const &ctx, Params &params,
-                                                symbol::symbol_id name)
+                                                symbol::symbol_id name,
+                                                bool shadow = false)
     -> foundation::result<symbol::symbol_id> {
     if (!name.valid() || ctx.symbols.name(name).starts_with('&')) {
         return foundation::parse_error{{},
                                        "a parameter must be a variable name"};
     }
-    if (std::ranges::find(params.names, name) != params.names.end()) {
+    if (!shadow &&
+        std::ranges::find(params.names, name) != params.names.end()) {
         return foundation::parse_error{{}, "duplicate parameter name"};
     }
     if (params.names.size() >= params.names.capacity()) {
-        return foundation::parse_error{{}, "too many parameters"};
+        return foundation::parse_error{{}, "too many parameter bindings"};
     }
     params.names.push_back(name);
     return name;
 }
 
-/// Reads one optional spec as syntax; its initializer was emitted by para.
+/// An explicit keyword name is any symbol, including NIL, T and keywords.
+template <class Ctx>
+[[nodiscard]] constexpr auto keyword_name_at(Ctx const &ctx, int index)
+    -> symbol::symbol_id {
+    if (!ctx.source.is_leaf(index)) {
+        return {};
+    }
+    auto const &leaf = ctx.source.leaf(index);
+    if (auto const *key = std::get_if<core::core_keyword>(&leaf)) {
+        return key->id;
+    }
+    if (std::holds_alternative<core::core_nil>(leaf)) {
+        return find_or_invalid(ctx.symbols, "NIL");
+    }
+    if (std::holds_alternative<core::core_t>(leaf)) {
+        return find_or_invalid(ctx.symbols, "T");
+    }
+    return name_at(ctx, index);
+}
+
+/// Parses one initialized binding; the role pass already emitted its init form.
 template <class Ctx, class Params>
-[[nodiscard]] constexpr auto read_optional_parameter(Ctx const &ctx,
-                                                     Params params, int child)
+[[nodiscard]] constexpr auto
+read_initialized_parameter(Ctx const &ctx, Params params, int child,
+                           core::parameter_kind kind)
     -> foundation::result<Params> {
     auto name = name_at(ctx, child);
     symbol::symbol_id supplied{};
+    symbol::symbol_id keyword{};
     int initializer = -1;
     if (!ctx.source.is_leaf(child)) {
         auto const &spec = ctx.source.branch(child);
+        int const max_parts = kind == core::parameter_kind::auxiliary ? 2 : 3;
         if (spec.tag != reader::datum_branch::list || spec.children.empty() ||
-            spec.children.size() > 3) {
-            return foundation::parse_error{{}, "malformed optional parameter"};
+            spec.children.size() > max_parts) {
+            return foundation::parse_error{{},
+                                           "malformed parameter specification"};
         }
         name = name_at(ctx, spec.children[0]);
+        if (kind == core::parameter_kind::keyword &&
+            !ctx.source.is_leaf(spec.children[0])) {
+            auto const &pair = ctx.source.branch(spec.children[0]);
+            if (pair.tag != reader::datum_branch::list ||
+                pair.children.size() != 2) {
+                return foundation::parse_error{{},
+                                               "malformed keyword name pair"};
+            }
+            keyword = keyword_name_at(ctx, pair.children[0]);
+            name = name_at(ctx, pair.children[1]);
+            if (!keyword.valid()) {
+                return foundation::parse_error{
+                    {}, "a keyword name must be a symbol"};
+            }
+        }
         if (spec.children.size() == 3) {
             supplied = name_at(ctx, spec.children[2]);
             if (!supplied.valid()) {
@@ -830,24 +879,78 @@ template <class Ctx, class Params>
         }
     }
     return foundation::and_then(
-        register_parameter(ctx, params, name),
+        register_parameter(ctx, params, name,
+                           kind == core::parameter_kind::auxiliary),
         [&](symbol::symbol_id registered) -> foundation::result<Params> {
             auto const flag =
                 supplied.valid()
                     ? register_parameter(ctx, params, supplied)
                     : foundation::result<symbol::symbol_id>{supplied};
-            return foundation::fmap(
-                [&](symbol::symbol_id flag_name) {
-                    params.lambda.optional.push_back(core::optional_parameter{
-                        registered, flag_name, initializer});
-                    return params;
-                },
-                flag);
+            return foundation::and_then(flag, [&](symbol::symbol_id flag_name) {
+                auto const external =
+                    kind == core::parameter_kind::keyword && !keyword.valid()
+                        ? intern_checked(
+                              ctx.symbols,
+                              std::string{":"} +
+                                  std::string{ctx.symbols.name(registered)})
+                        : foundation::result<symbol::symbol_id>{keyword};
+                return foundation::and_then(
+                    external,
+                    [&](symbol::symbol_id external_name)
+                        -> foundation::result<Params> {
+                        if (kind == core::parameter_kind::keyword &&
+                            std::ranges::any_of(
+                                params.lambda.bindings, [&](auto const &p) {
+                                    return p.kind ==
+                                               core::parameter_kind::keyword &&
+                                           p.keyword == external_name;
+                                })) {
+                            return foundation::parse_error{
+                                {}, "duplicate keyword parameter name"};
+                        }
+                        params.lambda.bindings.push_back(core::lambda_parameter{
+                            registered, flag_name, initializer, kind,
+                            external_name});
+                        if (kind == core::parameter_kind::optional) {
+                            ++params.lambda.optional_count;
+                        }
+                        return params;
+                    });
+            });
         });
 }
 
-/// Reads names as syntax and attaches already-emitted init forms as children.
-/// No initializer is evaluated by elaboration.
+/// Reads one lambda-list marker, checking section order.
+template <class Params>
+[[nodiscard]] constexpr auto read_parameter_marker(Params params,
+                                                   std::string_view keyword)
+    -> foundation::result<Params> {
+    auto const phase = params.phase;
+    if (keyword == "&OPTIONAL" && phase == parameter_phase::required) {
+        params.phase = parameter_phase::optional;
+    } else if (keyword == "&REST" && (phase == parameter_phase::required ||
+                                      phase == parameter_phase::optional)) {
+        params.phase = parameter_phase::rest_name;
+    } else if (keyword == "&KEY" && (phase == parameter_phase::required ||
+                                     phase == parameter_phase::optional ||
+                                     phase == parameter_phase::after_rest)) {
+        params.phase = parameter_phase::keyword;
+        params.lambda.has_key = true;
+    } else if (keyword == "&ALLOW-OTHER-KEYS" &&
+               phase == parameter_phase::keyword) {
+        params.phase = parameter_phase::after_allow;
+        params.lambda.allow_other_keys = true;
+    } else if (keyword == "&AUX" && phase != parameter_phase::rest_name &&
+               phase != parameter_phase::auxiliary) {
+        params.phase = parameter_phase::auxiliary;
+    } else {
+        return foundation::parse_error{
+            {}, "misplaced or unsupported lambda-list keyword"};
+    }
+    return params;
+}
+
+/// Names are syntax; synthesized init forms remain ordinary core children.
 template <class Ctx>
 [[nodiscard]] constexpr auto read_lambda_list(Ctx const &ctx, int index)
     -> foundation::result<parsed_parameters<typename Ctx::out_children>> {
@@ -866,32 +969,36 @@ template <class Ctx>
         [&ctx](parameters params, int child) -> foundation::result<parameters> {
             auto const name = name_at(ctx, child);
             if (name.valid() && ctx.symbols.name(name).starts_with('&')) {
-                auto const keyword = ctx.symbols.name(name);
-                if (keyword == "&OPTIONAL" &&
-                    params.phase == parameter_phase::required) {
-                    params.phase = parameter_phase::optional;
-                } else if (keyword == "&REST" &&
-                           (params.phase == parameter_phase::required ||
-                            params.phase == parameter_phase::optional)) {
-                    params.phase = parameter_phase::rest_name;
-                } else {
-                    return foundation::parse_error{
-                        {}, "misplaced or unsupported lambda-list keyword"};
-                }
-                return params;
+                return read_parameter_marker(std::move(params),
+                                             ctx.symbols.name(name));
             }
-            if (params.phase == parameter_phase::optional) {
-                return read_optional_parameter(ctx, std::move(params), child);
+            if (params.lambda.params.size() + params.lambda.bindings.size() +
+                    (params.lambda.rest.valid() ? 1 : 0) >=
+                core::max_lambda_params) {
+                return foundation::parse_error{{}, "too many parameters"};
             }
-            if (params.phase == parameter_phase::finished) {
+            if (params.phase == parameter_phase::optional ||
+                params.phase == parameter_phase::keyword ||
+                params.phase == parameter_phase::auxiliary) {
+                auto const kind = params.phase == parameter_phase::optional
+                                      ? core::parameter_kind::optional
+                                  : params.phase == parameter_phase::keyword
+                                      ? core::parameter_kind::keyword
+                                      : core::parameter_kind::auxiliary;
+                return read_initialized_parameter(ctx, std::move(params), child,
+                                                  kind);
+            }
+            if (params.phase == parameter_phase::after_rest ||
+                params.phase == parameter_phase::after_allow) {
                 return foundation::parse_error{
-                    {}, "unexpected parameter after rest name"};
+                    {},
+                    "unexpected parameter after rest name or allow-other-keys"};
             }
             return foundation::fmap(
                 [&](symbol::symbol_id registered) {
                     if (params.phase == parameter_phase::rest_name) {
                         params.lambda.rest = registered;
-                        params.phase = parameter_phase::finished;
+                        params.phase = parameter_phase::after_rest;
                     } else {
                         params.lambda.params.push_back(registered);
                     }
@@ -908,6 +1015,7 @@ template <class Ctx>
             return params;
         });
 }
+// 884459e1-a7f4-4807-812d-282564d677a2 end
 // 35ba1c34-2b0a-45ef-b849-d19b54b13052 end
 
 /// Appends the body after the explicit init forms in the lambda's child list.

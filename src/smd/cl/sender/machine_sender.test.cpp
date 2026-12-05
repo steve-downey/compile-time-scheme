@@ -235,3 +235,22 @@ TEST_CASE("MachineSenderTest - ParameterDefaultMayTransferControl") {
     REQUIRE(completed.is_value());
     CHECK(completed.as_value() == value{value_fixnum{7}});
 }
+
+TEST_CASE("MachineSenderTest - KeywordAndAuxShareTheOrdinaryBinder") {
+    compiled prog =
+        compile_source("(apply (lambda (&key (x 3 p) &aux (y (+ x 1))) "
+                       "(if p y 0)) (list :x 7))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{8}});
+}
+
+TEST_CASE("MachineSenderTest - KeywordDefaultMayTransferControl") {
+    compiled prog = compile_source(
+        "(block out (funcall (lambda (&key (x (return-from out 7))) 0)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{7}});
+}
