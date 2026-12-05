@@ -4,11 +4,17 @@
 #include <smd/cl/conformance/driver.hpp>
 #include <smd/cl/conformance/driver.hpp> // test 2nd include OK
 
+#include <smd/cl/core/ast.hpp>
+#include <smd/cl/eval/environment.hpp>
+#include <smd/cl/eval/heap.hpp>
+#include <smd/cl/eval/machine.hpp>
 #include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/value.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <optional>
+#include <string_view>
 #include <variant>
 
 using smd::cl::conformance::evaluate_program;
@@ -99,4 +105,66 @@ TEST_CASE("DriverTest - EmptyAndFailingSources") {
 TEST_CASE("DriverTest - Witness") {
     CHECK(the_witness_reports_whether_it_was_defined());
     CHECK(known_resolves_nil_and_t());
+}
+
+namespace {
+constexpr auto returned_closures_own_their_storage() -> bool {
+    auto report = evaluate_program("((lambda (x) (lambda () x)) 17)");
+    if (!report.how.is_value()) {
+        return false;
+    }
+    auto const *function =
+        std::get_if<smd::cl::eval::value_function>(&report.how.as_value());
+    if (function == nullptr) {
+        return false;
+    }
+    auto const *ref =
+        std::get_if<smd::cl::eval::closure_ref>(&function->target);
+    if (ref == nullptr) {
+        return false;
+    }
+    // Copy the complete owner, then discard all its original storage.
+    auto const handle = *ref;
+    auto const copy = report;
+    report = {};
+    auto const &closure = copy.store.closure_at(handle);
+    auto const x = copy.symbols.find("X");
+    auto const bound =
+        x ? smd::cl::eval::environment::lookup(copy.store, closure.env, *x)
+          : std::optional<smd::cl::eval::value>{};
+    return bound && *bound == smd::cl::eval::value{value_fixnum{17}} &&
+           std::holds_alternative<smd::cl::core::core_lambda>(
+               copy.program.branch(closure.lambda_node).tag);
+}
+
+template <smd::cl::eval::limits Limits>
+constexpr auto error_is(std::string_view source, std::string_view message)
+    -> bool {
+    auto const report = evaluate_program<Limits>(source);
+    return report.how.is_error() && report.how.as_error().message == message;
+}
+
+constexpr auto indirect_calls_obey_machine_limits() -> bool {
+    using smd::cl::eval::limits;
+    return error_is<limits{.closures = 0}>("(lambda () 1)",
+                                           "too many closures") &&
+           error_is<limits{.cells = 0}>("((lambda (x) x) 1)", "heap is full") &&
+           error_is<limits{.frames = 0}>("((lambda () 1))",
+                                         "control stack overflow") &&
+           error_is<limits{.call_args = 2}>("(apply #'+ '(1 2 3))",
+                                            "too many arguments in one call") &&
+           error_is<limits{.steps = 50}>("(funcall (lambda (f) (funcall f f)) "
+                                         "(lambda (f) (funcall f f)))",
+                                         "evaluation step limit exceeded");
+}
+} // namespace
+static_assert(returned_closures_own_their_storage());
+static_assert(indirect_calls_obey_machine_limits());
+
+TEST_CASE("DriverTest - ReturnedClosuresOwnTheirStorage") {
+    CHECK(returned_closures_own_their_storage());
+}
+
+TEST_CASE("DriverTest - IndirectCallsObeyMachineLimits") {
+    CHECK(indirect_calls_obey_machine_limits());
 }

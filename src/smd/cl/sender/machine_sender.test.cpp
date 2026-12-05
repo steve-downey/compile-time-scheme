@@ -158,3 +158,42 @@ TEST_CASE("MachineSenderTest - WhenAllJoinsTwoIndependentPrograms") {
     CHECK(completed.as_value() == value{value_fixnum{25}});
 }
 // 84e9ce88-8829-4620-83f2-0b259fca7f3f end
+
+TEST_CASE("MachineSenderTest - FunctionValuesUseTheSameMachine") {
+    compiled prog =
+        compile_source("(funcall ((lambda (x) (lambda (y) (+ x y))) 10) 5)");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{15}});
+}
+
+TEST_CASE("MachineSenderTest - ExpiredCapturedBlockUsesTheErrorChannel") {
+    compiled prog =
+        compile_source("(funcall (block b (lambda () (return-from b 42))))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_error());
+    CHECK(std::string_view{completed.as_error().message} ==
+          "return-from: block has already exited");
+}
+
+TEST_CASE("MachineSenderTest - ReturningAClosureRequiresAnOwner") {
+    compiled prog = compile_source("(lambda () 1)");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_error());
+    CHECK(std::string_view{completed.as_error().message} ==
+          "sender cannot return a closure without its storage");
+}
+
+TEST_CASE("MachineSenderTest - ReturningABuiltinNeedsNoHeapOwner") {
+    compiled prog = compile_source("#'+");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    auto const &function =
+        std::get<smd::cl::eval::value_function>(completed.as_value());
+    CHECK(std::get<smd::cl::eval::builtin_op>(function.target) ==
+          smd::cl::eval::builtin_op::add);
+}

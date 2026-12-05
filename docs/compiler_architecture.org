@@ -44,6 +44,42 @@ The consequence Phase 6 already named for senders applies here in exactly the sa
 
 #+transclude: [[file:../src/smd/cl/eval/machine.hpp::2e6f8b3a-51d7-4a0c-9f6e-7c2b1d0a4e58]] :lines 2- :src cpp :end "2e6f8b3a-51d7-4a0c-9f6e-7c2b1d0a4e58 end"
 
+** Callable values and captured exits
+:PROPERTIES:
+:CUSTOM_ID: 2081f92c-f421-4102-a5fc-5b6c22995f13
+:END:
+
+=eval::value_function= carries the same =function_binding= alternative as a symbol's function slot: a builtin operation or a closure handle.
+Obtaining a function object copies that target; a symbol used as a function designator instead resolves its current function slot at invocation.
+The handle contains no capacity, and a closure's variable environment retains the existing shared heap binding pairs.
+
+#+transclude: [[file:../src/smd/cl/eval/value.hpp::6c76aa23-f1b9-411e-a355-5fdc398d4f38]] :lines 2- :src cpp :end "6c76aa23-f1b9-411e-a355-5fdc398d4f38 end"
+
+=core_function= distinguishes function lookup from variable lookup.
+=core_lambda= is now executable, and the elaborator emits an anonymous lambda's implicit =progn= through the same required-parameter reader used by =defun=.
+=core_invoke= is the one new branch tag: an immediate lambda call must evaluate its callee, which a named =core_call= cannot express.
+=funcall= and =apply= remain ordinary function bindings.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::50138b42-e420-48f2-8619-2900be92715c]] :lines 2- :src cpp :end "50138b42-e420-48f2-8619-2900be92715c end"
+
+An invocation is pending machine state, consumed by =step= before the next core-node evaluation.
+An indirect call can schedule another invocation without adding C++ recursion, including when its target is =funcall= or =apply= itself.
+=apply= collects the final list through a short-circuiting fold and checks the terminal value is =nil=; =heap::list= alone would discard an improper tail.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::95fa9c36-2d2e-42ea-8f72-41c1ff12dde0]] :lines 2- :src cpp :end "95fa9c36-2d2e-42ea-8f72-41c1ff12dde0 end"
+
+Every continuation environment carries separate variable and block environments, and a closure captures both.
+Entering a block allocates a fresh activation identity and extends the lexical block environment.
+=return-from= obtains that identity from its lexical environment, so an intervening same-named block cannot intercept it.
+The transfer is diagnosed if its captured activation has no live block frame.
+The pre-existing unmatched-unwind interface remains available for an exit without a lexical binding; its activation is =-1= and no live block claims it by name alone.
+
+=conformance::basic_program_report= owns the core tree, symbol table and heap named by its outcome.
+Copying a report copies those owners, preserving index handles without borrowing the original machine's storage.
+=machine::run= itself returns handles borrowed from the caller-owned machine, program and symbol table, which must outlive their use.
+The sender adapter can use closures during evaluation, but diagnoses a final closure result because its completion does not carry an owner.
+A builtin function result needs no heap owner and can use the value completion.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

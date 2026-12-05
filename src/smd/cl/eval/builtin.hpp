@@ -48,7 +48,9 @@ enum class builtin_op : unsigned char {
     multiply,      ///< `(* number...)`
     numeric_equal, ///< `(= number...)`
     less,          ///< `(< number...)`
-    greater        ///< `(> number...)`
+    greater,       ///< `(> number...)`
+    funcall,       ///< Invoked by the machine, without C++ recursion.
+    apply          ///< Spreads a proper list and schedules another call.
 };
 
 /// One builtin's ANSI name, spelled as the reader's `:upcase` read case
@@ -65,35 +67,19 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 18> builtins{{
-    {"CAR", builtin_op::car},
-    {"CDR", builtin_op::cdr},
-    {"CONS", builtin_op::cons},
-    {"LIST", builtin_op::list},
-    {"NULL", builtin_op::null},
-    {"NOT", builtin_op::not_},
-    {"EQ", builtin_op::eq},
-    {"EQL", builtin_op::eql},
-    {"ATOM", builtin_op::atom},
-    {"CONSP", builtin_op::consp},
-    {"SYMBOLP", builtin_op::symbolp},
-    {"LENGTH", builtin_op::length},
-    {"+", builtin_op::add},
-    {"-", builtin_op::subtract},
-    {"*", builtin_op::multiply},
-    {"=", builtin_op::numeric_equal},
-    {"<", builtin_op::less},
-    {">", builtin_op::greater},
+inline constexpr std::array<builtin_entry, 20> builtins{{
+    {"FUNCALL", builtin_op::funcall}, {"APPLY", builtin_op::apply},
+    {"CAR", builtin_op::car},         {"CDR", builtin_op::cdr},
+    {"CONS", builtin_op::cons},       {"LIST", builtin_op::list},
+    {"NULL", builtin_op::null},       {"NOT", builtin_op::not_},
+    {"EQ", builtin_op::eq},           {"EQL", builtin_op::eql},
+    {"ATOM", builtin_op::atom},       {"CONSP", builtin_op::consp},
+    {"SYMBOLP", builtin_op::symbolp}, {"LENGTH", builtin_op::length},
+    {"+", builtin_op::add},           {"-", builtin_op::subtract},
+    {"*", builtin_op::multiply},      {"=", builtin_op::numeric_equal},
+    {"<", builtin_op::less},          {">", builtin_op::greater},
 }};
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10 end
-
-/// What a symbol's function slot holds (decision D12): a function the
-/// evaluator implements, or one the program defined.
-///
-/// The slot is what makes recursion work and what makes a builtin
-/// redefinable, and it is one slot either way — the call path asks the
-/// symbol, not a table of special names.
-using function_binding = std::variant<builtin_op, closure_ref>;
 
 /// The symbol table a running program resolves names against: a @ref value
 /// in the value slot, a @ref function_binding in the function slot.
@@ -279,6 +265,10 @@ template <class Heap, class Args>
     auto const wrong_arity = foundation::parse_error{
         {}, "wrong number of arguments to a builtin function"};
     switch (op) {
+    case builtin_op::funcall:
+    case builtin_op::apply:
+        return foundation::parse_error{{},
+                                       "function requires machine invocation"};
     case builtin_op::car:
         if (!detail::arity_ok(args, 1, 1)) {
             return wrong_arity;
