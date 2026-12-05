@@ -877,6 +877,10 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         enter_closure(std::get<closure_ref>(target), args);
         return;
     }
+    if (*op == builtin_op::gensym) {
+        complete(to_outcome(make_gensym(args, store_, symbols_)));
+        return;
+    }
     if (*op != builtin_op::funcall && *op != builtin_op::apply) {
         complete(apply_builtin(*op, args, store_, known_));
         return;

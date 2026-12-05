@@ -120,6 +120,7 @@ using datum_atom = std::variant<datum_fixnum, datum_symbol, datum_keyword,
 /// over the old tree's split; @c vector is new with decision D19.
 enum class datum_branch : unsigned char {
     list,          ///< @c (a b c); children are the elements.
+    dotted_list,   ///< Nonempty prefix followed by its final cdr.
     vector,        ///< @c #(a b c); children are the elements.
     quote,         ///< @c 'x; one child, the quoted datum.
     function,      ///< @c #'f; one child, the referenced datum.

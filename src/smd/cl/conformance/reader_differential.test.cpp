@@ -201,6 +201,19 @@ TEST_CASE("ReaderDifferentialTest - ReadAndPrintAgreeWithSbcl") {
     INFO("oracle: " << *version);
     check_all(inherited_cases);
     check_all(new_coverage_cases);
+    constexpr std::array<reader_case, 10> dotted{{
+        {"Dotted: atom tail", "(a . b)"},
+        {"Dotted: longer prefix", "(a b . c)"},
+        {"Dotted: list tail", "(a . (b c))"},
+        {"Dotted: dotted tail", "(a . (b . c))"},
+        {"Dotted: nil tail", "(a . nil)"},
+        {"Dotted: empty tail", "(a . ())"},
+        {"Dotted: quote tail", "(a . 'b)"},
+        {"Dotted: function tail", "(a . #'b)"},
+        {"Dotted: nested", "((a . b) . c)"},
+        {"Dotted: escaped symbol", "(a |.| b)"},
+    }};
+    check_all(dotted);
 }
 
 TEST_CASE("ReaderDifferentialTest - ErrorsAgreeWithSbcl") {
@@ -209,6 +222,10 @@ TEST_CASE("ReaderDifferentialTest - ErrorsAgreeWithSbcl") {
         SKIP("sbcl not found on PATH; differential check skipped");
     }
     INFO("oracle: " << *version);
+    constexpr std::array<std::string_view, 10> dotted_errors{
+        "..",        "(a ... b)",   ".",        "(. a)",   "(a .)",
+        "(a . b c)", "(a . b . c)", "#(a . b)", "(a . .)", "(a . b"};
+    std::ranges::for_each(dotted_errors, check_read_fails_and_sbcl_errors);
     std::ranges::for_each(error_cases, [](std::string_view source) {
         check_read_fails_and_sbcl_errors(source);
     });

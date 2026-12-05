@@ -14,6 +14,7 @@
 #include <smd/kit/parser/parser.hpp>
 #include <smd/kit/parser/parser_instances.hpp>
 
+#include <string_view>
 #include <utility>
 
 namespace smd::cl::reader::detail {
@@ -38,6 +39,15 @@ template <reader_context Ctx>
                             return parse_state<int>{id, rest};
                         });
                 };
+                if (!token.has_escape && token.view().size() > 1 &&
+                    token.view().find_first_not_of('.') ==
+                        std::string_view::npos) {
+                    return foundation::parse_error{where, "invalid dot token"};
+                }
+                if (!token.has_escape && token.view() == ".") {
+                    return foundation::parse_error{where,
+                                                   "misplaced consing dot"};
+                }
                 if (!token.has_escape) {
                     auto const classified = classify_number(token.view(), 10);
                     switch (classified.cls) {

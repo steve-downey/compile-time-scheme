@@ -718,6 +718,14 @@ template <class Ctx>
     switch (branch.tag) {
     case reader::datum_branch::list:
         return emit_quoted_list(ctx, branch.children);
+    case reader::datum_branch::dotted_list:
+        return foundation::fold_left_short(
+            branch.children | std::views::take(branch.children.size() - 1) |
+                std::views::reverse,
+            branch.children[branch.children.size() - 1],
+            [&ctx](int tail, int element) {
+                return make_pair(ctx, element, tail);
+            });
     case reader::datum_branch::quote:
         return emit_quoted_operator(ctx, branch.children, "QUOTE");
     case reader::datum_branch::function:
@@ -1657,6 +1665,8 @@ emit_evaluated(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
                              branch.children);
     case reader::datum_branch::quote:
         return branch.children[0];
+    case reader::datum_branch::dotted_list:
+        return foundation::parse_error{{}, "dotted form is not executable"};
     case reader::datum_branch::vector:
         return foundation::parse_error{
             {}, "vector literals are not yet executable"};
