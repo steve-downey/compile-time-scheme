@@ -52,3 +52,12 @@ Appended, not edited in place, per the append-only rule for these docs.
 Diagnosed rather than silent, which makes it a safe defect, but it is still ANSI-nonconforming behaviour rather than a chosen limit.
 This doc's own revisit condition — "when a symbol has a value slot of its own" — is precisely D12.
 The two `DynamicBindingOfUnboundSpecialIsDiagnosedError` tests must not be carried into `src/smd/cl/`.
+
+## Closure for the live implementation (2026-12-01, language step C4)
+
+Closed for `src/smd/cl/`.
+Special values now use the symbol table's name-keyed optional value slot.
+A dynamic-binding frame saves both the old value and unboundness, then restores either on normal return, error or nonlocal exit.
+Budget exhaustion restores remaining binding frames before returning its diagnosis.
+Binding an unbound special succeeds; a later invocation observes the restored unbound state.
+The archived iterations retain the behavior described above at their frozen tags.

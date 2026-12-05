@@ -93,7 +93,17 @@ struct k_parameters {
 /// Waiting for an assignment's value, with the lexical scope to update.
 struct k_assign {
     symbol::symbol_id name{};
+    bool special = false;
     lexical_scope env{};
+};
+
+/// A dynamic binding restores both the old value and its unbound state.
+struct k_dynamic {
+    symbol::symbol_id name{};
+    std::optional<value> previous{};
+};
+struct k_defvar {
+    symbol::symbol_id name{};
 };
 
 /// Waiting for a block's body, ready to catch an unwind aimed at this name.
@@ -186,9 +196,10 @@ class machine {
     using branch_type = typename CoreTree::branch_type;
     using k_args = detail::k_arguments<Limits.call_args + 1>;
     using k_params = detail::k_parameters<Limits.call_args + 1>;
-    using frame = std::variant<detail::k_if, detail::k_sequence, k_args,
-                               detail::k_block, detail::k_return_from,
-                               detail::k_protect, k_params, detail::k_assign>;
+    using frame =
+        std::variant<detail::k_if, detail::k_sequence, k_args, detail::k_block,
+                     detail::k_return_from, detail::k_protect, k_params,
+                     detail::k_assign, detail::k_dynamic, detail::k_defvar>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -279,11 +290,18 @@ class machine {
     [[nodiscard]] constexpr auto bind_argument_tail(k_params const &state)
         -> foundation::result<value>;
 
+    /// Bind one variable, installing a restoration frame for a special.
+    [[nodiscard]] constexpr auto
+    bind_variable(value env, symbol::symbol_id name, value bound, bool special)
+        -> foundation::result<value>;
+    constexpr auto restore_dynamic(detail::k_dynamic const &binding) -> void;
+
     /// Returns @p env extended by binding @p params to @p args pairwise.
     [[nodiscard]] constexpr auto bind_parameters(
         foundation::static_vector<symbol::symbol_id,
                                   core::max_lambda_params> const &params,
-        arg_list const &args, value env) -> foundation::result<value>;
+        arg_list const &args, value env, core::core_lambda const &lambda)
+        -> foundation::result<value>;
 
     CoreTree const &program_;
     SymbolTable &symbols_;
@@ -336,8 +354,10 @@ struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
     }
 
     constexpr auto operator()(core::core_variable leaf) const -> outcome {
-        auto bound =
-            environment::lookup(self->store_, self->env_.variables, leaf.id);
+        auto bound = leaf.special
+                         ? self->symbols_.value(leaf.id)
+                         : environment::lookup(self->store_,
+                                               self->env_.variables, leaf.id);
         if (!bound) {
             bound = self->symbols_.value(leaf.id);
         }
@@ -361,7 +381,25 @@ struct machine<Limits, CoreTree, SymbolTable>::branch_visitor {
             self->malformed();
             return;
         }
-        if (self->push(frame{detail::k_assign{tag.name, self->env_}})) {
+        if (self->push(
+                frame{detail::k_assign{tag.name, tag.special, self->env_}})) {
+            self->go_to(branch.children[0], self->env_);
+        }
+    }
+
+    constexpr auto operator()(core::core_defvar tag) const -> void {
+        if (!tag.name.valid() || branch.children.size() > 1 ||
+            (tag.always && branch.children.empty())) {
+            self->malformed();
+            return;
+        }
+        self->symbols_.proclaim_special(tag.name);
+        if (branch.children.empty() ||
+            (!tag.always && self->symbols_.value(tag.name))) {
+            self->complete(outcome{symbol_value(tag.name)});
+            return;
+        }
+        if (self->push(frame{detail::k_defvar{tag.name}})) {
             self->go_to(branch.children[0], self->env_);
         }
     }
@@ -445,6 +483,9 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
     }
 
     constexpr auto operator()(core::core_assign) const -> void {
+        unreachable();
+    }
+    constexpr auto operator()(core::core_defvar) const -> void {
         unreachable();
     }
     constexpr auto operator()(core::core_if) const -> void { unreachable(); }
@@ -548,16 +589,18 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         bool const supplied =
             self->parameter_argument(state, parameter).has_value();
         auto const bound = foundation::and_then(
-            environment::extend(self->store_, state.env.variables,
-                                parameter.name, self->pending_.as_value()),
+            self->bind_variable(
+                state.env.variables, parameter.name, self->pending_.as_value(),
+                std::ranges::contains(lambda.specials, parameter.name)),
             [&](value scope) -> foundation::result<value> {
                 if (!parameter.supplied.valid()) {
                     return scope;
                 }
-                return environment::extend(
-                    self->store_, scope, parameter.supplied,
+                return self->bind_variable(
+                    scope, parameter.supplied,
                     supplied ? symbol_value(self->known_.t)
-                             : nil_value(self->known_));
+                             : nil_value(self->known_),
+                    std::ranges::contains(lambda.specials, parameter.supplied));
             });
         if (!bound.has_value()) {
             self->complete(outcome{bound.error()});
@@ -572,17 +615,33 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
     constexpr auto operator()(detail::k_assign const &f) const -> void {
         auto const name = f.name;
         auto const scope = f.env;
+        bool const special = f.special;
         self->konts_.pop_back();
         if (!self->pending_.is_value()) {
             return;
         }
         value const bound = self->pending_.as_value();
-        if (!environment::assign(self->store_, scope.variables, name, bound)) {
+        if (special ||
+            !environment::assign(self->store_, scope.variables, name, bound)) {
             self->symbols_.set_value(name, bound);
         }
         self->complete(outcome{bound});
     }
     // ceb78089-417c-4b88-8dac-60950f2cae4d end
+
+    constexpr auto operator()(detail::k_dynamic const &f) const -> void {
+        auto const saved = f;
+        self->konts_.pop_back();
+        self->restore_dynamic(saved);
+    }
+    constexpr auto operator()(detail::k_defvar const &f) const -> void {
+        auto const name = f.name;
+        self->konts_.pop_back();
+        if (self->pending_.is_value()) {
+            self->symbols_.set_value(name, self->pending_.as_value());
+            self->complete(outcome{symbol_value(name)});
+        }
+    }
 
     constexpr auto operator()(detail::k_block const &f) const -> void {
         int const activation = f.activation;
@@ -1005,7 +1064,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::enter_closure(
             outcome{foundation::parse_error{{}, "wrong number of arguments"}});
         return;
     }
-    auto const bound = bind_parameters(lambda->params, args, entered.env);
+    auto const bound =
+        bind_parameters(lambda->params, args, entered.env, *lambda);
     if (!bound.has_value()) {
         complete(outcome{bound.error()});
         return;
@@ -1106,8 +1166,9 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_argument_tail(
                     return store_.cons(head, std::move(tail));
                 });
             return foundation::and_then(rest, [&](value const &list) {
-                return environment::extend(store_, state.env.variables,
-                                           lambda.rest, list);
+                return bind_variable(
+                    state.env.variables, lambda.rest, list,
+                    std::ranges::contains(lambda.specials, lambda.rest));
             });
         });
 }
@@ -1155,13 +1216,40 @@ template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_parameters(
     foundation::static_vector<symbol::symbol_id, core::max_lambda_params> const
         &params,
-    arg_list const &args, value env) -> foundation::result<value> {
+    arg_list const &args, value env, core::core_lambda const &lambda)
+    -> foundation::result<value> {
     return foundation::fold_left_short(
         std::views::zip(params, args), std::move(env),
-        [this](value scope, auto const &binding) {
+        [this, &lambda](value scope, auto const &binding) {
             auto const &[name, bound] = binding;
-            return environment::extend(store_, scope, name, bound);
+            return bind_variable(scope, name, bound,
+                                 std::ranges::contains(lambda.specials, name));
         });
+}
+
+// ebf5ab4f-2564-4243-8b06-4fdeba63e416
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_variable(
+    value env, symbol::symbol_id name, value bound, bool special)
+    -> foundation::result<value> {
+    if (!special) {
+        return environment::extend(store_, env, name, bound);
+    }
+    if (!push(frame{detail::k_dynamic{name, symbols_.value(name)}})) {
+        return foundation::parse_error{{}, "control stack overflow"};
+    }
+    symbols_.set_value(name, std::move(bound));
+    return env;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::restore_dynamic(
+    detail::k_dynamic const &binding) -> void {
+    if (binding.previous) {
+        symbols_.set_value(binding.name, *binding.previous);
+    } else {
+        symbols_.clear_value(binding.name);
+    }
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
@@ -1174,6 +1262,18 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::run(int root)
     pending_ = outcome{nil_value(known_)};
     auto const steps = foundation::trampoline(
         *this, Limits.steps, [](machine &m) { return m.step(); });
+    // A budget failure halts before pending continuations can restore bindings.
+    // Restore those frames from the inside out without running more Lisp code.
+    if (!steps.has_value()) {
+        std::ranges::for_each(
+            konts_ | std::views::reverse, [this](frame const &f) {
+                if (auto const *binding = std::get_if<detail::k_dynamic>(&f)) {
+                    restore_dynamic(*binding);
+                }
+            });
+        konts_ = {};
+        call_.reset();
+    }
     // The trampoline's success value is a step count, which says only that
     // the machine halted; what the program produced is in pending_.
     // Substituting one for the other is a map over the effect, and widening
@@ -1182,6 +1282,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::run(int root)
     return to_outcome(
         foundation::fmap([this](int) { return pending_; }, steps));
 }
+
+// ebf5ab4f-2564-4243-8b06-4fdeba63e416 end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::run() -> outcome {

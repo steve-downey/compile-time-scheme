@@ -54,7 +54,7 @@ Five classes:
 | DIV-0011 | uncaught `throw` runs cleanups | `scope-decision` | needs a condition system; diagnosed, never silent |
 | DIV-0012 | `source_literal` copied not shared | `artifact-of-D1` | closes under D11 |
 | DIV-0013 | constexpr null compare under `-fsanitize=null` | `toolchain` | GCC defect; re-verify against the current trunk in R1 |
-| DIV-0014 | binding an unbound special is an error | `defect` | ANSI-nonconforming; closes under D12 |
+| DIV-0014 | binding an unbound special is an error | `defect` | Closed for live `cl` at C4; archived iterations unchanged |
 | DIV-0015 | sender backend has no constexpr twin | `scope-decision` | accepted-permanent and structural; D17 makes it a reason to decouple backends |
 | DIV-0016 | `mendler_para` re-derived locally | `artifact-of-D1` | closes under D11; `fold_fix` is deleted in R1 |
 | DIV-0017 | sender backend does not cover L20 | `scope-decision` | subsumed by D17 — backends may lag |

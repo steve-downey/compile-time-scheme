@@ -48,6 +48,7 @@ struct core_fixnum {
 /// arise.
 struct core_variable {
     symbol::symbol_id id{}; ///< The referenced symbol.
+    bool special = false;   ///< Bypass lexical locations for this reference.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_variable, core_variable)
@@ -165,9 +166,20 @@ struct core_invoke {
 /// Assignment cannot be expressed by the existing pure core operations.
 struct core_assign {
     symbol::symbol_id name{};
+    bool special = false;
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_assign, core_assign)
+        -> bool = default;
+};
+
+/// Proclaims a special and optionally initializes its global value slot.
+/// Conditional initialization must skip its child when a value already exists.
+struct core_defvar {
+    symbol::symbol_id name{};
+    bool always = false;
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_defvar, core_defvar)
         -> bool = default;
 };
 
@@ -237,6 +249,11 @@ struct core_lambda {
     bool has_key = false;
     bool allow_other_keys = false;
     symbol::symbol_id rest{}; ///< Invalid when there is no rest parameter.
+    foundation::static_vector<symbol::symbol_id, max_lambda_params * 2>
+        specials{}; ///< Binding names classified when this code is elaborated.
+    foundation::static_vector<symbol::symbol_id, max_lambda_params * 2>
+        declarations{}; ///< Body-local SPECIAL declarations, including free
+                        ///< names.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_lambda const &, core_lambda const &)
@@ -299,8 +316,8 @@ struct core_unwind_protect {
 /// keeps that growth slow — prefer lowering onto existing forms over new
 /// tags.
 using core_tag =
-    std::variant<core_call, core_invoke, core_assign, core_if, core_progn,
-                 core_cons, core_lambda, core_defun, core_block,
+    std::variant<core_call, core_invoke, core_assign, core_defvar, core_if,
+                 core_progn, core_cons, core_lambda, core_defun, core_block,
                  core_return_from, core_unwind_protect>;
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07 end
 

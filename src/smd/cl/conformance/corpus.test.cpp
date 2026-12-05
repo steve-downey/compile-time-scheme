@@ -134,3 +134,23 @@ TEST_CASE("CorpusTest - LexicalBindings") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - SpecialVariables") {
+    std::ranges::for_each(smd::cl::conformance::special_variables,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}
+
+namespace {
+template <std::size_t Index>
+constexpr bool verified_special_case = [] {
+    static_assert(satisfies(smd::cl::conformance::special_variables[Index]));
+    return true;
+}();
+} // namespace
+static_assert([]<std::size_t... Indices>(std::index_sequence<Indices...>) {
+    return (verified_special_case<Indices> && ...);
+}(std::make_index_sequence<smd::cl::conformance::special_variables.size()>{}));

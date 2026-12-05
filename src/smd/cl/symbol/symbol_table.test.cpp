@@ -236,3 +236,26 @@ TEST_CASE("SymbolTableTest - InternCheckedDiagnosesCapacity") {
     CHECK(a_full_name_pool_is_diagnosed());
     CHECK(the_position_survives());
 }
+
+namespace {
+constexpr auto special_metadata_is_independent_of_boundness() -> bool {
+    table symbols;
+    auto const x = symbols.intern("X");
+    if (symbols.is_special(x) || symbols.value(x)) {
+        return false;
+    }
+    symbols.proclaim_special(x);
+    if (!symbols.is_special(x) || symbols.value(x)) {
+        return false;
+    }
+    symbols.set_value(x, value_slot{3});
+    symbols.set_function(x, function_slot{4});
+    symbols.clear_value(x);
+    return symbols.is_special(x) && !symbols.value(x) &&
+           symbols.function(x) == function_slot{4};
+}
+} // namespace
+static_assert(special_metadata_is_independent_of_boundness());
+TEST_CASE("SymbolTableTest - SpecialMetadataAndUnboundness") {
+    CHECK(special_metadata_is_independent_of_boundness());
+}

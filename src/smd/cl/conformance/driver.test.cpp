@@ -318,3 +318,57 @@ TEST_CASE("DriverTest - KeywordAndAuxBindingObeysLimits") {
     CHECK(keyword_aux_binding_obeys_limits());
     CHECK(ordinary_lambda_capacity_overflows_are_diagnosed());
 }
+
+namespace {
+constexpr auto specials_restore_after_all_exits() -> bool {
+    using smd::cl::eval::value;
+    using smd::cl::eval::value_fixnum;
+    auto const checked = [](std::string_view source, bool bound, int expected) {
+        auto const report = evaluate_program(source);
+        auto const x = report.symbols.find("C4-X");
+        return report.how.is_error() && x &&
+               report.symbols.value(*x).has_value() == bound &&
+               (!bound ||
+                *report.symbols.value(*x) == value{value_fixnum{expected}});
+    };
+    return checked("(defvar c4-x 1) (let ((c4-x 9)) (unwind-protect (car 2) "
+                   "(setq c4-x 8)))",
+                   true, 1) &&
+           checked("(defvar c4-x) (let ((c4-x 9)) (unwind-protect (car 2) "
+                   "(setq c4-x 8)))",
+                   false, 0);
+}
+constexpr auto budget_exhaustion_restores_specials() -> bool {
+    auto const report = evaluate_program<smd::cl::eval::limits{.steps = 80}>(
+        "(defvar c4-x) (defun c4-spin () (c4-spin)) (let ((c4-x 9)) "
+        "(c4-spin))");
+    auto const x = report.symbols.find("C4-X");
+    return report.how.is_error() && x && !report.symbols.value(*x);
+}
+constexpr auto later_proclamations_preserve_earlier_lexical_bindings() -> bool {
+    auto const report = evaluate_program(
+        "(defun c4-old (c4-x) (lambda () c4-x)) (defvar c4-x 1) "
+        "(let ((f (c4-old 8))) (let ((c4-x 9)) (funcall f)))");
+    return report.how.is_value() &&
+           report.how.as_value() ==
+               smd::cl::eval::value{smd::cl::eval::value_fixnum{8}};
+}
+constexpr auto top_level_progn_preserves_proclamation_order() -> bool {
+    auto const report =
+        evaluate_program("(progn (defvar c4-x 1) (defun c4-read () c4-x) "
+                         "(let ((c4-x 9)) (c4-read)))");
+    return report.how.is_value() &&
+           report.how.as_value() ==
+               smd::cl::eval::value{smd::cl::eval::value_fixnum{9}};
+}
+} // namespace
+static_assert(specials_restore_after_all_exits());
+static_assert(budget_exhaustion_restores_specials());
+static_assert(later_proclamations_preserve_earlier_lexical_bindings());
+static_assert(top_level_progn_preserves_proclamation_order());
+TEST_CASE("DriverTest - SpecialRestorationAndSourceOrder") {
+    CHECK(specials_restore_after_all_exits());
+    CHECK(budget_exhaustion_restores_specials());
+    CHECK(later_proclamations_preserve_earlier_lexical_bindings());
+    CHECK(top_level_progn_preserves_proclamation_order());
+}

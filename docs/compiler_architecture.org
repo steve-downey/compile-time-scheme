@@ -180,6 +180,39 @@ The default compiled oracle is used except for =closure.optional-capture=, whose
 That SBCL compiler returns =1= for the witness; DIV-0035 records the discrepancy and the narrow interpreter selection.
 Its interpreter accepts duplicate =let= bindings that the compiler diagnoses, so error-outcome checks retain compiled evaluation.
 
+** Source-order special proclamations and lexical declarations
+:PROPERTIES:
+:CUSTOM_ID: 213fb8c8-78cb-48bb-aef2-68f3170ec4e9
+:END:
+
+The convenience driver reads, elaborates and runs each top-level form before proceeding to the next, retaining one core arena, symbol table and machine heap.
+Top-level =progn= exposes its forms in the same source order.
+A =defvar= or =defparameter= proclamation takes effect when evaluated and is visible to elaboration of subsequent top-level forms.
+Binding classifications are stored in each elaborated lambda; a later proclamation does not reclassify an earlier lexical binding.
+A proclamation evaluated inside an ordinary expression similarly affects subsequent top-level elaboration, without rewriting already elaborated code.
+The standalone =read_and_elaborate_all= API remains an elaboration-only operation; it does not execute proclamations.
+
+Local =special= declarations apply to bindings and free references in their lexical scope.
+A nested lexical binding shadows a free special declaration unless independently proclaimed or declared special.
+A bound declaration starts with the corresponding binding, including the later parameter initializers in that binding's scope.
+A free declaration applies to the body; it does not change initialization forms outside that body.
+Variable spelling has no effect on classification.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::e7f82659-b888-41bb-a9ac-2ad3d775ca8a]]
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::722bb8d3-66bf-4d01-938e-1c59b5677719]]
+
+Dynamic binding saves an =optional<value>= on a continuation frame and overwrites the symbol value slot.
+No lexical location is captured for a special binding.
+Normal return, errors and nonlocal exits pop restoration frames in the same order as other continuations, so an enclosing =unwind-protect= cleanup sees the binding until its extent ends.
+Budget exhaustion stops the trampoline before continuations resume; =run= therefore restores any remaining dynamic frames from inside out before reporting the budget error.
+The driver retains the machine across top-level forms and grants each form its own evaluation step budget.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::ebf5ab4f-2564-4243-8b06-4fdeba63e416]]
+
+The C4 corpus has 41 spec-derived cases: 35 scalar results and six errors, checked manually with SBCL 2.2.9.debian.
+The checked-in differential test compares scalar expectations; it does not compare condition identities or messages.
+The oracle wrapper evaluates the source program before printing, preserving top-level proclamation visibility; putting a bare source =progn= inside =prin1= makes it non-top-level and changes those results.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
