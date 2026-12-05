@@ -413,6 +413,35 @@ constexpr auto return_from_takes_an_optional_value() -> bool {
            exit.children.size() == 1 && bare.children.empty();
 }
 
+// Any symbol names a block, including NIL, T and keywords, though the atom
+// pass made the first two constants. DIV-0023's witness.
+constexpr auto any_symbol_names_a_block() -> bool {
+    sym_table symbols;
+    auto const nil_block =
+        elaborate_text("(block nil (return-from nil 1))", symbols);
+    auto const t_block = elaborate_text("(block t (return-from t))", symbols);
+    auto const key_block =
+        elaborate_text("(block :k (return-from :k 2))", symbols);
+    auto const nil = symbols.find("NIL");
+    auto const t = symbols.find("T");
+    if (!nil_block.has_value() || !t_block.has_value() ||
+        !key_block.has_value() || !nil || !t) {
+        return false;
+    }
+    auto const named = [](auto const &r, symbol_id name) {
+        auto const &root = r.value().branch(r.value().root());
+        auto const &exit = r.value().branch(root.children[0]);
+        return std::holds_alternative<core_block>(root.tag) &&
+               std::get<core_block>(root.tag).name == name &&
+               std::holds_alternative<core_return_from>(exit.tag) &&
+               std::get<core_return_from>(exit.tag).name == name;
+    };
+    return named(nil_block, *nil) && named(t_block, *t) &&
+           std::get<core_block>(
+               key_block.value().branch(key_block.value().root()).tag)
+               .name.valid();
+}
+
 constexpr auto malformed_exits_are_diagnosed() -> bool {
     return fails("(block)") && fails("(block 1 2)") && fails("(return-from)") &&
            fails("(return-from 1)") && fails("(return-from here 1 2)");
@@ -522,6 +551,7 @@ static_assert(malformed_definitions_are_diagnosed());
 static_assert(blocks_carry_their_name_in_the_tag());
 static_assert(return_from_takes_an_optional_value());
 static_assert(malformed_exits_are_diagnosed());
+static_assert(any_symbol_names_a_block());
 static_assert(unwind_protect_is_protected_form_then_cleanups());
 static_assert(an_unmentioned_operator_is_not_resolved());
 static_assert(several_forms_share_one_arena());
@@ -573,6 +603,7 @@ TEST_CASE("ElaborateTest - NonLocalExit") {
     CHECK(blocks_carry_their_name_in_the_tag());
     CHECK(return_from_takes_an_optional_value());
     CHECK(malformed_exits_are_diagnosed());
+    CHECK(any_symbol_names_a_block());
     CHECK(unwind_protect_is_protected_form_then_cleanups());
 }
 

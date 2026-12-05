@@ -63,7 +63,7 @@ Five classes:
 | DIV-0020 | multiple-value operator set and cap | mixed | the two-form operator subset is `scope-decision`; the cap of 8 is a `defect` — ANSI requires at least 20 |
 | DIV-0021 | same-named inner exit scope shadows permanently | `defect` | ANSI-nonconforming, and the environment grows without bound in a loop; needs D13 |
 | DIV-0022 | reader has no dotted-pair consing-dot syntax | `scope-decision` | Closed for live `cl` at C5b; reader/printer differential coverage added |
-| DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | ANSI-nonconforming; needs an elaborator ordering fix, forced by iteration macros |
+| DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | closed for `cl` at C5d; any symbol names a block |
 | DIV-0024 | ordinary and macro lambda lists implemented | `scope-decision` | ordinary lists closed by C2b; macro lists closed by C5c |
 | DIV-0025 | `lambda`/`#'f`/`funcall`/`apply` not executable | `scope-decision` | C1 implements the direct-language channel; see the dated disposition for the sender result-ownership limit |
 | DIV-0026 | GCC trunk r16-8246 misfolds memchr-lowered `find` | `toolchain` | GCC defect; keep the predicate-search workaround in `reader/number.hpp` |
@@ -74,6 +74,7 @@ Five classes:
 | DIV-0035 | SBCL 2.2.9 copies a parameter captured by an optional default | `toolchain` | C3 uses the interpreter for this witness; `cl` retains shared locations |
 | DIV-0036 | vector backquote templates await value storage | `scope-decision` | diagnosed per the C5b plan; reopen when vectors execute |
 | DIV-0037 | top-level DEFMACRO, source-data expansions, no keyword destructuring | `scope-decision` | diagnosed per C5c; may be pinned |
+| DIV-0039 | malformed COND and CASE clauses are diagnosed | `scope-decision` | SBCL warns for some; revisit if a program needs that reading |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.
