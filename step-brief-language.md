@@ -1,67 +1,49 @@
-# Language lane: C5d — macro-integration
+# Language lane: nonlocal-control
 
-Continue the stack from `cl-macro-functions` in a new worktree.
-The C5d PR targets that branch while its predecessors remain unmerged.
+Start from `cl-macro-integration` in a new worktree, branch `cl-nonlocal-control`.
+The PR targets that branch while the language spine remains unmerged.
 Code acceptance and posts remain separate; no step is complete until its post lands.
+Dispatch waits for the spine's merge or an explicit decision to continue the stack.
 
 ## Goal and merge criterion
 
-Complete host COND and CASE as expansions, including single evaluation of the
-CASE key form, implicit PROGN in clauses, the empty-clause and T/OTHERWISE
-rules, and the value of a test-only COND clause.
-Repair `(block nil ...)` in the affected elaborator role handling, closing
-DIV-0023 with a language-level witness.
-Rerun the full spine corpus through the integrated pipeline and show that
-macroexpansion has not changed non-macro programs.
-
-Record which parts of the retired pivot's language surface now have
-independently checked witnesses and which belong to later lanes.
-Review the later lanes' prerequisites against the resulting representation,
-then write their separate briefs and file-ownership rules before dispatch.
-Nonlocal control and multiple values remain below the spine.
+Add CATCH and THROW, and TAGBODY and GO, to the machine.
+CATCH establishes a tag with dynamic extent; THROW searches the active catch frames for an EQ tag and unwinds to it, running UNWIND-PROTECT cleanups in order.
+TAGBODY establishes lexical tags; GO transfers to a tag whose TAGBODY activation is still live, and is diagnosed after that activation has ended.
+A THROW with no matching catch is diagnosed, as DIV-0011 records for the retired pivot; check the cleanup behaviour against SBCL rather than copying that record.
 
 Demonstrate red before implementation; check semantic results against SBCL.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- `src/smd/cl/macroexpand/expand.hpp`, `expand.test.cpp`
-- `src/smd/cl/elaborator/elaborate.hpp`, `elaborate.test.cpp` for BLOCK NIL
+- `src/smd/cl/core/ast.hpp` for the new core tags, each with the semantics existing tags cannot express
+- `src/smd/cl/elaborator/elaborate.hpp`, `elaborate.test.cpp`
+- `src/smd/cl/eval/machine.hpp` and its tests, for frames and the unwind record
+- `src/smd/cl/macroexpand/expand.hpp` only for roles: a TAGBODY tag and a GO operand are not forms
 - `src/smd/cl/conformance/corpus.hpp`, `corpus.test.cpp`, `sbcl_differential.test.cpp`, `driver.test.cpp`
-- `docs/compiler_architecture.org`
-- `docs/divergences/DIV-0023-block-nil-rejected.md`, `README.md`, and any record a witness closes
-- `docs/cl-language-plan.md` §4 for the reviewed lane prerequisites
-- `checklist.md`, `step-brief-language.md`
+- `src/smd/cl/sender/` tests where a completion changes
+- `docs/compiler_architecture.org`, `docs/divergences/` for DIV-0011 and DIV-0021, `checklist.md`, this brief
 
+This lane owns `eval/machine.hpp` and `core/ast.hpp` until it merges.
 Make additional required file scope concrete before editing it.
 
 ## Satisfied dependencies
 
-Macro functions and top-level processing: architecture custom ID `fc6fa06b-b9e3-49ab-80bc-d40a66f74981`.
-Backquote, dotted data and GENSYM: `e254e5b4-f864-4af1-ade7-04afc605b464`.
-Host expansion and storage invariants: `114eb762-0f63-4a15-a328-c8c029a3a02f`.
-C5c source anchors for its eventual post:
+Blocks named by any symbol, and COND, CASE and RETURN: architecture custom ID `411fb344-259d-4e97-9d23-5a67f7d03b5b`.
+Macro functions and top-level processing: `fc6fa06b-b9e3-49ab-80bc-d40a66f74981`.
+C5d source anchors for its eventual post:
 
-- Macro lambda-list translation: `macroexpand/macro_lambda.hpp`, `5ee36dc2-e041-4da8-bb44-1338e929e2d0`.
-- Datum to heap reflection: `macroexpand/datum_value.hpp`, `8401733f-c558-4fbc-8998-e5ffe0cf4f9f`.
-- Heap to datum reification: `macroexpand/datum_value.hpp`, `a65ae425-b6ed-487c-881f-28c295cbee74`.
-- Splice and call search: `macroexpand/expand.hpp`, `6a27d4f1-b760-48ad-baf7-a0c5afdec6f4`.
-- Expansion loop: `macroexpand/expand.hpp`, `68d06a55-5bb9-40ad-b5ee-f284dc150c2f`.
-- Top-level processing: `conformance/driver.hpp`, `d4799082-584a-4508-8297-ac0d43a432af`.
+- COND and CASE expansion: `macroexpand/expand.hpp`, `d182ea25-6742-4e63-896d-ab213da3c874`.
+- Block names as symbols: `elaborator/elaborate.hpp`, `13d9ea18-4fd9-40b8-a138-1f0d1f152fa2`.
 
 ## Design obligations
 
-Host macros expand after user macros, bottom-up, in `detail::expand_hosts`.
-COND and CASE join WHEN, UNLESS, AND and OR there; keep evaluation counts and
-short-circuiting, and use fresh uninterned temporaries for a CASE key.
-User macros may expand into COND or CASE, and a user macro must still see a
-host conditional in its arguments as written.
-
-The macro slot holds a `closure_ref`; DEFMACRO and DEFUN replace each other.
-Every expansion permanently spends heap cells and closures, as LET already
-does; size corpus cases to the default limits or configure them explicitly.
-DEFMACRO is top-level only, expansions must have source syntax, and keyword
-destructuring is diagnosed, all under DIV-0037.
+A block's activation number is bound in the lexical environment and carried by the unwind record; reuse that identity for TAGBODY rather than adding a second scheme.
+Catch tags are values compared with EQ and searched dynamically, so CATCH frames belong on the continuation stack, not in the environment.
+The unwind payload stays one value in this lane; the multiple-values lane widens it next and must not have to undo a second payload shape.
+A GO tag is a symbol or an integer, and the forms of a TAGBODY are statements whose values are discarded.
+Extend the expansion roles so user and host macros never expand a TAGBODY tag.
 
 Preserve I1/I2 when synthesizing source.
 Do not draft the blog post as the implementing agent.

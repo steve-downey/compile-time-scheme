@@ -107,7 +107,15 @@ expand_hosts(reader::datum_tree<InputNodes, MaxList> const &source,
     -> foundation::result<reader::datum_tree<
         OutputNodes == 0 ? InputNodes : OutputNodes, MaxList>>;
 
-enum class host_macro { when, unless, conjunction, disjunction };
+enum class host_macro {
+    when,
+    unless,
+    conjunction,
+    disjunction,
+    conditional,
+    selection,
+    exit
+};
 enum class syntax {
     quote,
     declare,
@@ -120,7 +128,9 @@ enum class syntax {
     defvar,
     defparameter,
     block,
-    return_from
+    return_from,
+    cond,
+    case_
 };
 
 enum class role {
@@ -130,7 +140,9 @@ enum class role {
     parameter,
     binding_list,
     binding,
-    function_operand
+    function_operand,
+    clause,
+    case_clause
 };
 
 template <class Tree>
@@ -159,7 +171,15 @@ struct builder {
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto conditional(int test, int yes, int no)
         -> foundation::result<int>;
+    [[nodiscard]] constexpr auto fresh(std::string_view name)
+        -> foundation::result<symbol::symbol_id>;
     [[nodiscard]] constexpr auto disjunction(int test, int tail)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto clauses(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto selection(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto key_test(symbol::symbol_id key, int keys)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto rewrite(host_macro op, children const &values)
         -> foundation::result<int>;
@@ -212,8 +232,9 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
                                                    Symbols const &symbols)
     -> foundation::static_vector<role, Tree{}.capacity()> {
     constexpr std::array names{
-        "QUOTE", "DECLARE", "FUNCTION", "LAMBDA",       "DEFUN", "LET",
-        "LET*",  "SETQ",    "DEFVAR",   "DEFPARAMETER", "BLOCK", "RETURN-FROM"};
+        "QUOTE", "DECLARE",     "FUNCTION", "LAMBDA", "DEFUN",
+        "LET",   "LET*",        "SETQ",     "DEFVAR", "DEFPARAMETER",
+        "BLOCK", "RETURN-FROM", "COND",     "CASE"};
     std::array<symbol::symbol_id, names.size()> ids{};
     std::ranges::transform(names, ids.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);
@@ -241,6 +262,12 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         }
         if (*parent == role::lambda_list) {
             return role::parameter;
+        }
+        if (*parent == role::clause) {
+            return role::expression;
+        }
+        if (*parent == role::case_clause) {
+            return link.ordinal == 0 ? role::opaque : role::expression;
         }
         if (*parent == role::function_operand && !named(p, syntax::lambda)) {
             return role::opaque;
@@ -281,6 +308,12 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         }
         if (named(p, syntax::block) || named(p, syntax::return_from)) {
             return link.ordinal == 1 ? role::opaque : role::expression;
+        }
+        if (named(p, syntax::cond)) {
+            return role::clause;
+        }
+        if (named(p, syntax::case_)) {
+            return link.ordinal == 1 ? role::expression : role::case_clause;
         }
         return role::expression;
     });
@@ -345,16 +378,26 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::conditional(int test,
 }
 // b2207604-9847-458a-983e-c339953cf6de
 template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::fresh(
+    std::string_view name) -> foundation::result<symbol::symbol_id> {
+    if (symbols.size() == symbols.capacity() ||
+        symbols.name_chars_used() + static_cast<int>(name.size()) >
+            symbols.name_chars_capacity()) {
+        return foundation::parse_error{
+            {}, "macro expansion fresh symbol storage full"};
+    }
+    return symbols.make_uninterned(name);
+}
+template <class Tree, class Symbols>
 constexpr auto
 smd::cl::macroexpand::detail::builder<Tree, Symbols>::disjunction(int test,
                                                                   int tail)
     -> foundation::result<int> {
-    if (symbols.size() == symbols.capacity() ||
-        symbols.name_chars_used() + 7 > symbols.name_chars_capacity()) {
-        return foundation::parse_error{
-            {}, "macro expansion fresh symbol storage full"};
+    auto const made = fresh("OR-TEMP");
+    if (!made.has_value()) {
+        return made.error();
     }
-    auto const temp = symbols.make_uninterned("OR-TEMP");
+    auto const temp = made.value();
     auto const variable = [&] {
         return leaf(reader::datum_atom{reader::datum_symbol{temp}});
     };
@@ -392,6 +435,23 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
     }
     --remaining;
     auto const args = values | std::views::drop(1);
+    if (op == host_macro::conditional) {
+        return clauses(values);
+    }
+    if (op == host_macro::selection) {
+        return selection(values);
+    }
+    if (op == host_macro::exit) {
+        if (values.size() > 2) {
+            return foundation::parse_error{{},
+                                           "return takes an optional value"};
+        }
+        return foundation::and_then(named("NIL"), [&](int name) {
+            auto operands = pack({name});
+            operands.append_range(args);
+            return form("RETURN-FROM", std::move(operands));
+        });
+    }
     if (op == host_macro::when || op == host_macro::unless) {
         if (args.empty()) {
             return foundation::parse_error{{},
@@ -425,6 +485,177 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
 }
 
 // b2207604-9847-458a-983e-c339953cf6de end
+
+namespace smd::cl::macroexpand::detail {
+
+/// True if @p index is a proper list with at least one element.
+template <class Tree>
+[[nodiscard]] constexpr auto nonempty_list(Tree const &tree, int index)
+    -> bool {
+    return !tree.is_leaf(index) &&
+           tree.branch(index).tag == reader::datum_branch::list &&
+           !tree.branch(index).children.empty();
+}
+
+/// The symbol a leaf names, or the invalid id.
+template <class Tree>
+[[nodiscard]] constexpr auto symbol_at(Tree const &tree, int index)
+    -> symbol::symbol_id {
+    if (!tree.is_leaf(index)) {
+        return {};
+    }
+    auto const *name = std::get_if<reader::datum_symbol>(&tree.leaf(index));
+    return name ? name->id : symbol::symbol_id{};
+}
+} // namespace smd::cl::macroexpand::detail
+
+// d182ea25-6742-4e63-896d-ab213da3c874
+/// `(cond clause...)` becomes a chain of IF forms, last clause innermost.
+/// A clause with forms tests and then runs them as a PROGN; a test-only
+/// clause yields its test's value through the same single-evaluation
+/// binding as OR.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::clauses(
+    children const &values) -> foundation::result<int> {
+    return foundation::and_then(named("NIL"), [&](int nil) {
+        return foundation::fold_left_short(
+            values | std::views::drop(1) | std::views::reverse, nil,
+            [&](int tail, int clause) -> foundation::result<int> {
+                if (!nonempty_list(out, clause)) {
+                    return foundation::parse_error{
+                        {}, "a cond clause must be a nonempty list"};
+                }
+                children const parts = out.branch(clause).children;
+                if (parts.size() == 1) {
+                    return disjunction(parts[0], tail);
+                }
+                children body;
+                body.append_range(parts | std::views::drop(1));
+                return foundation::and_then(
+                    form("PROGN", std::move(body)), [&](int sequence) {
+                        return conditional(parts[0], sequence, tail);
+                    });
+            });
+    });
+}
+
+/// The test `(if (eql key 'k1) t (if (eql key 'k2) t ... nil))` for one
+/// clause's key designator, which is a list of keys or a single atom.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::key_test(
+    symbol::symbol_id key, int keys) -> foundation::result<int> {
+    children designators;
+    if (out.is_leaf(keys)) {
+        designators.push_back(keys);
+    } else if (out.branch(keys).tag == reader::datum_branch::list) {
+        designators = out.branch(keys).children;
+    } else {
+        return foundation::parse_error{
+            {}, "case keys must be a proper list or an atom"};
+    }
+    return foundation::and_then(named("NIL"), [&](int nil) {
+        return foundation::fold_left_short(
+            designators | std::views::reverse, nil,
+            [&](int tail, int datum) -> foundation::result<int> {
+                return foundation::and_then(
+                    leaf(reader::datum_atom{reader::datum_symbol{key}}),
+                    [&](int reference) {
+                        return foundation::and_then(
+                            branch(reader::datum_branch::quote, pack({datum})),
+                            [&](int quoted) {
+                                return foundation::and_then(
+                                    form("EQL", pack({reference, quoted})),
+                                    [&](int test) {
+                                        return foundation::and_then(
+                                            named("T"), [&](int yes) {
+                                                return conditional(test, yes,
+                                                                   tail);
+                                            });
+                                    });
+                            });
+                    });
+            });
+    });
+}
+
+/// `(case keyform clause...)` binds the key form's value to a fresh
+/// variable once, then tests the clauses in order with EQL. A clause whose
+/// designator is NIL or `()` never matches; T or OTHERWISE as the whole
+/// designator marks the final otherwise clause.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::selection(
+    children const &values) -> foundation::result<int> {
+    if (values.size() < 2) {
+        return foundation::parse_error{{}, "case requires a key form"};
+    }
+    auto const made = fresh("CASE-KEY");
+    if (!made.has_value()) {
+        return made.error();
+    }
+    auto const key = made.value();
+    auto const otherwise_names =
+        std::array{symbols.find("T"), symbols.find("OTHERWISE")};
+    auto const nil_name = symbols.find("NIL");
+    auto const clause_list = values | std::views::drop(2);
+    int const last = static_cast<int>(clause_list.size()) - 1;
+    auto const chain = foundation::and_then(named("NIL"), [&](int nil) {
+        return foundation::fold_left_short(
+            clause_list | std::views::enumerate | std::views::reverse, nil,
+            [&](int tail, auto const &entry) -> foundation::result<int> {
+                auto const [position, clause] = entry;
+                if (!nonempty_list(out, clause)) {
+                    return foundation::parse_error{
+                        {}, "a case clause must be a nonempty list"};
+                }
+                children const parts = out.branch(clause).children;
+                children body;
+                body.append_range(parts | std::views::drop(1));
+                auto const designator = symbol_at(out, parts[0]);
+                bool const otherwise =
+                    designator.valid() &&
+                    std::ranges::any_of(otherwise_names, [&](auto const &n) {
+                        return n && *n == designator;
+                    });
+                if (otherwise && position != last) {
+                    return foundation::parse_error{
+                        {}, "an otherwise clause must be the last case clause"};
+                }
+                bool const empty =
+                    (nil_name && designator.valid() &&
+                     designator == *nil_name) ||
+                    (!out.is_leaf(parts[0]) &&
+                     out.branch(parts[0]).tag == reader::datum_branch::list &&
+                     out.branch(parts[0]).children.empty());
+                if (empty) {
+                    return foundation::result<int>{tail};
+                }
+                auto const sequence = form("PROGN", std::move(body));
+                if (otherwise) {
+                    return sequence;
+                }
+                return foundation::and_then(sequence, [&](int run) {
+                    return foundation::and_then(
+                        key_test(key, parts[0]),
+                        [&](int test) { return conditional(test, run, tail); });
+                });
+            });
+    });
+    return foundation::and_then(chain, [&](int body) {
+        return foundation::and_then(
+            leaf(reader::datum_atom{reader::datum_symbol{key}}), [&](int name) {
+                return foundation::and_then(
+                    branch(reader::datum_branch::list, pack({name, values[1]})),
+                    [&](int spec) {
+                        return foundation::and_then(
+                            branch(reader::datum_branch::list, pack({spec})),
+                            [&](int bindings) {
+                                return form("LET", pack({bindings, body}));
+                            });
+                    });
+            });
+    });
+}
+// d182ea25-6742-4e63-896d-ab213da3c874 end
 
 // e3bf205e-849b-4d62-9206-91df14e5a9ec
 template <class Tree, class Symbols>
@@ -634,7 +865,8 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
         return foundation::parse_error{{}, "macro expansion requires a root"};
     }
     auto const plans = detail::roles(source, symbols);
-    constexpr std::array names{"WHEN", "UNLESS", "AND", "OR"};
+    constexpr std::array names{"WHEN", "UNLESS", "AND",   "OR",
+                               "COND", "CASE",   "RETURN"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);

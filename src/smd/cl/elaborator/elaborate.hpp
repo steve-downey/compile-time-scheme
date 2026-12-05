@@ -820,8 +820,8 @@ emit_call(Ctx &ctx, typename Ctx::source_children const &source_children,
 /// The atom pass read every symbol in value position as a
 /// @ref core::core_variable, so this is where a *name* — a block's, a
 /// function's, a parameter's — is recovered. `NIL` and `T` became constants
-/// there and so are not names here, which is why `(block nil ...)` is
-/// diagnosed rather than accepted.
+/// there and so are not variable names here; @ref symbol_name_at recovers
+/// them where any symbol may appear, such as a block name.
 template <class Ctx>
 [[nodiscard]] constexpr auto name_at(Ctx const &ctx, int index)
     -> symbol::symbol_id {
@@ -876,9 +876,11 @@ template <class Ctx, class Params>
     return name;
 }
 
-/// An explicit keyword name is any symbol, including NIL, T and keywords.
+// 13d9ea18-4fd9-40b8-a138-1f0d1f152fa2
+/// The symbol at @p index where any symbol may appear, including NIL, T and
+/// keywords: an explicit keyword parameter name, or a block name.
 template <class Ctx>
-[[nodiscard]] constexpr auto keyword_name_at(Ctx const &ctx, int index)
+[[nodiscard]] constexpr auto symbol_name_at(Ctx const &ctx, int index)
     -> symbol::symbol_id {
     if (!ctx.source.is_leaf(index)) {
         return {};
@@ -895,6 +897,7 @@ template <class Ctx>
     }
     return name_at(ctx, index);
 }
+// 13d9ea18-4fd9-40b8-a138-1f0d1f152fa2 end
 
 /// Parses one initialized binding; the role pass already emitted its init form.
 template <class Ctx, class Params>
@@ -923,7 +926,7 @@ read_initialized_parameter(Ctx const &ctx, Params params, int child,
                 return foundation::parse_error{{},
                                                "malformed keyword name pair"};
             }
-            keyword = keyword_name_at(ctx, pair.children[0]);
+            keyword = symbol_name_at(ctx, pair.children[0]);
             name = name_at(ctx, pair.children[1]);
             if (!keyword.valid()) {
                 return foundation::parse_error{
@@ -1544,7 +1547,7 @@ emit_block(Ctx &ctx, typename Ctx::source_children const &source_children,
     if (children.size() < 2) {
         return foundation::parse_error{{}, "block takes a name and a body"};
     }
-    auto const name = name_at(ctx, source_children[1]);
+    auto const name = symbol_name_at(ctx, source_children[1]);
     if (!name.valid()) {
         return foundation::parse_error{{}, "a block name must be a symbol"};
     }
@@ -1561,7 +1564,7 @@ emit_block_exit(Ctx &ctx, typename Ctx::source_children const &source_children,
         return foundation::parse_error{
             {}, "return-from takes a block name and an optional value"};
     }
-    auto const name = name_at(ctx, source_children[1]);
+    auto const name = symbol_name_at(ctx, source_children[1]);
     if (!name.valid()) {
         return foundation::parse_error{{}, "a block name must be a symbol"};
     }

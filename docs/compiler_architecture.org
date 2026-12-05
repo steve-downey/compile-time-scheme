@@ -330,6 +330,34 @@ The elaboration-only path evaluates nothing and therefore diagnoses DEFMACRO.
 The expansion environment is =NIL=, which designates the null lexical environment.
 Without MACROLET or SYMBOL-MACROLET, that is the only environment an expansion here can have; the global definitions are the symbol table's slots.
 
+** Remaining host macros and blocks named NIL
+:PROPERTIES:
+:CUSTOM_ID: 411fb344-259d-4e97-9d23-5a67f7d03b5b
+:END:
+
+COND, CASE and RETURN join WHEN, UNLESS, AND and OR as host macros, expanded bottom-up after user macros.
+A COND or CASE clause is syntax, not a form, so the role scan gives clauses their own roles.
+A clause's elements are expressions, except a CASE clause's key designator, which is data.
+Neither user nor host expansion treats a clause as a call: =(cond (when))= tests the variable =WHEN=.
+
+=(cond)= is =NIL=.
+A clause with forms becomes =(if test (progn form...) rest)=; a test-only clause yields its test's value through the same single-evaluation binding OR uses.
+CASE binds its key form's value to a fresh uninterned variable once, then tests each clause in order with =EQL= against the quoted keys.
+A designator of =NIL= or =()= never matches; =T= or =OTHERWISE= as the whole designator marks the otherwise clause, which must be last.
+An atom where a clause belongs, an empty clause and a misplaced otherwise clause are diagnosed under DIV-0039.
+RETURN is =(return-from nil value)=.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::d182ea25-6742-4e63-896d-ab213da3c874]] :lines 2- :src cpp :end "d182ea25-6742-4e63-896d-ab213da3c874 end"
+
+The atom pass still turns every =NIL= and =T= token into a constant, before roles are known.
+A block name is recovered where any symbol may appear, the same way an explicit keyword parameter name already was, so =NIL=, =T= and keywords name blocks.
+Expression positions keep their constant denotation.
+This closes DIV-0023.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::13d9ea18-4fd9-40b8-a138-1f0d1f152fa2]] :lines 2- :src cpp :end "13d9ea18-4fd9-40b8-a138-1f0d1f152fa2 end"
+
+Every corpus form that uses no macro, across all eleven tables, expands to the identical datum tree, so the integrated pipeline elaborates exactly what the reader produced for it.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
