@@ -66,10 +66,17 @@ namespace {
 
 /// Wraps @p source — one or more top-level forms — in one `progn`, so a
 /// two-form corpus entry (a `defun` followed by a call) reaches SBCL as a
-/// single `--eval` argument the same way this project's own driver reaches
-/// it as a single core arena.
+/// single `--eval` argument, and evaluates it with SBCL's interpreter.
+///
+/// `cl` runs each form as it reaches it. SBCL's default evaluator compiles
+/// the whole `progn` as one unit, and its compiler may then assume that a
+/// global function keeps the definition the unit gave it, even when a later
+/// argument form redefines it. A corpus case that redefines a function
+/// mid-call checks evaluation order, so the oracle must not make that
+/// assumption. See docs/divergences/DIV-0038.
 [[nodiscard]] auto as_one_form(std::string_view source) -> std::string {
-    return "(progn " + std::string(source) + ")";
+    return "(let ((sb-ext:*evaluator-mode* :interpret)) (eval '(progn " +
+           std::string(source) + ")))";
 }
 
 /// Checks every scalar-valued case of @p table against SBCL, skipping
@@ -108,4 +115,20 @@ TEST_CASE("SbclDifferentialTest - SpecDerivedCasesAgreeWithSbcl") {
     }
     INFO("oracle: " << *version);
     check_against_sbcl(spec_derived);
+}
+
+TEST_CASE(
+    "SbclDifferentialTest - OracleSeesARedefinitionDuringArgumentEvaluation") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; oracle check skipped");
+    }
+    INFO("oracle: " << *version);
+    // DIV-0038's witness: the &aux initializer runs after every argument,
+    // so it sees mark's last definition. SBCL's compiler returns 30 here.
+    auto const actual = sbcl_prin1(as_one_form(
+        "(defun mark () 0) ((lambda (&key x &aux (y (mark))) (+ (* 10 x) y)) "
+        ":x (progn (defun mark () 1) 3) :x (progn (defun mark () 2) 4))"));
+    REQUIRE(actual.has_value());
+    CHECK(*actual == "32");
 }
