@@ -67,8 +67,8 @@ constexpr auto reflected_subtree_is_the_root_only() -> bool {
     table symbols;
     smd::cl::eval::heap<64, 10, 4> objects;
     auto const known = smd::cl::eval::install_builtins(symbols).value();
-    auto input = smd::cl::reader::read<64, 16>("((a b) \"long\")", symbols)
-                     .value();
+    auto input =
+        smd::cl::reader::read<64, 16>("((a b) \"long\")", symbols).value();
     input.set_root(input.branch(input.root()).children[0]);
     auto const object =
         smd::cl::macroexpand::to_value(input, objects, symbols, known);
@@ -86,17 +86,18 @@ constexpr auto unrepresentable_objects_are_diagnosed() -> bool {
     auto const function = smd::cl::eval::value{smd::cl::eval::value_function{
         smd::cl::eval::function_binding{smd::cl::eval::builtin_op::car}}};
     auto const cell =
-        objects.cons(smd::cl::eval::value{smd::cl::eval::value_fixnum{1}},
-                     smd::cl::eval::nil_value(known))
+        objects
+            .cons(smd::cl::eval::value{smd::cl::eval::value_fixnum{1}},
+                  smd::cl::eval::nil_value(known))
             .value();
     // A circular cdr chain is wider than any list the tree can hold.
     objects.set_cdr(smd::cl::eval::as_cons(cell), cell);
     using narrow = smd::cl::reader::datum_tree<3, 4>;
-    auto const wide = objects
-                          .cons(smd::cl::eval::value{
-                                    smd::cl::eval::value_fixnum{1}},
-                                smd::cl::eval::nil_value(known))
-                          .value();
+    auto const wide =
+        objects
+            .cons(smd::cl::eval::value{smd::cl::eval::value_fixnum{1}},
+                  smd::cl::eval::nil_value(known))
+            .value();
     auto const nested =
         objects.cons(wide, smd::cl::eval::nil_value(known)).value();
     auto const deeper = objects.cons(nested, smd::cl::eval::nil_value(known));
