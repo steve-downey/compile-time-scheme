@@ -204,11 +204,13 @@ lower_atoms(reader::datum_tree<MaxNodes, MaxList> const &form,
 
 /// What position a datum node occupies in the form being elaborated.
 enum class node_role : unsigned char {
-    unreachable,   ///< Not part of the program; emits nothing.
-    evaluate,      ///< An expression position.
-    quote_datum,   ///< Literal data.
-    function_name, ///< FUNCTION operand: symbol or lambda expression.
-    operator_name  ///< The head of a compound form, consumed by its parent.
+    unreachable,    ///< Not part of the program; emits nothing.
+    evaluate,       ///< An expression position.
+    quote_datum,    ///< Literal data.
+    function_name,  ///< FUNCTION operand: symbol or lambda expression.
+    lambda_list,    ///< Parameter syntax, with initializer subforms.
+    parameter_spec, ///< A parameter name or optional specification.
+    operator_name   ///< The head of a compound form, consumed by its parent.
 };
 
 /// Which form a compound datum in @ref node_role::evaluate denotes.
@@ -388,6 +390,11 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
         // Nothing below an unreached node; and a compound in head position
         // is diagnosed rather than descended into.
         return node_role::unreachable;
+    case node_role::lambda_list:
+        return tree.is_leaf(index) ? node_role::unreachable
+                                   : node_role::parameter_spec;
+    case node_role::parameter_spec:
+        return link.ordinal == 1 ? node_role::evaluate : node_role::unreachable;
     case node_role::quote_datum:
         return node_role::quote_datum;
     case node_role::function_name:
@@ -412,6 +419,10 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
             return node_role::evaluate;
         }
         return node_role::operator_name;
+    }
+    if ((parent_plan.form == form_kind::lambda && link.ordinal == 1) ||
+        (parent_plan.form == form_kind::definition && link.ordinal == 2)) {
+        return node_role::lambda_list;
     }
     auto const shape = roles_of(parent_plan.form);
     if (link.ordinal <= shape.names) {
@@ -510,6 +521,9 @@ struct emit_context {
     foundation::static_vector<node_plan, DatumNodes> const &plans; ///< Roles.
     SymbolTable &symbols; ///< Receives quoted `QUOTE` and `FUNCTION`.
     out_tree &out;        ///< Receives every core node emitted.
+    /// Sparse synthesized initializer results, appended by parameter specs.
+    /// The enclosing lambda reads these by source index while parsing syntax.
+    foundation::static_vector<std::pair<int, int>, DatumNodes> initializers{};
 };
 
 /// Appends a core leaf, surfacing a full tree as a @ref
@@ -746,49 +760,165 @@ template <class Ctx>
     return named ? named->id : symbol::symbol_id{};
 }
 
-/// A lambda list's parameter names.
-using parameter_list =
-    foundation::static_vector<symbol::symbol_id, core::max_lambda_params>;
+// 35ba1c34-2b0a-45ef-b849-d19b54b13052
+/// Parsing state for an ordinary lambda list's required/optional/rest prefix.
+enum class parameter_phase { required, optional, rest_name, finished };
 
-/// Reads the lambda list at @p index as parameter names.
-///
-/// Required-parameters only: a lambda list keyword is a symbol like any
-/// other, so it would otherwise be bound as an ordinary parameter, which is
-/// the kind of silence decision D19 rules out.
+template <class Children>
+struct parsed_parameters {
+    core::core_lambda lambda{};
+    Children initializers{};
+    foundation::static_vector<symbol::symbol_id, core::max_lambda_params>
+        names{};
+    parameter_phase phase = parameter_phase::required;
+};
+
+/// Registers one bindable name, including supplied-p variables.
+template <class Ctx, class Params>
+[[nodiscard]] constexpr auto register_parameter(Ctx const &ctx, Params &params,
+                                                symbol::symbol_id name)
+    -> foundation::result<symbol::symbol_id> {
+    if (!name.valid() || ctx.symbols.name(name).starts_with('&')) {
+        return foundation::parse_error{{},
+                                       "a parameter must be a variable name"};
+    }
+    if (std::ranges::find(params.names, name) != params.names.end()) {
+        return foundation::parse_error{{}, "duplicate parameter name"};
+    }
+    if (params.names.size() >= params.names.capacity()) {
+        return foundation::parse_error{{}, "too many parameters"};
+    }
+    params.names.push_back(name);
+    return name;
+}
+
+/// Reads one optional spec as syntax; its initializer was emitted by para.
+template <class Ctx, class Params>
+[[nodiscard]] constexpr auto read_optional_parameter(Ctx const &ctx,
+                                                     Params params, int child)
+    -> foundation::result<Params> {
+    auto name = name_at(ctx, child);
+    symbol::symbol_id supplied{};
+    int initializer = -1;
+    if (!ctx.source.is_leaf(child)) {
+        auto const &spec = ctx.source.branch(child);
+        if (spec.tag != reader::datum_branch::list || spec.children.empty() ||
+            spec.children.size() > 3) {
+            return foundation::parse_error{{}, "malformed optional parameter"};
+        }
+        name = name_at(ctx, spec.children[0]);
+        if (spec.children.size() == 3) {
+            supplied = name_at(ctx, spec.children[2]);
+            if (!supplied.valid()) {
+                return foundation::parse_error{{}, "invalid supplied-p name"};
+            }
+        }
+        if (spec.children.size() >= 2) {
+            auto const found = std::ranges::find(ctx.initializers, child,
+                                                 &std::pair<int, int>::first);
+            if (found == ctx.initializers.end() || found->second < 0) {
+                return foundation::parse_error{{},
+                                               "missing parameter initializer"};
+            }
+            if (params.initializers.size() >=
+                params.initializers.capacity() - 1) {
+                return foundation::parse_error{
+                    {}, "too many parameter initializers"};
+            }
+            initializer = params.initializers.size();
+            params.initializers.push_back(found->second);
+        }
+    }
+    return foundation::and_then(
+        register_parameter(ctx, params, name),
+        [&](symbol::symbol_id registered) -> foundation::result<Params> {
+            auto const flag =
+                supplied.valid()
+                    ? register_parameter(ctx, params, supplied)
+                    : foundation::result<symbol::symbol_id>{supplied};
+            return foundation::fmap(
+                [&](symbol::symbol_id flag_name) {
+                    params.lambda.optional.push_back(core::optional_parameter{
+                        registered, flag_name, initializer});
+                    return params;
+                },
+                flag);
+        });
+}
+
+/// Reads names as syntax and attaches already-emitted init forms as children.
+/// No initializer is evaluated by elaboration.
 template <class Ctx>
 [[nodiscard]] constexpr auto read_lambda_list(Ctx const &ctx, int index)
-    -> foundation::result<parameter_list> {
+    -> foundation::result<parsed_parameters<typename Ctx::out_children>> {
+    using parameters = parsed_parameters<typename Ctx::out_children>;
     if (ctx.source.is_leaf(index) &&
         std::holds_alternative<core::core_nil>(ctx.source.leaf(index))) {
-        return parameter_list{};
+        return parameters{};
     }
     if (ctx.source.is_leaf(index) ||
         ctx.source.branch(index).tag != reader::datum_branch::list) {
-        return foundation::parse_error{
-            {}, "a lambda list must be a list of parameter names"};
+        return foundation::parse_error{{},
+                                       "a lambda list must be a proper list"};
     }
-    return foundation::fold_left_short(
-        ctx.source.branch(index).children, parameter_list{},
-        [&ctx](parameter_list params,
-               int child) -> foundation::result<parameter_list> {
+    auto const parsed = foundation::fold_left_short(
+        ctx.source.branch(index).children, parameters{},
+        [&ctx](parameters params, int child) -> foundation::result<parameters> {
             auto const name = name_at(ctx, child);
-            if (!name.valid()) {
-                return foundation::parse_error{{},
-                                               "a parameter must be a symbol"};
+            if (name.valid() && ctx.symbols.name(name).starts_with('&')) {
+                auto const keyword = ctx.symbols.name(name);
+                if (keyword == "&OPTIONAL" &&
+                    params.phase == parameter_phase::required) {
+                    params.phase = parameter_phase::optional;
+                } else if (keyword == "&REST" &&
+                           (params.phase == parameter_phase::required ||
+                            params.phase == parameter_phase::optional)) {
+                    params.phase = parameter_phase::rest_name;
+                } else {
+                    return foundation::parse_error{
+                        {}, "misplaced or unsupported lambda-list keyword"};
+                }
+                return params;
             }
-            if (ctx.symbols.name(name).starts_with('&')) {
+            if (params.phase == parameter_phase::optional) {
+                return read_optional_parameter(ctx, std::move(params), child);
+            }
+            if (params.phase == parameter_phase::finished) {
                 return foundation::parse_error{
-                    {}, "lambda list keywords are not yet supported"};
+                    {}, "unexpected parameter after rest name"};
             }
-            if (std::ranges::find(params, name) != params.end()) {
-                return foundation::parse_error{{}, "duplicate parameter name"};
+            return foundation::fmap(
+                [&](symbol::symbol_id registered) {
+                    if (params.phase == parameter_phase::rest_name) {
+                        params.lambda.rest = registered;
+                        params.phase = parameter_phase::finished;
+                    } else {
+                        params.lambda.params.push_back(registered);
+                    }
+                    return params;
+                },
+                register_parameter(ctx, params, name));
+        });
+    return foundation::and_then(
+        parsed, [](parameters params) -> foundation::result<parameters> {
+            if (params.phase == parameter_phase::rest_name) {
+                return foundation::parse_error{{},
+                                               "missing rest parameter name"};
             }
-            if (params.size() >= params.capacity()) {
-                return foundation::parse_error{{}, "too many parameters"};
-            }
-            params.push_back(name);
             return params;
         });
+}
+// 35ba1c34-2b0a-45ef-b849-d19b54b13052 end
+
+/// Appends the body after the explicit init forms in the lambda's child list.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_parameterized_body(Ctx &ctx,
+                        parsed_parameters<typename Ctx::out_children> params,
+                        int body) -> foundation::result<int> {
+    params.initializers.push_back(body);
+    return add_branch_checked(ctx, core::core_tag{params.lambda},
+                              std::move(params.initializers));
 }
 
 /// Emits a branch with exactly one child.
@@ -845,14 +975,13 @@ emit_definition(Ctx &ctx, typename Ctx::source_children const &source_children,
     }
     return foundation::and_then(
         read_lambda_list(ctx, source_children[2]),
-        [&ctx, &children, name](parameter_list const &params) {
+        [&ctx, &children,
+         name](parsed_parameters<typename Ctx::out_children> const &params) {
             return foundation::and_then(
                 emit_named_block(ctx, children, 3, name),
                 [&ctx, &params, name](int body) {
                     return foundation::and_then(
-                        emit_wrapper(ctx,
-                                     core::core_tag{core::core_lambda{params}},
-                                     body),
+                        emit_parameterized_body(ctx, params, body),
                         [&ctx, name](int function) {
                             return emit_wrapper(
                                 ctx, core::core_tag{core::core_defun{name}},
@@ -877,7 +1006,8 @@ emit_lambda(Ctx &ctx, typename Ctx::source_children const &source_children,
     }
     return foundation::and_then(
         read_lambda_list(ctx, source_children[1]),
-        [&ctx, &children](parameter_list const &params) {
+        [&ctx, &children](
+            parsed_parameters<typename Ctx::out_children> const &params) {
             return foundation::and_then(
                 collect_emitted<typename Ctx::out_children>(children, 2),
                 [&ctx, &params](typename Ctx::out_children body) {
@@ -886,9 +1016,8 @@ emit_lambda(Ctx &ctx, typename Ctx::source_children const &source_children,
                                            core::core_tag{core::core_progn{}},
                                            std::move(body)),
                         [&ctx, &params](int sequence) {
-                            return emit_wrapper(
-                                ctx, core::core_tag{core::core_lambda{params}},
-                                sequence);
+                            return emit_parameterized_body(ctx, params,
+                                                           sequence);
                         });
                 });
         });
@@ -1044,6 +1173,17 @@ emit_node(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
     switch (ctx.plans[index].role) {
     case node_role::unreachable:
     case node_role::operator_name:
+        return -1;
+    case node_role::lambda_list:
+        return -1;
+    case node_role::parameter_spec:
+        if (!tree.is_leaf(index) &&
+            tree.branch(index).tag == reader::datum_branch::list &&
+            std::get<typename Ctx::source_branch>(node).children.size() >= 2) {
+            ctx.initializers.push_back(
+                {index,
+                 std::get<typename Ctx::source_branch>(node).children[1]});
+        }
         return -1;
     case node_role::function_name:
         if (tree.is_leaf(index)) {

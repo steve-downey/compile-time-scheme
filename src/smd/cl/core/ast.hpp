@@ -190,19 +190,37 @@ struct core_cons {
 // 60da8def-db67-496e-9b36-6c544c60bc1e end
 
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07
-/// A function definition: the parameters it binds, and one child, the body
-/// it evaluates with them bound.
+// 4e0247ba-930a-4f0c-9be3-4a3b67cb99b5
+/// An optional parameter; initializer names a lambda child, or -1 for NIL.
+struct optional_parameter {
+    symbol::symbol_id name{};
+    symbol::symbol_id supplied{};
+    int initializer = -1;
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(optional_parameter const &,
+                                     optional_parameter const &)
+        -> bool = default;
+};
+
+/// A function definition: explicit parameter initializers are children,
+/// followed by the body. Initializer indices are child ordinals, so every
+/// expression remains visible to tree traversals and owned by the core.
 ///
 /// Evaluating this node allocates a closure over the current lexical
 /// environment; core_defun installs the same representation in a function slot.
 struct core_lambda {
     foundation::static_vector<symbol::symbol_id, max_lambda_params>
-        params{}; ///< The parameter names, left to right.
+        params{}; ///< Required parameter names, left to right.
+    foundation::static_vector<optional_parameter, max_lambda_params>
+        optional{};           ///< Optional parameters, in binding order.
+    symbol::symbol_id rest{}; ///< Invalid when there is no rest parameter.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_lambda const &, core_lambda const &)
         -> bool = default;
 };
+// 4e0247ba-930a-4f0c-9be3-4a3b67cb99b5 end
 
 /// Installs its one child — a @ref core_lambda — in a symbol's function
 /// slot, and evaluates to that symbol.
