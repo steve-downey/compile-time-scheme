@@ -90,6 +90,12 @@ struct k_parameters {
     bool tail_bound = false;
 };
 
+/// Waiting for an assignment's value, with the lexical scope to update.
+struct k_assign {
+    symbol::symbol_id name{};
+    lexical_scope env{};
+};
+
 /// Waiting for a block's body, ready to catch an unwind aimed at this name.
 struct k_block {
     symbol::symbol_id name{}; ///< The name this exit point answers to.
@@ -180,9 +186,9 @@ class machine {
     using branch_type = typename CoreTree::branch_type;
     using k_args = detail::k_arguments<Limits.call_args + 1>;
     using k_params = detail::k_parameters<Limits.call_args + 1>;
-    using frame =
-        std::variant<detail::k_if, detail::k_sequence, k_args, detail::k_block,
-                     detail::k_return_from, detail::k_protect, k_params>;
+    using frame = std::variant<detail::k_if, detail::k_sequence, k_args,
+                               detail::k_block, detail::k_return_from,
+                               detail::k_protect, k_params, detail::k_assign>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -330,8 +336,11 @@ struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
     }
 
     constexpr auto operator()(core::core_variable leaf) const -> outcome {
-        auto const bound =
+        auto bound =
             environment::lookup(self->store_, self->env_.variables, leaf.id);
+        if (!bound) {
+            bound = self->symbols_.value(leaf.id);
+        }
         if (!bound) {
             return foundation::parse_error{{}, "unbound variable"};
         }
@@ -346,6 +355,16 @@ struct machine<Limits, CoreTree, SymbolTable>::branch_visitor {
     machine *self;             ///< The machine to advance.
     int node;                  ///< The node being evaluated.
     branch_type const &branch; ///< Its tag and children.
+
+    constexpr auto operator()(core::core_assign tag) const -> void {
+        if (branch.children.size() != 1 || !tag.name.valid()) {
+            self->malformed();
+            return;
+        }
+        if (self->push(frame{detail::k_assign{tag.name, self->env_}})) {
+            self->go_to(branch.children[0], self->env_);
+        }
+    }
 
     constexpr auto operator()(core::core_invoke) const -> void;
 
@@ -425,6 +444,9 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
         self->complete(to_outcome(self->store_.cons(args[0], args[1])));
     }
 
+    constexpr auto operator()(core::core_assign) const -> void {
+        unreachable();
+    }
     constexpr auto operator()(core::core_if) const -> void { unreachable(); }
     constexpr auto operator()(core::core_progn) const -> void { unreachable(); }
     constexpr auto operator()(core::core_block) const -> void { unreachable(); }
@@ -440,7 +462,7 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
     }
 
   private:
-    /// Only @c core_call and @c core_cons evaluate all their subforms first;
+    /// Calls and hermetic pairs evaluate all their subforms first;
     /// every other tag is driven by a frame of its own and never reaches
     /// here. Diagnosed rather than asserted, so a future tag that forgets to
     /// say which it is fails loudly and survivably.
@@ -545,6 +567,22 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         ++state.next;
         self->bind_next(std::move(state));
     }
+
+    // ceb78089-417c-4b88-8dac-60950f2cae4d
+    constexpr auto operator()(detail::k_assign const &f) const -> void {
+        auto const name = f.name;
+        auto const scope = f.env;
+        self->konts_.pop_back();
+        if (!self->pending_.is_value()) {
+            return;
+        }
+        value const bound = self->pending_.as_value();
+        if (!environment::assign(self->store_, scope.variables, name, bound)) {
+            self->symbols_.set_value(name, bound);
+        }
+        self->complete(outcome{bound});
+    }
+    // ceb78089-417c-4b88-8dac-60950f2cae4d end
 
     constexpr auto operator()(detail::k_block const &f) const -> void {
         int const activation = f.activation;
@@ -654,17 +692,21 @@ machine<Limits, CoreTree, SymbolTable>::branch_visitor::operator()(
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto
 machine<Limits, CoreTree, SymbolTable>::combine_visitor::operator()(
-    core::core_invoke) const -> void {
+    core::core_invoke tag) const -> void {
     if (args.empty()) {
         self->malformed();
         return;
     }
-    auto const collected = self->collect_arguments(args | std::views::drop(1));
+    auto const collected =
+        tag.callee_last
+            ? self->collect_arguments(args | std::views::take(args.size() - 1))
+            : self->collect_arguments(args | std::views::drop(1));
     if (!collected.has_value()) {
         self->complete(outcome{collected.error()});
         return;
     }
-    self->call_designator(args[0], collected.value());
+    self->call_designator(args[tag.callee_last ? args.size() - 1 : 0],
+                          collected.value());
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>

@@ -12,6 +12,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
+#include <ranges>
 #include <string_view>
 #include <variant>
 
@@ -639,4 +642,29 @@ constexpr auto initializers_are_owned_lambda_children() -> bool {
 static_assert(initializers_are_owned_lambda_children());
 TEST_CASE("ElaborateTest - InitializersAreOwnedLambdaChildren") {
     CHECK(initializers_are_owned_lambda_children());
+}
+
+namespace {
+constexpr auto local_binding_lowering_preserves_leaf_order() -> bool {
+    auto const lowered = elaborated("(let (a (b 2)) 9)");
+    if (!lowered.has_value()) {
+        return false;
+    }
+    auto const &program = lowered.value();
+    auto const &call = program.branch(program.root());
+    auto trace =
+        program.leaves() | std::views::transform([](core_leaf const &leaf) {
+            auto const *number = std::get_if<core_fixnum>(&leaf);
+            return number ? number->value : -1;
+        });
+    return std::get<smd::cl::core::core_invoke>(call.tag).callee_last &&
+           call.children.size() == 3 &&
+           std::get<core_lambda>(program.branch(call.children[2]).tag)
+                   .params.size() == 2 &&
+           std::ranges::equal(trace, std::array{-1, 2, 9});
+}
+} // namespace
+static_assert(local_binding_lowering_preserves_leaf_order());
+TEST_CASE("ElaborateTest - LocalBindingLoweringPreservesLeafOrder") {
+    CHECK(local_binding_lowering_preserves_leaf_order());
 }

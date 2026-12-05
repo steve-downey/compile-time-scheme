@@ -145,6 +145,41 @@ Tests exercise 50 required arguments and 50 optional, keyword and aux parameters
 This is an ordinary-lambda-list claim; macro lambda lists remain with C5c.
 The C2b corpus has 35 scalar results and 20 error outcomes checked with SBCL 2.2.9.debian.
 
+** Lexical bindings, locations and assignment
+:PROPERTIES:
+:CUSTOM_ID: e946e42c-c162-41c1-90b8-acf5bad9e971
+:END:
+
+=let= lowers to a lambda with required parameters and a call whose initializer arguments run in the caller's environment.
+The callable child comes last in this lowered =core_invoke=, keeping init-form leaves before body leaves both in the arena and in the resulting tree shape.
+The usual immediate lambda call keeps its callable first.
+=let*= lowers to a zero-argument lambda with sequential aux bindings, including fresh locations for repeated names.
+Omitted local initializers synthesize =nil= during the emission of each binding specification, before the body is emitted.
+Binding names remain syntax; names resembling lambda-list markers are ordinary variables in local binding forms.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::f1012fb6-74ae-42be-b676-32575806d919]] :lines 2- :src cpp :end "f1012fb6-74ae-42be-b676-32575806d919 end"
+
+A lexical location is the binding pair already shared by captured environment lists.
+=environment::location= finds the nearest pair, and =environment::assign= changes its cdr through the heap's deliberate mutation API.
+Assignment allocates nothing and leaves outer shadowed pairs intact.
+Two closures over one parameter share its pair after the creating invocation returns; separate invocations allocate distinct pairs.
+
+#+transclude: [[file:../src/smd/cl/eval/environment.hpp::020a6c1e-eff0-4465-9be6-d212b975d4d7]] :lines 2- :src cpp :end "020a6c1e-eff0-4465-9be6-d212b975d4d7 end"
+
+=core_assign= is the new primitive: no existing core operation can express writing a location.
+Each =setq= pair becomes one assignment, and a =progn= sequences the pairs for the last assigned value or =nil= when empty.
+The assignment frame waits for a successful value before writing; an error or unwind passes through without a store.
+It updates a lexical pair when present, otherwise setting the symbol's global value slot.
+Variable lookup uses the same lexical-first, global-second order and diagnoses an unbound name.
+No fallback path creates a lexical binding.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::ceb78089-417c-4b88-8dac-60950f2cae4d]] :lines 2- :src cpp :end "ceb78089-417c-4b88-8dac-60950f2cae4d end"
+
+The C3 corpus has 34 scalar results and 13 error outcomes checked with SBCL 2.2.9.debian.
+The default compiled oracle is used except for =closure.optional-capture=, whose expected =9= follows shared lexical binding semantics and agrees with SBCL's interpreter.
+That SBCL compiler returns =1= for the witness; DIV-0035 records the discrepancy and the narrow interpreter selection.
+Its interpreter accepts duplicate =let= bindings that the compiler diagnoses, so error-outcome checks retain compiled evaluation.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
