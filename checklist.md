@@ -167,4 +167,8 @@ Record code acceptance separately while its post is pending.
 - [ ] C5a — expansion-pass: datum expansion with host conditional macros — implementation ready for review on `cl-expansion-pass`; post pending its merge and pin
 - [ ] C5b — backquote-and-gensym: nested backquote, splicing and fresh symbol identity — implementation ready for review on `cl-backquote-gensym`; post pending its merge and pin
 - [ ] C5c — macro-functions: `defmacro`, macro lambda lists and source-order visibility — implementation ready for review on `cl-macro-functions`; post pending its merge and pin
-- [ ] C5d — macro-integration: remaining host macros, spine corpus and later-lane dependency review
+- [ ] C5d — macro-integration: remaining host macros, spine corpus and later-lane dependency review — implementation ready for review on `cl-macro-integration`; post pending its merge and pin
+
+The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-plan.md#41-review-after-c5d).
+
+- [ ] nonlocal-control: `catch`/`throw`, `tagbody`/`go` — brief in `step-brief-language.md`; not dispatched

@@ -6,6 +6,7 @@
 #include <smd/cl/foundation/node_f.hpp>
 #include <smd/cl/foundation/static_vector.hpp>
 #include <smd/cl/foundation/tagged_tree_schemes.hpp>
+#include <smd/cl/printer/prin1.hpp>
 #include <smd/cl/reader/read.hpp>
 #include <smd/cl/symbol/symbol_table.hpp>
 
@@ -266,4 +267,74 @@ TEST_CASE("ExpandTest - UserMacroRewriteLimit") {
 TEST_CASE("ExpandTest - UserMacrosExpandOutermostFirst") {
     CHECK(outer_calls_expand_before_their_arguments());
     CHECK(defmacro_in_an_executable_position_is_diagnosed());
+}
+
+namespace {
+/// True if @p source expands to text that prints as @p expect, or fails
+/// when @p expect is "error". Uninterned temporaries print by name.
+constexpr auto expands_to(std::string_view source, std::string_view expect)
+    -> bool {
+    table symbols;
+    auto const input = smd::cl::reader::read<64, 16>(source, symbols);
+    if (!input.has_value()) {
+        return false;
+    }
+    auto const output =
+        smd::cl::macroexpand::expand<128>(input.value(), symbols);
+    if (!output.has_value()) {
+        return expect == "error";
+    }
+    auto const text = smd::cl::printer::prin1(output.value(), symbols);
+    return output.value().is_children_before_parent() && text.has_value() &&
+           std::string_view{text.value().begin(), text.value().end()} == expect;
+}
+
+/// Counts the user macro calls offered to the expander for @p source.
+constexpr auto offered_calls(std::string_view source) -> int {
+    int calls = 0;
+    auto const expanded = expand_user(
+        source, 8,
+        [&](wide_tree const &,
+            table &symbols) -> smd::cl::foundation::result<wide_tree> {
+            ++calls;
+            return smd::cl::reader::read<128, 16>("7", symbols);
+        });
+    return expanded.has_value() ? calls : -1;
+}
+} // namespace
+
+static_assert(expands_to("(cond)", "NIL"));
+static_assert(expands_to("(cond (a 1 2) (b))",
+                         "(IF A (PROGN 1 2) (LET ((OR-TEMP B)) (IF OR-TEMP "
+                         "OR-TEMP NIL)))"));
+// A clause is not a form: (when) here is a test-only clause testing WHEN.
+static_assert(expands_to("(cond (when))",
+                         "(LET ((OR-TEMP WHEN)) (IF OR-TEMP OR-TEMP NIL))"));
+static_assert(expands_to("(case k (1 a) ((2 3) b) (otherwise c))",
+                         "(LET ((CASE-KEY K)) (IF (IF (EQL CASE-KEY (QUOTE 1)) "
+                         "T NIL) (PROGN A) (IF (IF (EQL CASE-KEY (QUOTE 2)) T "
+                         "(IF (EQL CASE-KEY (QUOTE 3)) T NIL)) (PROGN B) "
+                         "(PROGN C))))"));
+static_assert(expands_to("(case k (nil a) (() b))",
+                         "(LET ((CASE-KEY K)) NIL)"));
+static_assert(expands_to("(return)", "(RETURN-FROM NIL)"));
+static_assert(expands_to("(return (when a b))",
+                         "(RETURN-FROM NIL (IF A (PROGN B) NIL))"));
+static_assert(expands_to("(cond 1)", "error"));
+static_assert(expands_to("(case k (t 1) (2 3))", "error"));
+static_assert(expands_to("(case)", "error"));
+static_assert(expands_to("(return 1 2)", "error"));
+static_assert(offered_calls("(cond (m))") == 0);
+static_assert(offered_calls("(cond ((m) (m)))") == 2);
+static_assert(offered_calls("(case (m) ((m) (m)))") == 2);
+TEST_CASE("ExpandTest - CondCaseAndReturn") {
+    CHECK(expands_to("(cond (a 1 2) (b))",
+                     "(IF A (PROGN 1 2) (LET ((OR-TEMP B)) (IF OR-TEMP "
+                     "OR-TEMP NIL)))"));
+    CHECK(expands_to("(case k (nil a) (() b))", "(LET ((CASE-KEY K)) NIL)"));
+    CHECK(expands_to("(case k (t 1) (2 3))", "error"));
+}
+TEST_CASE("ExpandTest - ClausesAreNotForms") {
+    CHECK(offered_calls("(cond (m))") == 0);
+    CHECK(offered_calls("(case (m) ((m) (m)))") == 2);
 }

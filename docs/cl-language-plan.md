@@ -240,6 +240,67 @@ For example, a restart interface returning multiple values must either wait for 
 Shared edits to `eval/value.hpp`, `eval/machine.hpp`, `core/ast.hpp` or symbol identity also require an integration order even when two language features are semantically independent.
 CLOS, `loop` and `format` remain downstream milestones, as in the ratified scope.
 
+### 4.1 Review after C5d
+
+This review was made against the C5d representation, on the `cl-macro-integration` branch.
+
+**The retired pivot's language surface.**
+The pivot recognized nineteen special operators and six host macros, plus DEFMACRO and backquote, at `iteration/smdlisp-final`.
+The table records which now have an independently checked witness in `cl`: a corpus case checked at compile time and against SBCL.
+
+| Pivot surface | `cl` after C5d | Witness |
+| --- | --- | --- |
+| QUOTE, IF, PROGN, FUNCTION, LAMBDA, DEFUN | executable | base corpus; C1 `function_values` |
+| LET, LET*, SETQ | executable, with shared captured locations | C3 `lexical_bindings` |
+| DEFVAR, DEFPARAMETER | executable, with dynamic binding and restoration | C4 `special_variables` |
+| BLOCK, RETURN-FROM | executable, any symbol as a name, activation identity | C1; C5d `macro_integration` |
+| UNWIND-PROTECT | executable | base corpus; C4 restoration cases |
+| WHEN, UNLESS, AND, OR | host macros | C5a `host_conditionals` |
+| COND, CASE | host macros | C5d `macro_integration` |
+| DEFMACRO, backquote | executable; DIV-0037 limits | C5b `backquote_gensym`; C5c `macro_functions` |
+| CATCH, THROW | not implemented | nonlocal-control lane |
+| TAGBODY, GO | not implemented | nonlocal-control lane |
+| MULTIPLE-VALUE-BIND | not implemented; one value per completion | multiple-values lane |
+
+`cl` also has lambda-list keywords, `funcall`, `apply`, `gensym` and RETURN, which the pivot lacked.
+The pivot's sender backend has a successor that runs the same machine; it is not a second implementation.
+
+**Shared representation.**
+Every lane below touches at least one of four shared files.
+
+- `eval/machine.hpp` holds the frame variant, `k_block` with its activation number, `k_protect`, and the single-payload `unwind{name, payload, activation}`.
+- `eval/value.hpp` holds the value variant: fixnum, character, symbol, string, cons and function.
+- `core/ast.hpp` holds the core tags.
+- The symbol table holds a value, a function and a macro slot per symbol, with uninterned identities.
+
+Two lanes that change the same file cannot be merged in either order without an integration step.
+The rule is therefore one lane at a time in `eval/machine.hpp`.
+
+**Dependency order.**
+
+1. **Nonlocal control** comes first.
+   It extends the frame variant and the unwind record that every later control feature passes through.
+   CATCH needs a dynamic tag search; TAGBODY and GO reuse the block's activation identity for lexical tags.
+   It depends on nothing unlanded.
+2. **Multiple values** follows nonlocal control.
+   A result bundle has to survive every exit, so it changes the unwind payload that nonlocal control will have just extended.
+   Its single-value contexts are every place the machine now takes one value.
+3. **Conditions and restarts** follow both.
+   Handler and restart extent is dynamic extent, transfer is a nonlocal exit, and several standard restarts return multiple values.
+   The lane must name a bounded first step if it starts before multiple values lands.
+4. **Numeric tower**, **strings and characters**, and **packages** are independent of the three above at the language level.
+   Each changes `eval/value.hpp` or symbol identity, so each needs its own slot in the integration order rather than running in parallel with another value change.
+5. **Sequence library** waits for the carriers it operates on: lists now, strings and vectors after their lanes.
+
+**File ownership.**
+A lane's brief names its files.
+`eval/machine.hpp`, `eval/value.hpp`, `core/ast.hpp` and `symbol/symbol_table.hpp` belong to one lane at a time, in the order above.
+`conformance/corpus.hpp` is shared by appending: each lane adds its own table and registers it in `corpus.test.cpp` and `sbcl_differential.test.cpp`.
+`docs/divergences/README.md` is shared by appending rows.
+
+The nonlocal-control brief is in `step-brief-language.md`.
+The others are written when the lane before them merges, from the representation it leaves.
+
 ## 5. Conformance and verification
 
 The current corpus can observe fixnums, booleans, an unspecified symbol, diagnosed errors, and fixnum-carrying unwinds.
