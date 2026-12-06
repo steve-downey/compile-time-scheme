@@ -17,6 +17,9 @@
 /// because the heap is storage.
 namespace smd::cl::eval {
 
+/// Builtin operation codes are defined by builtin.hpp.
+enum class builtin_op : unsigned char;
+
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11
 /// A handle to a cons cell in a @ref heap. The default value is the
 /// no-cell handle, which @ref valid rejects.
@@ -102,17 +105,24 @@ struct value_cons {
     friend constexpr auto operator==(value_cons, value_cons) -> bool = default;
 };
 
-/// One Common Lisp object.
-///
-/// There is deliberately no function alternative yet. Nothing in the R5
-/// object language produces one: `defun` names a function rather than
-/// returning it (ANSI says it returns the name), a call resolves its callee
-/// in the function namespace, and `#'f`, `lambda` as an expression and
-/// `funcall` are all still diagnosed as not yet executable. Adding the
-/// alternative before there is a form that yields one would be a channel
-/// with no producer.
+// 6c76aa23-f1b9-411e-a355-5fdc398d4f38
+/// The same callable target is stored in a function slot and in a value.
+using function_binding = std::variant<builtin_op, closure_ref>;
+
+/// A function object, independent of the symbol from which it was obtained.
+/// Closure handles refer to the owning machine's heap and core storage.
+struct value_function {
+    function_binding target{closure_ref{}}; ///< Builtin or heap closure.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_function const &,
+                                     value_function const &) -> bool = default;
+};
+
+/// One Common Lisp object. Capacities belong to the owning storage.
 using value = std::variant<value_fixnum, value_character, value_symbol,
-                           value_string, value_cons>;
+                           value_string, value_cons, value_function>;
+// 6c76aa23-f1b9-411e-a355-5fdc398d4f38 end
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11 end
 
 /// Returns the value of the symbol @p id.

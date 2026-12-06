@@ -50,3 +50,12 @@ in name position (block name, `return-from` target, or a lambda-list
 parameter) without disturbing the atom pass's constant-vs-variable
 denotation for `nil` in expression position. Iteration macros are the
 concrete forcing function.
+
+## 2026-12-05 — C5d disposition
+
+The elaborator now reads a block name where any symbol may appear, as it already did for an explicit keyword parameter name.
+`(block nil ...)`, `(return-from nil ...)`, `(block t ...)` and blocks named by keywords bind and exit as ANSI requires.
+Expression positions keep the atom pass's constant denotation of `NIL` and `T`.
+RETURN is a host macro for `(return-from nil value)`.
+The language-level witnesses are the `block-nil.*` and `block.*` cases of the C5d corpus, including a block named `NIL` exited from a closure and from a user macro's expansion.
+The record is closed for `cl`.

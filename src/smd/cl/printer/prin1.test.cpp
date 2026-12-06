@@ -173,3 +173,18 @@ TEST_CASE("Prin1Test - CompoundsRenderPerTheDocTable") {
 TEST_CASE("Prin1Test - OverflowIsDiagnosedNotAsserted") {
     CHECK(overflow_is_diagnosed());
 }
+
+namespace {
+constexpr auto dotted_printing_contract() -> bool {
+    return prints_as("(a . b)", "(A . B)") &&
+           prints_as("(a . (b . c))", "(A B . C)") &&
+           prints_as("(a . (b c))", "(A B C)") &&
+           prints_as("(a . nil)", "(A)") && prints_as("(a . ())", "(A)") &&
+           prints_as("(a . 'b)", "(A QUOTE B)") &&
+           prints_as("(a |.| b)", "(A |.| B)");
+}
+} // namespace
+static_assert(dotted_printing_contract());
+TEST_CASE("Prin1Test - DottedTailCanonicalization") {
+    CHECK(dotted_printing_contract());
+}

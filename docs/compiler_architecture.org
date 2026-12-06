@@ -44,6 +44,320 @@ The consequence Phase 6 already named for senders applies here in exactly the sa
 
 #+transclude: [[file:../src/smd/cl/eval/machine.hpp::2e6f8b3a-51d7-4a0c-9f6e-7c2b1d0a4e58]] :lines 2- :src cpp :end "2e6f8b3a-51d7-4a0c-9f6e-7c2b1d0a4e58 end"
 
+** Callable values and captured exits
+:PROPERTIES:
+:CUSTOM_ID: 2081f92c-f421-4102-a5fc-5b6c22995f13
+:END:
+
+=eval::value_function= carries the same =function_binding= alternative as a symbol's function slot: a builtin operation or a closure handle.
+Obtaining a function object copies that target; a symbol used as a function designator instead resolves its current function slot at invocation.
+The handle contains no capacity, and a closure's variable environment retains the existing shared heap binding pairs.
+
+#+transclude: [[file:../src/smd/cl/eval/value.hpp::6c76aa23-f1b9-411e-a355-5fdc398d4f38]] :lines 2- :src cpp :end "6c76aa23-f1b9-411e-a355-5fdc398d4f38 end"
+
+=core_function= distinguishes function lookup from variable lookup.
+=core_lambda= is now executable, and the elaborator emits an anonymous lambda's implicit =progn= through the same ordinary-parameter reader used by =defun=.
+=core_invoke= is the one new branch tag: an immediate lambda call must evaluate its callee, which a named =core_call= cannot express.
+=funcall= and =apply= remain ordinary function bindings.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::50138b42-e420-48f2-8619-2900be92715c]] :lines 2- :src cpp :end "50138b42-e420-48f2-8619-2900be92715c end"
+
+An invocation is pending machine state, consumed by =step= before the next core-node evaluation.
+An indirect call can schedule another invocation without adding C++ recursion, including when its target is =funcall= or =apply= itself.
+=apply= collects the final list through a short-circuiting fold and checks the terminal value is =nil=; =heap::list= alone would discard an improper tail.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::95fa9c36-2d2e-42ea-8f72-41c1ff12dde0]] :lines 2- :src cpp :end "95fa9c36-2d2e-42ea-8f72-41c1ff12dde0 end"
+
+Every continuation environment carries separate variable and block environments, and a closure captures both.
+Entering a block allocates a fresh activation identity and extends the lexical block environment.
+=return-from= obtains that identity from its lexical environment, so an intervening same-named block cannot intercept it.
+The transfer is diagnosed if its captured activation has no live block frame.
+The pre-existing unmatched-unwind interface remains available for an exit without a lexical binding; its activation is =-1= and no live block claims it by name alone.
+
+=conformance::basic_program_report= owns the core tree, symbol table and heap named by its outcome.
+Copying a report copies those owners, preserving index handles without borrowing the original machine's storage.
+=machine::run= itself returns handles borrowed from the caller-owned machine, program and symbol table, which must outlive their use.
+The sender adapter can use closures during evaluation, but diagnoses a final closure result because its completion does not carry an owner.
+A builtin function result needs no heap owner and can use the value completion.
+
+** Optional and rest parameter binding
+:PROPERTIES:
+:CUSTOM_ID: 4e1d229a-bb53-4682-94ce-9d90cea14431
+:END:
+
+A =core_lambda= keeps required names, ordered initialized-binding descriptors and an optional rest name in its tag.
+An optional descriptor names its variable and supplied-p variable, with a child ordinal for an explicit initializer or =-1= for an implicit =nil=.
+The lambda's children contain those initializer expressions followed by the body, so core traversal and storage ownership cover every expression.
+
+#+transclude: [[file:../src/smd/cl/core/ast.hpp::4e0247ba-930a-4f0c-9be3-4a3b67cb99b5]] :lines 2- :src cpp :end "4e0247ba-930a-4f0c-9be3-4a3b67cb99b5 end"
+
+The elaborator's inherited roles distinguish lambda lists and parameter specifications from expressions.
+Only a specification's initializer child is evaluated syntax; parameter names and supplied-p names emit no variable references.
+The emission algebra appends a sparse table of synthesized initializer indices keyed by source specification index.
+The enclosing lambda reads that table while parsing names, and attaches the emitted initializers as its own children.
+The parser tracks the required, optional and rest-name phases and checks duplicate names across all binding positions.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::35ba1c34-2b0a-45ef-b849-d19b54b13052]] :lines 2- :src cpp :end "35ba1c34-2b0a-45ef-b849-d19b54b13052 end"
+
+Every invocation path enters the same binder.
+Required parameters extend the closure's captured variable environment first.
+A =k_parameters= frame then waits for each supplied value or omitted argument's initializer; resuming it binds the variable and supplied-p flag before moving to the next parameter.
+An initializer runs in the partially extended callee environment, retaining the closure's lexical block activations, and may call a function, fail or unwind through the ordinary machine channels.
+Once optional binding finishes, a reverse fold constructs the remaining arguments' rest list in source order; keyword and aux binding follow before the machine enters the body.
+The temporary binding frame is gone before the body runs.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b]] :lines 2- :src cpp :end "485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b end"
+
+The C2a corpus has 24 scalar witnesses and 17 error outcomes, all checked with SBCL 2.2.9.debian.
+C2b owns keyword/aux binding and the review of parameter and argument limits; C2a retains the existing bounded capacities.
+
+** Ordinary keyword and aux parameters
+:PROPERTIES:
+:CUSTOM_ID: d725bf3c-5e1a-499c-9014-5ca666bff940
+:END:
+
+=core_lambda::bindings= is one ordered sequence of optional, keyword and aux descriptors.
+Each descriptor names its variable, optional supplied-p variable, initializer child ordinal and binding kind; keyword descriptors also hold their external symbol name.
+=optional_count= marks the positional prefix; =has_key= remains true for an empty =&key= section, independently of whether it has any descriptors.
+The body is still the last child, after explicit init forms.
+
+#+transclude: [[file:../src/smd/cl/core/ast.hpp::626808de-25c7-42e6-a568-55875b5f7aa5]] :lines 2- :src cpp :end "626808de-25c7-42e6-a568-55875b5f7aa5 end"
+
+The parser checks ordinary section order and distinct parameter variables, including supplied-p variables.
+Aux variables may shadow earlier bindings, including preceding aux variables.
+Implicit external names are interned keyword symbols; explicit external names may be any symbol, including =nil= and =t=.
+Duplicate external keyword names are diagnosed separately from duplicate variable names.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::884459e1-a7f4-4807-812d-282564d677a2]] :lines 2- :src cpp :end "884459e1-a7f4-4807-812d-282564d677a2 end"
+
+All argument forms have already run left to right when binding starts, including values of repeated keys that binding will ignore.
+After positional parameters, the binder validates an even keyword tail and binds the rest variable to the entire remaining argument list.
+Keyword lookup selects the leftmost match.
+Unknown names are accepted when the lambda list allows them or the leftmost call-site =:allow-other-keys= value is true; =:allow-other-keys= itself is always recognized.
+The existing parameter frame runs omitted keyword defaults and sequential aux initializers in the progressively extended callee environment.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::1823f249-cc21-4e8d-b9f3-6da0c78da9e2]] :lines 2- :src cpp :end "1823f249-cc21-4e8d-b9f3-6da0c78da9e2 end"
+
+The parameter capacity and default machine call-argument capacity are 64, above ANSI's minimum bound of 50.
+The parameter count includes required, optional, rest, keyword and aux specifications; supplied-p variables have separate name storage, enough for every initialized parameter to carry one.
+The convenience conformance driver retains its smaller reader-list and core-child defaults; callers testing larger forms configure that storage explicitly.
+Tests exercise 50 required arguments and 50 optional, keyword and aux parameters, and diagnose capacity overflow.
+This is an ordinary-lambda-list claim; macro lambda lists remain with C5c.
+The C2b corpus has 35 scalar results and 20 error outcomes checked with SBCL 2.2.9.debian.
+
+** Lexical bindings, locations and assignment
+:PROPERTIES:
+:CUSTOM_ID: e946e42c-c162-41c1-90b8-acf5bad9e971
+:END:
+
+=let= lowers to a lambda with required parameters and a call whose initializer arguments run in the caller's environment.
+The callable child comes last in this lowered =core_invoke=, keeping init-form leaves before body leaves both in the arena and in the resulting tree shape.
+The usual immediate lambda call keeps its callable first.
+=let*= lowers to a zero-argument lambda with sequential aux bindings, including fresh locations for repeated names.
+Omitted local initializers synthesize =nil= during the emission of each binding specification, before the body is emitted.
+Binding names remain syntax; names resembling lambda-list markers are ordinary variables in local binding forms.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::f1012fb6-74ae-42be-b676-32575806d919]] :lines 2- :src cpp :end "f1012fb6-74ae-42be-b676-32575806d919 end"
+
+A lexical location is the binding pair already shared by captured environment lists.
+=environment::location= finds the nearest pair, and =environment::assign= changes its cdr through the heap's deliberate mutation API.
+Assignment allocates nothing and leaves outer shadowed pairs intact.
+Two closures over one parameter share its pair after the creating invocation returns; separate invocations allocate distinct pairs.
+
+#+transclude: [[file:../src/smd/cl/eval/environment.hpp::020a6c1e-eff0-4465-9be6-d212b975d4d7]] :lines 2- :src cpp :end "020a6c1e-eff0-4465-9be6-d212b975d4d7 end"
+
+=core_assign= is the new primitive: no existing core operation can express writing a location.
+Each =setq= pair becomes one assignment, and a =progn= sequences the pairs for the last assigned value or =nil= when empty.
+The assignment frame waits for a successful value before writing; an error or unwind passes through without a store.
+It updates a lexical pair when present, otherwise setting the symbol's global value slot.
+Variable lookup uses the same lexical-first, global-second order and diagnoses an unbound name.
+No fallback path creates a lexical binding.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::ceb78089-417c-4b88-8dac-60950f2cae4d]] :lines 2- :src cpp :end "ceb78089-417c-4b88-8dac-60950f2cae4d end"
+
+The C3 corpus has 34 scalar results and 13 error outcomes checked with SBCL 2.2.9.debian.
+The default compiled oracle is used except for =closure.optional-capture=, whose expected =9= follows shared lexical binding semantics and agrees with SBCL's interpreter.
+That SBCL compiler returns =1= for the witness; DIV-0035 records the discrepancy and the narrow interpreter selection.
+Its interpreter accepts duplicate =let= bindings that the compiler diagnoses, so error-outcome checks retain compiled evaluation.
+
+** Source-order special proclamations and lexical declarations
+:PROPERTIES:
+:CUSTOM_ID: 213fb8c8-78cb-48bb-aef2-68f3170ec4e9
+:END:
+
+The convenience driver reads, elaborates and runs each top-level form before proceeding to the next, retaining one core arena, symbol table and machine heap.
+Top-level =progn= exposes its forms in the same source order.
+A =defvar= or =defparameter= proclamation takes effect when evaluated and is visible to elaboration of subsequent top-level forms.
+Binding classifications are stored in each elaborated lambda; a later proclamation does not reclassify an earlier lexical binding.
+A proclamation evaluated inside an ordinary expression similarly affects subsequent top-level elaboration, without rewriting already elaborated code.
+The standalone =read_and_elaborate_all= API remains an elaboration-only operation; it does not execute proclamations.
+
+Local =special= declarations apply to bindings and free references in their lexical scope.
+A nested lexical binding shadows a free special declaration unless independently proclaimed or declared special.
+A bound declaration starts with the corresponding binding, including the later parameter initializers in that binding's scope.
+A free declaration applies to the body; it does not change initialization forms outside that body.
+Variable spelling has no effect on classification.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::e7f82659-b888-41bb-a9ac-2ad3d775ca8a]]
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::722bb8d3-66bf-4d01-938e-1c59b5677719]]
+
+Dynamic binding saves an =optional<value>= on a continuation frame and overwrites the symbol value slot.
+No lexical location is captured for a special binding.
+Normal return, errors and nonlocal exits pop restoration frames in the same order as other continuations, so an enclosing =unwind-protect= cleanup sees the binding until its extent ends.
+Budget exhaustion stops the trampoline before continuations resume; =run= therefore restores any remaining dynamic frames from inside out before reporting the budget error.
+The driver retains the machine across top-level forms and grants each form its own evaluation step budget.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::ebf5ab4f-2564-4243-8b06-4fdeba63e416]]
+
+The C4 corpus has 41 spec-derived cases: 35 scalar results and six errors, checked manually with SBCL 2.2.9.debian.
+The checked-in differential test compares scalar expectations; it does not compare condition identities or messages.
+The oracle wrapper evaluates the source program before printing, preserving top-level proclamation visibility; putting a bare source =progn= inside =prin1= makes it non-top-level and changes those results.
+
+** Datum expansion before elaboration
+:PROPERTIES:
+:CUSTOM_ID: 114eb762-0f63-4a15-a328-c8c029a3a02f
+:END:
+
+=macroexpand::expand= transforms datum trees before either conformance-driver path elaborates them.
+A =scan_down= role pass distinguishes executable forms, literal data, function operands, ordinary lambda lists, binding lists and their initialization forms.
+Operator recognition compares resolved symbol identities.
+Ordinary quote remains opaque to host macros.
+Backquote normalization precedes that role pass, including in quoted source.
+Declarations, variable names and external keyword names are syntax rather than macro calls.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::55ebbb23-ce83-4066-9ca9-1f74480c9f15]] :lines 2- :src cpp :end "55ebbb23-ce83-4066-9ca9-1f74480c9f15 end"
+
+A short-circuiting paramorphism rewrites =when=, =unless=, =and= and =or= onto supported source forms.
+=or= binds each non-final operand to an uninterned temporary before testing and returning its value, so a successful operand runs once.
+Separate expansions allocate distinct identities even when the temporary has the same print name as a user variable.
+One host macro occurrence consumes one rewrite; rewrite fuel, output node capacity, list width, symbol entries and name-pool exhaustion are diagnosed independently.
+The standalone default output capacity equals the input capacity; the convenience driver reserves at least 256 expansion nodes and retains wider input arenas.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::b2207604-9847-458a-983e-c339953cf6de]] :lines 2- :src cpp :end "b2207604-9847-458a-983e-c339953cf6de end"
+
+Synthesizing a wrapper after its input children preserves I1 but can reorder leaves relative to the generated tree's shape.
+After a rewrite, a size catamorphism and inherited-offset scan assign reachable nodes their left-to-right postorder positions.
+Reindexing drops unused macro heads and restores I2 before elaboration.
+Unchanged trees retain their original nodes and indices.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::054fa156-1b86-4415-9fd3-bd406d7e7bf8]] :lines 2- :src cpp :end "054fa156-1b86-4415-9fd3-bd406d7e7bf8 end"
+
+The C5a corpus has 36 spec-derived cases: 34 scalar results and two malformed-form errors checked with SBCL 2.2.9.debian.
+Compile-time checks are instantiated per corpus case rather than aggregating a whole table into one constant evaluation.
+The scalar oracle compares values; it does not compare expansion printing or condition text.
+
+** List backquote, dotted syntax and fresh symbols
+:PROPERTIES:
+:CUSTOM_ID: e254e5b4-f864-4af1-ade7-04afc605b464
+:END:
+
+Backquote normalization runs inside-out over the datum column.
+A template scheme stops at comma operands; enclosing backquotes then quote the generated source and consume the next level of commas.
+Literal fragments retain their source index and acquire a quote only when a constructor needs an expression.
+Dynamic lists lower to =CONS= and =APPEND= calls; the latter copies proper prefixes and accepts any final cdr.
+Host macros expand afterward, so template data stays data while executable comma operands use the ordinary expression roles.
+Backquotes and host macro occurrences share rewrite fuel.
+Vector templates remain diagnosed under DIV-0036.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::e3bf205e-849b-4d62-9206-91df14e5a9ec]] :lines 2- :src cpp :end "e3bf205e-849b-4d62-9206-91df14e5a9ec end"
+
+A =dotted_list= datum stores a nonempty prefix followed by its final cdr.
+The reader recognizes only an unescaped whole-token dot and requires exactly one tail datum before the closing parenthesis.
+Quoted elaboration builds hermetic pairs from that tail.
+The datum printer flattens cons-shaped tails for canonical printing, including proper, dotted and quote-family tails.
+Reader differential cases compare those results and malformed-dot diagnostics with SBCL.
+
+#+transclude: [[file:../src/smd/cl/reader/detail/forms.hpp::8aabe5dd-401e-4c52-ae9e-07f21a7c763c]] :lines 2- :src cpp :end "8aabe5dd-401e-4c52-ae9e-07f21a7c763c end"
+
+=GENSYM= accepts no argument, a string prefix, or a nonnegative fixnum suffix (CLHS =GENSYM=).
+The default prefix is =G=; a string prefix is copied verbatim.
+Implicit suffixes read and increment the proclaimed special =*GENSYM-COUNTER*=, initialized to zero during builtin installation; explicit integer suffixes leave it alone.
+Every call allocates a new uninterned identity, even when names coincide.
+Names are copied into the symbol table's pool, with entry and character capacity checked before allocation.
+Wrong arity, invalid arguments or counters, exhausted storage and implicit-counter fixnum overflow diagnose.
+The numeric tower's existing execution limit also applies to GENSYM suffixes and counters.
+The machine intercepts GENSYM invocation because it needs the shared symbol table and heap string storage.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::c70bfa18-d14e-44d8-bd95-a7e5bed07fa1]] :lines 2- :src cpp :end "c70bfa18-d14e-44d8-bd95-a7e5bed07fa1 end"
+
+** Macro functions and top-level processing
+:PROPERTIES:
+:CUSTOM_ID: fc6fa06b-b9e3-49ab-80bc-d40a66f74981
+:END:
+
+DEFMACRO produces an ordinary closure, stored in the evaluator symbol table's macro slot as a =closure_ref=.
+The macro slot shares an owner with the heap, so a definition persists for the program like any DEFUN.
+DEFMACRO clears the function slot of its name; DEFUN clears the macro slot.
+
+The macro lambda list (CLHS 3.4.4) is translated to source before elaboration.
+Each pattern splits into ordinary lambda lists at its nested patterns, and the pieces chain through =APPLY=, with =FUNCALL= for =&whole= and =&environment=.
+A split closes its segment with a fresh =&rest= variable, so the elements after a nested pattern bind after its variables and their defaults can refer to them.
+Defaults, supplied-p variables, keywords, =&aux= and arity errors are then the C2b binder's, unchanged.
+=&body= and dotted tails spell =&rest=; keyword destructuring is diagnosed under DIV-0037.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/macro_lambda.hpp::5ee36dc2-e041-4da8-bb44-1338e929e2d0]] :lines 2- :src cpp :end "5ee36dc2-e041-4da8-bb44-1338e929e2d0 end"
+
+A macro call crosses the datum/value bridge twice.
+The call form is reflected into heap objects; the quote family becomes =(QUOTE x)= and =(FUNCTION x)= lists.
+=machine::call= then runs the closure on the form and =NIL=, from an empty frame stack, so a macro's own calls remain machine states.
+The returned object is reified into an independent datum tree by an unfold over the heap: a cyclic structure exhausts the node budget, and an object without source syntax is diagnosed.
+Neither side borrows storage from the other.
+The heap is not collected, so each expansion permanently spends its argument cells and the closures of its binding chain; =LET= already spends closures the same way.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/datum_value.hpp::8401733f-c558-4fbc-8998-e5ffe0cf4f9f]] :lines 2- :src cpp :end "8401733f-c558-4fbc-8998-e5ffe0cf4f9f end"
+
+#+transclude: [[file:../src/smd/cl/macroexpand/datum_value.hpp::a65ae425-b6ed-487c-881f-28c295cbee74]] :lines 2- :src cpp :end "a65ae425-b6ed-487c-881f-28c295cbee74 end"
+
+=expand_with= expands user macro calls before host conditionals.
+Each round finds the leftmost outermost call in an executable position, expands it, and splices the result into a freshly emitted tree, preserving I1 and I2.
+Outermost-first matters: a macro sees its arguments as written, including host conditionals it may quote.
+Every call spends one rewrite from the budget that backquotes and host macros also use, so a macro that returns its own call stops with a diagnosed rewrite limit.
+DEFMACRO in an executable position is diagnosed.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::6a27d4f1-b760-48ad-baf7-a0c5afdec6f4]] :lines 2- :src cpp :end "6a27d4f1-b760-48ad-baf7-a0c5afdec6f4 end"
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::68d06a55-5bb9-40ad-b5ee-f284dc150c2f]] :lines 2- :src cpp :end "68d06a55-5bb9-40ad-b5ee-f284dc150c2f end"
+
+The driver processes top-level forms as a worklist over one normalized read form (CLHS 3.2.3.1).
+A top-level PROGN contributes its subforms; a top-level macro call contributes its expansion, which is itself top level; DEFMACRO installs its function; anything else is expanded, elaborated and run.
+Each form runs before the next is examined, so later forms and later macro bodies see earlier macros, functions and proclamations.
+This is a source evaluator's order: every top-level form runs when it is processed.
+There is no COMPILE-FILE separation of compile time from load time, and EVAL-WHEN is not implemented.
+The elaboration-only path evaluates nothing and therefore diagnoses DEFMACRO.
+
+#+transclude: [[file:../src/smd/cl/conformance/driver.hpp::d4799082-584a-4508-8297-ac0d43a432af]] :lines 2- :src cpp :end "d4799082-584a-4508-8297-ac0d43a432af end"
+
+The expansion environment is =NIL=, which designates the null lexical environment.
+Without MACROLET or SYMBOL-MACROLET, that is the only environment an expansion here can have; the global definitions are the symbol table's slots.
+
+** Remaining host macros and blocks named NIL
+:PROPERTIES:
+:CUSTOM_ID: 411fb344-259d-4e97-9d23-5a67f7d03b5b
+:END:
+
+COND, CASE and RETURN join WHEN, UNLESS, AND and OR as host macros, expanded bottom-up after user macros.
+A COND or CASE clause is syntax, not a form, so the role scan gives clauses their own roles.
+A clause's elements are expressions, except a CASE clause's key designator, which is data.
+Neither user nor host expansion treats a clause as a call: =(cond (when))= tests the variable =WHEN=.
+
+=(cond)= is =NIL=.
+A clause with forms becomes =(if test (progn form...) rest)=; a test-only clause yields its test's value through the same single-evaluation binding OR uses.
+CASE binds its key form's value to a fresh uninterned variable once, then tests each clause in order with =EQL= against the quoted keys.
+A designator of =NIL= or =()= never matches; =T= or =OTHERWISE= as the whole designator marks the otherwise clause, which must be last.
+An atom where a clause belongs, an empty clause and a misplaced otherwise clause are diagnosed under DIV-0039.
+RETURN is =(return-from nil value)=.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::d182ea25-6742-4e63-896d-ab213da3c874]] :lines 2- :src cpp :end "d182ea25-6742-4e63-896d-ab213da3c874 end"
+
+The atom pass still turns every =NIL= and =T= token into a constant, before roles are known.
+A block name is recovered where any symbol may appear, the same way an explicit keyword parameter name already was, so =NIL=, =T= and keywords name blocks.
+Expression positions keep their constant denotation.
+This closes DIV-0023.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::13d9ea18-4fd9-40b8-a138-1f0d1f152fa2]] :lines 2- :src cpp :end "13d9ea18-4fd9-40b8-a138-1f0d1f152fa2 end"
+
+Every corpus form that uses no macro, across all eleven tables, expands to the identical datum tree, so the integrated pipeline elaborates exactly what the reader produced for it.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

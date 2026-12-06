@@ -12,6 +12,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
+#include <ranges>
 #include <string_view>
 #include <variant>
 
@@ -158,7 +161,7 @@ constexpr auto tower_literals_are_readable_but_not_executable() -> bool {
 }
 
 constexpr auto deferred_syntax_is_diagnosed() -> bool {
-    return fails("#(1 2)") && fails("#'car") && fails("`x") && fails(",x");
+    return fails("#(1 2)") && fails("`x") && fails(",x");
 }
 
 // ------------------------------------------------------------------
@@ -371,9 +374,9 @@ constexpr auto malformed_definitions_are_diagnosed() -> bool {
            fails("(defun 1 (x) x)") && fails("(defun nil (x) x)") &&
            // The lambda list must be a list of symbols.
            fails("(defun f x x)") && fails("(defun f (1) x)") &&
-           // Lambda list keywords are diagnosed rather than bound as if they
-           // were ordinary parameters.
-           fails("(defun f (&optional x) x)");
+           // A rest name must be followed by the end of this lambda-list
+           // prefix.
+           fails("(defun f (&rest x y) x)");
 }
 
 constexpr auto blocks_carry_their_name_in_the_tag() -> bool {
@@ -408,6 +411,35 @@ constexpr auto return_from_takes_an_optional_value() -> bool {
     return std::holds_alternative<core_return_from>(exit.tag) &&
            std::get<core_return_from>(exit.tag).name == *here &&
            exit.children.size() == 1 && bare.children.empty();
+}
+
+// Any symbol names a block, including NIL, T and keywords, though the atom
+// pass made the first two constants. DIV-0023's witness.
+constexpr auto any_symbol_names_a_block() -> bool {
+    sym_table symbols;
+    auto const nil_block =
+        elaborate_text("(block nil (return-from nil 1))", symbols);
+    auto const t_block = elaborate_text("(block t (return-from t))", symbols);
+    auto const key_block =
+        elaborate_text("(block :k (return-from :k 2))", symbols);
+    auto const nil = symbols.find("NIL");
+    auto const t = symbols.find("T");
+    if (!nil_block.has_value() || !t_block.has_value() ||
+        !key_block.has_value() || !nil || !t) {
+        return false;
+    }
+    auto const named = [](auto const &r, symbol_id name) {
+        auto const &root = r.value().branch(r.value().root());
+        auto const &exit = r.value().branch(root.children[0]);
+        return std::holds_alternative<core_block>(root.tag) &&
+               std::get<core_block>(root.tag).name == name &&
+               std::holds_alternative<core_return_from>(exit.tag) &&
+               std::get<core_return_from>(exit.tag).name == name;
+    };
+    return named(nil_block, *nil) && named(t_block, *t) &&
+           std::get<core_block>(
+               key_block.value().branch(key_block.value().root()).tag)
+               .name.valid();
 }
 
 constexpr auto malformed_exits_are_diagnosed() -> bool {
@@ -519,6 +551,7 @@ static_assert(malformed_definitions_are_diagnosed());
 static_assert(blocks_carry_their_name_in_the_tag());
 static_assert(return_from_takes_an_optional_value());
 static_assert(malformed_exits_are_diagnosed());
+static_assert(any_symbol_names_a_block());
 static_assert(unwind_protect_is_protected_form_then_cleanups());
 static_assert(an_unmentioned_operator_is_not_resolved());
 static_assert(several_forms_share_one_arena());
@@ -570,6 +603,7 @@ TEST_CASE("ElaborateTest - NonLocalExit") {
     CHECK(blocks_carry_their_name_in_the_tag());
     CHECK(return_from_takes_an_optional_value());
     CHECK(malformed_exits_are_diagnosed());
+    CHECK(any_symbol_names_a_block());
     CHECK(unwind_protect_is_protected_form_then_cleanups());
 }
 
@@ -582,4 +616,86 @@ TEST_CASE("ElaborateTest - ErrorPropagation") {
     CHECK(the_leftmost_atom_error_wins());
     CHECK(exhausted_capacity_is_an_error());
     CHECK(too_many_subforms_is_an_error());
+}
+
+namespace {
+constexpr auto function_names_use_the_function_namespace() -> bool {
+    sym_table symbols;
+    auto const short_form = elaborate_text("#'f", symbols);
+    auto const long_form = elaborate_text("(function f)", symbols);
+    auto const f = symbols.find("F");
+    return short_form.has_value() && long_form.has_value() && f &&
+           short_form.value().leaf(short_form.value().root()) ==
+               core_leaf{smd::cl::core::core_function{*f}} &&
+           long_form.value().leaf(long_form.value().root()) ==
+               core_leaf{smd::cl::core::core_function{*f}};
+}
+
+constexpr auto malformed_functions_are_diagnosed() -> bool {
+    return fails("(function)") && fails("(function f g)") &&
+           fails("(function 42)") && fails("#'(progn 1)") &&
+           fails("(lambda)") && fails("(lambda (x x) x)") &&
+           fails("((if t (lambda () 1) (lambda () 2)))");
+}
+} // namespace
+static_assert(function_names_use_the_function_namespace());
+static_assert(malformed_functions_are_diagnosed());
+
+TEST_CASE("ElaborateTest - FunctionValues") {
+    CHECK(function_names_use_the_function_namespace());
+    CHECK(malformed_functions_are_diagnosed());
+}
+
+namespace {
+constexpr auto initializers_are_owned_lambda_children() -> bool {
+    sym_table symbols;
+    auto const result = elaborate_text(
+        "(lambda (a &optional (b (+ a 1) p) c &rest xs) b)", symbols);
+    if (!result.has_value()) {
+        return false;
+    }
+    auto const &program = result.value();
+    auto const &branch = program.branch(program.root());
+    auto const &lambda = std::get<core_lambda>(branch.tag);
+    return lambda.params.size() == 1 && lambda.bindings.size() == 2 &&
+           lambda.bindings[0].name == *symbols.find("B") &&
+           lambda.bindings[0].supplied == *symbols.find("P") &&
+           lambda.bindings[0].initializer == 0 &&
+           lambda.bindings[1].initializer == -1 &&
+           lambda.rest == *symbols.find("XS") && branch.children.size() == 2 &&
+           std::holds_alternative<core_call>(
+               program.branch(branch.children[0]).tag) &&
+           std::holds_alternative<core_progn>(
+               program.branch(branch.children[1]).tag);
+}
+} // namespace
+
+static_assert(initializers_are_owned_lambda_children());
+TEST_CASE("ElaborateTest - InitializersAreOwnedLambdaChildren") {
+    CHECK(initializers_are_owned_lambda_children());
+}
+
+namespace {
+constexpr auto local_binding_lowering_preserves_leaf_order() -> bool {
+    auto const lowered = elaborated("(let (a (b 2)) 9)");
+    if (!lowered.has_value()) {
+        return false;
+    }
+    auto const &program = lowered.value();
+    auto const &call = program.branch(program.root());
+    auto trace =
+        program.leaves() | std::views::transform([](core_leaf const &leaf) {
+            auto const *number = std::get_if<core_fixnum>(&leaf);
+            return number ? number->value : -1;
+        });
+    return std::get<smd::cl::core::core_invoke>(call.tag).callee_last &&
+           call.children.size() == 3 &&
+           std::get<core_lambda>(program.branch(call.children[2]).tag)
+                   .params.size() == 2 &&
+           std::ranges::equal(trace, std::array{-1, 2, 9});
+}
+} // namespace
+static_assert(local_binding_lowering_preserves_leaf_order());
+TEST_CASE("ElaborateTest - LocalBindingLoweringPreservesLeafOrder") {
+    CHECK(local_binding_lowering_preserves_leaf_order());
 }

@@ -53,3 +53,10 @@ adapted; see the comment beside where it would have been in
 
 Closed when a step gives `read_delimited` (or its successor) a rule for a
 bare `.` token between list elements, per ANSI 2.4.1.
+
+## Live-tree disposition (2026-12-01, C5b)
+
+Closed in `src/smd/cl`.
+The reader represents a dotted list as its nonempty prefix and final cdr, rejects malformed consing dots, and preserves escaped dot symbols.
+Quoted elaboration and backquote handle dotted tails; the printer canonicalizes list-shaped tails.
+Reader differential tests compare accepted forms and rejected syntax with SBCL.

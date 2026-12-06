@@ -46,15 +46,15 @@ Five classes:
 | DIV-0002 | `eq` and `eql` conflated | `scope-decision` | closes under D12 — `eq` becomes id identity |
 | DIV-0003 | whole-token atom classification | `scope-decision` | **correct ANSI behaviour; must not be regressed** in R3 |
 | DIV-0004 | orgit transclusion worktree path | `process` | already resolved, then superseded by tag pinning; it is the evidence D1 is obsolete |
-| DIV-0006 | reserved temp names instead of `gensym` | `defect` | macro capture is a real bug; closes under D12 |
+| DIV-0006 | reserved temp names instead of `gensym` | `defect` | Closed for live host macros at C5b; COND/CASE require fresh identities at C5d |
 | DIV-0007 | datum arena is caller-owned | `defect` | dangling-view lifetime design; closes under D12 |
-| DIV-0008 | nested backquote has no depth tracking | `defect` | silently wrong: an inner unquote becomes literal data |
+| DIV-0008 | nested backquote has no depth tracking | `defect` | Closed for live list templates at C5b; vectors remain diagnosed under DIV-0036 |
 | DIV-0009 | recursive `defun` unsupported | `defect` | **the headline defect**; closes under D12, witnessed in R5 |
-| DIV-0010 | `defmacro` scope and lambda list | mixed | per-form scope is `defect` (closes under D12); the lambda-list subset and reification limits are `scope-decision` |
+| DIV-0010 | `defmacro` scope and lambda list | mixed | per-form scope `defect` closed for `cl` at C5c; remaining macro limits are DIV-0037 |
 | DIV-0011 | uncaught `throw` runs cleanups | `scope-decision` | needs a condition system; diagnosed, never silent |
 | DIV-0012 | `source_literal` copied not shared | `artifact-of-D1` | closes under D11 |
 | DIV-0013 | constexpr null compare under `-fsanitize=null` | `toolchain` | GCC defect; re-verify against the current trunk in R1 |
-| DIV-0014 | binding an unbound special is an error | `defect` | ANSI-nonconforming; closes under D12 |
+| DIV-0014 | binding an unbound special is an error | `defect` | Closed for live `cl` at C4; archived iterations unchanged |
 | DIV-0015 | sender backend has no constexpr twin | `scope-decision` | accepted-permanent and structural; D17 makes it a reason to decouple backends |
 | DIV-0016 | `mendler_para` re-derived locally | `artifact-of-D1` | closes under D11; `fold_fix` is deleted in R1 |
 | DIV-0017 | sender backend does not cover L20 | `scope-decision` | subsumed by D17 — backends may lag |
@@ -62,16 +62,20 @@ Five classes:
 | DIV-0019 | escapes carry one value, not multiple | `defect` | **the only silent wrong answer**; needs D14 |
 | DIV-0020 | multiple-value operator set and cap | mixed | the two-form operator subset is `scope-decision`; the cap of 8 is a `defect` — ANSI requires at least 20 |
 | DIV-0021 | same-named inner exit scope shadows permanently | `defect` | ANSI-nonconforming, and the environment grows without bound in a loop; needs D13 |
-| DIV-0022 | reader has no dotted-pair consing-dot syntax | `scope-decision` | deferred by the pivot's D6; carried into R3 unreopened; bit during R6 |
-| DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | ANSI-nonconforming; needs an elaborator ordering fix, forced by iteration macros |
-| DIV-0024 | lambda-list keywords diagnosed, not bound | `scope-decision` | required-parameters-only is decision D19's deliberate scope |
-| DIV-0025 | `lambda`/`#'f`/`funcall`/`apply` not executable | `scope-decision` | D19: no value channel without both a producer and a consumer in one step |
+| DIV-0022 | reader has no dotted-pair consing-dot syntax | `scope-decision` | Closed for live `cl` at C5b; reader/printer differential coverage added |
+| DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | closed for `cl` at C5d; any symbol names a block |
+| DIV-0024 | ordinary and macro lambda lists implemented | `scope-decision` | ordinary lists closed by C2b; macro lists closed by C5c |
+| DIV-0025 | `lambda`/`#'f`/`funcall`/`apply` not executable | `scope-decision` | C1 implements the direct-language channel; see the dated disposition for the sender result-ownership limit |
 | DIV-0026 | GCC trunk r16-8246 misfolds memchr-lowered `find` | `toolchain` | GCC defect; keep the predicate-search workaround in `reader/number.hpp` |
 | DIV-0027 | elaborator/evaluator diagnostics carry no source position | `scope-decision` | needs a position/span column on `tagged_tree`; reader and foundation work |
 | DIV-0028 | parser combinator layer has no `cl` client | `process` | **dissolved 2026-09-11 (B8)**, not closed; B1–B7 put `cl`'s reader on `smd::kit::parser`. The two copies the "third client" counted are `smdscheme`'s `parser/`, deleted from trunk at A3, and `compile-time-forth`'s, which was never in this repository — corrected 2026-09-16, the 2026-09-11 note read them as three front ends here. One real client is the point, not a shortfall |
 | DIV-0029 | superseding a ratified decision | `process` | accepted-permanent; establishes the pattern D32 (`docs/cl-language-scoping.md`) follows |
 | DIV-0034 | `sbcl_differential.test.cpp` validates the corpus, not `cl` | `process` | accepted-permanent; the reader-layer differential the name promised lands separately, in `conformance/reader_differential.test.cpp` (A4, broadened A5) |
+| DIV-0035 | SBCL 2.2.9 copies a parameter captured by an optional default | `toolchain` | C3 uses the interpreter for this witness; `cl` retains shared locations |
+| DIV-0036 | vector backquote templates await value storage | `scope-decision` | diagnosed per the C5b plan; reopen when vectors execute |
+| DIV-0037 | top-level DEFMACRO, source-data expansions, no keyword destructuring | `scope-decision` | diagnosed per C5c; may be pinned |
 | DIV-0038 | SBCL compiles a top-level `progn` as one unit | `toolchain` | the SBCL differential runs every form under SBCL's interpreter |
+| DIV-0039 | malformed COND and CASE clauses are diagnosed | `scope-decision` | SBCL warns for some; revisit if a program needs that reading |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.

@@ -34,12 +34,13 @@ struct cons_cell {
 ///
 /// The parameter list is not copied here — it lives in the core tree's
 /// @c core_lambda tag, which the machine already holds. A closure is
-/// therefore two ints' worth of state plus its environment, and the
+/// therefore a node index plus its two lexical environments, and the
 /// question "what are this function's parameters?" has exactly one answer,
 /// in exactly one place.
 struct closure {
     int lambda_node = -1; ///< The `core_lambda` node index.
-    value env{};          ///< The captured environment.
+    value env{};          ///< Shared lexical binding locations.
+    value blocks{};       ///< Captured lexical block activations.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(closure const &, closure const &)
@@ -74,6 +75,10 @@ class heap {
     /// @pre ref.valid() and ref names a cell of this heap
     [[nodiscard]] constexpr auto cell(cons_ref ref) const -> cons_cell const &;
 
+    /// Replaces the cdr of a cell, including a shared lexical binding pair.
+    /// @pre ref.valid() and ref names a cell of this heap
+    constexpr auto set_cdr(cons_ref ref, value bound) -> void;
+
     /// Copies @p text into the string pool, or diagnoses a full pool.
     [[nodiscard]] constexpr auto make_string(std::string_view text)
         -> foundation::result<value>;
@@ -82,9 +87,10 @@ class heap {
     [[nodiscard]] constexpr auto string(string_ref ref) const
         -> std::string_view;
 
-    /// Allocates a closure over @p lambda_node capturing @p env, or
-    /// diagnoses a full heap.
-    [[nodiscard]] constexpr auto make_closure(int lambda_node, value env)
+    /// Allocates a closure over @p lambda_node capturing @p env and @p blocks,
+    /// or diagnoses a full heap.
+    [[nodiscard]] constexpr auto make_closure(int lambda_node, value env,
+                                              value blocks = {})
         -> foundation::result<closure_ref>;
 
     /// Returns the closure @p ref names.
@@ -205,6 +211,14 @@ heap<MaxCells, MaxStringChars, MaxClosures>::cell(cons_ref ref) const
 
 template <int MaxCells, int MaxStringChars, int MaxClosures>
 constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures>::set_cdr(cons_ref ref, value bound)
+    -> void {
+    assert(ref.valid() && ref.index < cells_.size());
+    cells_[ref.index].cdr = std::move(bound);
+}
+
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+constexpr auto
 heap<MaxCells, MaxStringChars, MaxClosures>::make_string(std::string_view text)
     -> foundation::result<value> {
     if (chars_.size() + static_cast<int>(text.size()) > chars_.capacity()) {
@@ -225,11 +239,13 @@ heap<MaxCells, MaxStringChars, MaxClosures>::string(string_ref ref) const
 
 template <int MaxCells, int MaxStringChars, int MaxClosures>
 constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::make_closure(
-    int lambda_node, value env) -> foundation::result<closure_ref> {
+    int lambda_node, value env, value blocks)
+    -> foundation::result<closure_ref> {
     if (closures_.size() >= closures_.capacity()) {
         return foundation::parse_error{{}, "too many closures"};
     }
-    closures_.push_back(closure{lambda_node, std::move(env)});
+    closures_.push_back(
+        closure{lambda_node, std::move(env), std::move(blocks)});
     return closure_ref{closures_.size() - 1};
 }
 

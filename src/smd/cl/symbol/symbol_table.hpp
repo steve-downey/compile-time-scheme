@@ -105,6 +105,12 @@ class symbol_table {
     /// @pre @p id names an entry of this table
     constexpr auto set_value(symbol_id id, ValueSlot v) -> void;
 
+    /// Restores unboundness without changing the other slots.
+    constexpr auto clear_value(symbol_id id) -> void;
+    /// Global SPECIAL proclamation, independent of value boundness.
+    [[nodiscard]] constexpr auto is_special(symbol_id id) const -> bool;
+    constexpr auto proclaim_special(symbol_id id) -> void;
+
     /// Returns the function slot of @p id; empty means unbound.
     /// @pre @p id names an entry of this table
     [[nodiscard]] constexpr auto function(symbol_id id) const
@@ -113,6 +119,10 @@ class symbol_table {
     /// Writes the function slot of @p id, leaving the other slots untouched.
     /// @pre @p id names an entry of this table
     constexpr auto set_function(symbol_id id, FunctionSlot f) -> void;
+
+    /// Makes @p id's function slot unbound, leaving the other slots untouched.
+    /// @pre @p id names an entry of this table
+    constexpr auto clear_function(symbol_id id) -> void;
 
     /// Returns the macro slot of @p id; empty means no macro definition.
     /// @pre @p id names an entry of this table
@@ -123,12 +133,17 @@ class symbol_table {
     /// @pre @p id names an entry of this table
     constexpr auto set_macro(symbol_id id, MacroSlot m) -> void;
 
+    /// Removes @p id's macro definition, leaving the other slots untouched.
+    /// @pre @p id names an entry of this table
+    constexpr auto clear_macro(symbol_id id) -> void;
+
   private:
     // e8219367-476a-4b85-882a-87d179d1a271
     struct entry {
         int name_offset{};
         int name_length{};
         bool interned{};
+        bool special = false;
         std::optional<ValueSlot> value{};
         std::optional<FunctionSlot> function{};
         std::optional<MacroSlot> macro{};
@@ -248,6 +263,29 @@ constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
 template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
           int MaxNameChars>
 constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::clear_value(symbol_id id) -> void {
+    entry_at(id).value.reset();
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::is_special(symbol_id id) const
+    -> bool {
+    return entry_at(id).special;
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::proclaim_special(symbol_id id)
+    -> void {
+    entry_at(id).special = true;
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
                             MaxNameChars>::function(symbol_id id) const
     -> std::optional<FunctionSlot> const & {
     return entry_at(id).function;
@@ -276,6 +314,21 @@ constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
                             MaxNameChars>::set_macro(symbol_id id, MacroSlot m)
     -> void {
     entry_at(id).macro = std::move(m);
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::clear_function(symbol_id id)
+    -> void {
+    entry_at(id).function.reset();
+}
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::clear_macro(symbol_id id) -> void {
+    entry_at(id).macro.reset();
 }
 
 template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
