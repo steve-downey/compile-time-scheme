@@ -25,7 +25,7 @@ The reader parses data but does not classify special forms. The elaborator recog
 
 Plans and status:
 
-- `docs/cl-language-plan.md` — the draft successor plan: the serial language spine, C1–C5d, followed by admission criteria for later lanes.
+- `docs/cl-language-plan.md` — the ratified successor plan: the serial language spine, C1–C5d, followed by admission criteria for later lanes.
   Its proposed implementation steps are in the root `checklist.md`; execution briefs remain to be written.
 - `tmp/plan/` — the completed `tree-retirement` series, A0–A5, and `reader-combinators` series, B1–B8.
   Its tracker and step files describe that earlier run, not the language spine.

@@ -79,7 +79,6 @@ Five classes:
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.
-DIV-0035 through DIV-0037 are issued on the language branches and land with them.
 
 ## Tests that pin a defect
 

@@ -1,9 +1,7 @@
 # Language lane: nonlocal-control
 
-Start from `cl-macro-integration` in a new worktree, branch `cl-nonlocal-control`.
-The PR targets that branch while the language spine remains unmerged.
+Start from `main` in a new worktree, branch `cl-nonlocal-control`.
 Code acceptance and posts remain separate; no step is complete until its post lands.
-Dispatch waits for the spine's merge or an explicit decision to continue the stack.
 
 ## Goal and merge criterion
 
