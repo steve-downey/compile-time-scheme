@@ -1,0 +1,340 @@
+// src/smd/cl/macroexpand/expand.test.cpp                          -*-C++-*-
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+#include <smd/cl/macroexpand/expand.hpp>
+#include <smd/cl/macroexpand/expand.hpp> // test 2nd include OK
+
+#include <smd/cl/foundation/node_f.hpp>
+#include <smd/cl/foundation/static_vector.hpp>
+#include <smd/cl/foundation/tagged_tree_schemes.hpp>
+#include <smd/cl/printer/prin1.hpp>
+#include <smd/cl/reader/read.hpp>
+#include <smd/cl/symbol/symbol_table.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <ranges>
+#include <string_view>
+#include <variant>
+
+namespace {
+using table = smd::cl::symbol::symbol_table<int, int, int, 64, 512>;
+using tree = smd::cl::reader::datum_tree<64, 16>;
+constexpr auto expands(std::string_view source) -> bool {
+    table symbols;
+    auto const input = smd::cl::reader::read<64, 16>(source, symbols);
+    return input.has_value() &&
+           smd::cl::macroexpand::expand<128>(input.value(), symbols)
+               .has_value();
+}
+constexpr auto unchanged_trees_are_identical() -> bool {
+    table symbols;
+    auto const input = smd::cl::reader::read<64, 16>(
+        "(lambda (x) (quote ((or nil x))) x)", symbols);
+    if (!input.has_value()) {
+        return false;
+    }
+    auto const count = symbols.size();
+    auto const result = smd::cl::macroexpand::expand(input.value(), symbols);
+    return result.has_value() && count == symbols.size() &&
+           result.value().root() == input.value().root() &&
+           std::ranges::equal(result.value().nodes(), input.value().nodes());
+}
+} // namespace
+TEST_CASE("ExpandTest - HeaderIsIdempotent") { REQUIRE(true); }
+static_assert(unchanged_trees_are_identical());
+TEST_CASE("ExpandTest - IdentityAndQuoteOpacity") {
+    CHECK(unchanged_trees_are_identical());
+}
+static_assert(expands("(or nil (when t 7))"));
+TEST_CASE("ExpandTest - NestedHostMacros") {
+    CHECK(expands("(or nil (when t 7))"));
+}
+
+namespace {
+constexpr auto leaf_code(smd::cl::reader::datum_atom const &atom) -> int {
+    if (auto const *s = std::get_if<smd::cl::reader::datum_symbol>(&atom)) {
+        return s->id.index() + 1000;
+    }
+    if (auto const *n = std::get_if<smd::cl::reader::datum_fixnum>(&atom)) {
+        return n->value;
+    }
+    return -1;
+}
+constexpr auto expanded_layout_matches_shape_order() -> bool {
+    table symbols;
+    auto const input =
+        smd::cl::reader::read<64, 16>("(or 1 (and 2 3))", symbols);
+    auto const output =
+        smd::cl::macroexpand::expand<128>(input.value(), symbols);
+    if (!output.has_value()) {
+        return false;
+    }
+    using trace = smd::cl::foundation::static_vector<int, 128>;
+    auto const from_shape =
+        smd::cl::foundation::cata<trace>(output.value(), [](auto const &layer) {
+            if (auto const *leaf =
+                    std::get_if<smd::cl::reader::datum_atom>(&layer)) {
+                trace result;
+                result.push_back(leaf_code(*leaf));
+                return result;
+            }
+            using branch =
+                smd::cl::foundation::branch_f<smd::cl::reader::datum_branch,
+                                              trace, 16>;
+            return std::ranges::fold_left(std::get<branch>(layer).children,
+                                          trace{},
+                                          [](trace result, trace const &child) {
+                                              result.append_range(child);
+                                              return result;
+                                          });
+        });
+    auto from_layout =
+        output.value().leaves() | std::views::transform(leaf_code);
+    return output.value().is_children_before_parent() &&
+           std::ranges::equal(from_shape, from_layout);
+}
+constexpr auto fresh_ids_do_not_capture_or_repeat() -> bool {
+    table symbols;
+    auto const input = smd::cl::reader::read<64, 16>(
+        "(let ((or-temp 3)) (or nil or-temp))", symbols);
+    auto const first =
+        smd::cl::macroexpand::expand<128>(input.value(), symbols);
+    auto const second =
+        smd::cl::macroexpand::expand<128>(input.value(), symbols);
+    if (!first.has_value() || !second.has_value()) {
+        return false;
+    }
+    auto const fresh = [&](auto const &tree) {
+        auto leaves = tree.leaves();
+        auto const found = std::ranges::find_if(leaves, [&](auto const &atom) {
+            auto const *s = std::get_if<smd::cl::reader::datum_symbol>(&atom);
+            return s && !symbols.is_interned(s->id);
+        });
+        return found == leaves.end()
+                   ? smd::cl::symbol::symbol_id{}
+                   : std::get<smd::cl::reader::datum_symbol>(*found).id;
+    };
+    auto const a = fresh(first.value());
+    auto const b = fresh(second.value());
+    return a.valid() && b.valid() && a != b && a != *symbols.find("OR-TEMP") &&
+           b != *symbols.find("OR-TEMP");
+}
+constexpr auto capacity_and_rewrite_failures_are_diagnosed() -> bool {
+    table symbols;
+    auto const input =
+        smd::cl::reader::read<64, 16>("(or nil (when t 7))", symbols);
+    auto const small = smd::cl::macroexpand::expand<5>(input.value(), symbols);
+    auto const limited = smd::cl::macroexpand::expand<128>(
+        input.value(), symbols, {.rewrites = 1});
+    auto const enough = smd::cl::macroexpand::expand<128>(
+        input.value(), symbols, {.rewrites = 2});
+    auto const quoted =
+        smd::cl::reader::read<64, 16>("'(or nil (when t 7))", symbols);
+    auto const opaque = smd::cl::macroexpand::expand<128>(
+        quoted.value(), symbols, {.rewrites = 0});
+    return !small.has_value() &&
+           std::string_view{small.error().message} ==
+               "macro expansion output full" &&
+           !limited.has_value() &&
+           std::string_view{limited.error().message} ==
+               "macro expansion rewrite limit exceeded" &&
+           enough.has_value() && opaque.has_value();
+}
+constexpr auto list_and_symbol_storage_failures_are_diagnosed() -> bool {
+    table symbols;
+    auto const narrow = smd::cl::reader::read<32, 3>("(or nil 7)", symbols);
+    auto const wide =
+        smd::cl::macroexpand::expand<128>(narrow.value(), symbols);
+    smd::cl::symbol::symbol_table<int, int, int, 64, 8> tiny;
+    auto const input = smd::cl::reader::read<32, 8>("(or nil 7)", tiny);
+    auto const names = smd::cl::macroexpand::expand<128>(input.value(), tiny);
+    return !wide.has_value() &&
+           std::string_view{wide.error().message} ==
+               "macro expansion list too wide" &&
+           !names.has_value() &&
+           std::string_view{names.error().message} ==
+               "macro expansion fresh symbol storage full";
+}
+} // namespace
+static_assert(expanded_layout_matches_shape_order());
+static_assert(fresh_ids_do_not_capture_or_repeat());
+static_assert(capacity_and_rewrite_failures_are_diagnosed());
+static_assert(list_and_symbol_storage_failures_are_diagnosed());
+TEST_CASE("ExpandTest - ShapeAndLayoutHaveTheSameLeafOrder") {
+    CHECK(expanded_layout_matches_shape_order());
+}
+TEST_CASE("ExpandTest - FreshIdentityAvoidsCapture") {
+    CHECK(fresh_ids_do_not_capture_or_repeat());
+}
+TEST_CASE("ExpandTest - RewriteAndStorageLimits") {
+    CHECK(capacity_and_rewrite_failures_are_diagnosed());
+    CHECK(list_and_symbol_storage_failures_are_diagnosed());
+}
+
+namespace {
+constexpr auto backquote_limits_and_data() -> bool {
+    table symbols;
+    auto const input =
+        smd::cl::reader::read<64, 16>("`(1 ,x ,@xs . ,tail)", symbols);
+    auto const zero = smd::cl::macroexpand::expand<256>(input.value(), symbols,
+                                                        {.rewrites = 0});
+    auto const small = smd::cl::macroexpand::expand<12>(input.value(), symbols);
+    auto const good = smd::cl::macroexpand::expand<256>(input.value(), symbols);
+    auto const vector = smd::cl::reader::read<64, 16>("`#(1 ,x)", symbols);
+    auto const unsupported =
+        smd::cl::macroexpand::expand<128>(vector.value(), symbols);
+    auto const quoted = smd::cl::reader::read<64, 16>("'`(,x)", symbols);
+    auto const data =
+        smd::cl::macroexpand::expand<128>(quoted.value(), symbols);
+    auto const combined =
+        smd::cl::reader::read<64, 16>("`(,(or nil x))", symbols);
+    auto const fuel = smd::cl::macroexpand::expand<256>(
+        combined.value(), symbols, {.rewrites = 1});
+    auto const narrow_input = smd::cl::reader::read<32, 1>("`(,x)", symbols);
+    auto const narrow =
+        smd::cl::macroexpand::expand<128>(narrow_input.value(), symbols);
+    return !narrow.has_value() && !zero.has_value() && !small.has_value() &&
+           good.has_value() && !unsupported.has_value() && data.has_value() &&
+           !fuel.has_value();
+}
+} // namespace
+static_assert(backquote_limits_and_data());
+TEST_CASE("ExpandTest - BackquoteLimitsAndQuotedTemplates") {
+    CHECK(backquote_limits_and_data());
+}
+
+namespace {
+using wide_tree = smd::cl::reader::datum_tree<128, 16>;
+
+/// Expands @p source with M defined as a macro whose expander is @p reply.
+template <class Reply>
+constexpr auto expand_user(std::string_view source, int rewrites, Reply reply)
+    -> smd::cl::foundation::result<wide_tree> {
+    table symbols;
+    symbols.set_macro(symbols.intern("M"), 0);
+    auto const input = smd::cl::reader::read<64, 16>(source, symbols);
+    if (!input.has_value()) {
+        return input.error();
+    }
+    return smd::cl::macroexpand::expand_with<128>(
+        input.value(), symbols,
+        [&](wide_tree const &call) { return reply(call, symbols); },
+        {.rewrites = rewrites});
+}
+
+// A macro whose expansion is its own call spends the whole budget.
+constexpr auto user_macro_loops_hit_the_rewrite_limit() -> bool {
+    auto const looped = expand_user(
+        "(+ 1 (m))", 3,
+        [](wide_tree const &call,
+           table &) -> smd::cl::foundation::result<wide_tree> { return call; });
+    return !looped.has_value() && std::string_view{looped.error().message} ==
+                                      "macro expansion rewrite limit exceeded";
+}
+
+// Outermost first: the outer call receives its argument unexpanded, and a
+// quoted call is never offered to the expander.
+constexpr auto outer_calls_expand_before_their_arguments() -> bool {
+    int calls = 0;
+    auto const expanded = expand_user(
+        "(list (m (m)) '(m))", 8,
+        [&](wide_tree const &call,
+            table &symbols) -> smd::cl::foundation::result<wide_tree> {
+            ++calls;
+            auto const &args = call.branch(call.root()).children;
+            // (m (m)) becomes 7 without its argument ever being expanded.
+            bool const nested = args.size() == 2;
+            return smd::cl::reader::read<128, 16>(nested ? "7" : "8", symbols);
+        });
+    return expanded.has_value() && calls == 1;
+}
+
+constexpr auto defmacro_in_an_executable_position_is_diagnosed() -> bool {
+    auto const nested = expand_user(
+        "(let () (defmacro n () 1))", 8,
+        [](wide_tree const &call,
+           table &) -> smd::cl::foundation::result<wide_tree> { return call; });
+    return !nested.has_value();
+}
+} // namespace
+static_assert(user_macro_loops_hit_the_rewrite_limit());
+static_assert(outer_calls_expand_before_their_arguments());
+static_assert(defmacro_in_an_executable_position_is_diagnosed());
+TEST_CASE("ExpandTest - UserMacroRewriteLimit") {
+    CHECK(user_macro_loops_hit_the_rewrite_limit());
+}
+TEST_CASE("ExpandTest - UserMacrosExpandOutermostFirst") {
+    CHECK(outer_calls_expand_before_their_arguments());
+    CHECK(defmacro_in_an_executable_position_is_diagnosed());
+}
+
+namespace {
+/// True if @p source expands to text that prints as @p expect, or fails
+/// when @p expect is "error". Uninterned temporaries print by name.
+constexpr auto expands_to(std::string_view source, std::string_view expect)
+    -> bool {
+    table symbols;
+    auto const input = smd::cl::reader::read<64, 16>(source, symbols);
+    if (!input.has_value()) {
+        return false;
+    }
+    auto const output =
+        smd::cl::macroexpand::expand<128>(input.value(), symbols);
+    if (!output.has_value()) {
+        return expect == "error";
+    }
+    auto const text = smd::cl::printer::prin1(output.value(), symbols);
+    return output.value().is_children_before_parent() && text.has_value() &&
+           std::string_view{text.value().begin(), text.value().end()} == expect;
+}
+
+/// Counts the user macro calls offered to the expander for @p source.
+constexpr auto offered_calls(std::string_view source) -> int {
+    int calls = 0;
+    auto const expanded = expand_user(
+        source, 8,
+        [&](wide_tree const &,
+            table &symbols) -> smd::cl::foundation::result<wide_tree> {
+            ++calls;
+            return smd::cl::reader::read<128, 16>("7", symbols);
+        });
+    return expanded.has_value() ? calls : -1;
+}
+} // namespace
+
+static_assert(expands_to("(cond)", "NIL"));
+static_assert(expands_to("(cond (a 1 2) (b))",
+                         "(IF A (PROGN 1 2) (LET ((OR-TEMP B)) (IF OR-TEMP "
+                         "OR-TEMP NIL)))"));
+// A clause is not a form: (when) here is a test-only clause testing WHEN.
+static_assert(expands_to("(cond (when))",
+                         "(LET ((OR-TEMP WHEN)) (IF OR-TEMP OR-TEMP NIL))"));
+static_assert(expands_to("(case k (1 a) ((2 3) b) (otherwise c))",
+                         "(LET ((CASE-KEY K)) (IF (IF (EQL CASE-KEY (QUOTE 1)) "
+                         "T NIL) (PROGN A) (IF (IF (EQL CASE-KEY (QUOTE 2)) T "
+                         "(IF (EQL CASE-KEY (QUOTE 3)) T NIL)) (PROGN B) "
+                         "(PROGN C))))"));
+static_assert(expands_to("(case k (nil a) (() b))",
+                         "(LET ((CASE-KEY K)) NIL)"));
+static_assert(expands_to("(return)", "(RETURN-FROM NIL)"));
+static_assert(expands_to("(return (when a b))",
+                         "(RETURN-FROM NIL (IF A (PROGN B) NIL))"));
+static_assert(expands_to("(cond 1)", "error"));
+static_assert(expands_to("(case k (t 1) (2 3))", "error"));
+static_assert(expands_to("(case)", "error"));
+static_assert(expands_to("(return 1 2)", "error"));
+static_assert(offered_calls("(cond (m))") == 0);
+static_assert(offered_calls("(cond ((m) (m)))") == 2);
+static_assert(offered_calls("(case (m) ((m) (m)))") == 2);
+TEST_CASE("ExpandTest - CondCaseAndReturn") {
+    CHECK(expands_to("(cond (a 1 2) (b))",
+                     "(IF A (PROGN 1 2) (LET ((OR-TEMP B)) (IF OR-TEMP "
+                     "OR-TEMP NIL)))"));
+    CHECK(expands_to("(case k (nil a) (() b))", "(LET ((CASE-KEY K)) NIL)"));
+    CHECK(expands_to("(case k (t 1) (2 3))", "error"));
+}
+TEST_CASE("ExpandTest - ClausesAreNotForms") {
+    CHECK(offered_calls("(cond (m))") == 0);
+    CHECK(offered_calls("(case (m) ((m) (m)))") == 2);
+}

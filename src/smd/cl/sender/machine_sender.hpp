@@ -10,6 +10,7 @@
 #include <smd/cl/sender/sender_v.hpp>
 
 #include <utility>
+#include <variant>
 
 /// The sender backend of decision D17: `eval::machine` exposed as a Beman
 /// Execution sender, alongside R5's evaluator rather than in place of it.
@@ -93,6 +94,9 @@ struct machine_operation_state {
     auto operator=(machine_operation_state const &)
         -> machine_operation_state & = delete;
 
+    /// Closure results require an owning completion and are diagnosed here.
+    /// Callable intermediates and builtin function results remain supported.
+    ///
     /// Runs the machine's trampoline to completion, then dispatches its
     /// @ref eval::outcome onto the matching completion channel.
     ///
@@ -107,6 +111,17 @@ struct machine_operation_state {
     auto start() & noexcept -> void {
         eval::outcome const completed = machine_.run(root_);
         if (completed.is_value()) {
+            auto const *function =
+                std::get_if<eval::value_function>(&completed.as_value());
+            if (function != nullptr &&
+                std::holds_alternative<eval::closure_ref>(function->target)) {
+                sender_v::set_error(
+                    std::move(receiver_),
+                    foundation::parse_error{
+                        {},
+                        "sender cannot return a closure without its storage"});
+                return;
+            }
             sender_v::set_value(std::move(receiver_), completed.as_value());
             return;
         }

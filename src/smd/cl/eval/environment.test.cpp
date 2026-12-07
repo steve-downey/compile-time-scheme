@@ -114,3 +114,42 @@ TEST_CASE("EnvironmentTest - Laws") {
 TEST_CASE("EnvironmentTest - Capacity") {
     CHECK(a_full_heap_makes_extend_fail());
 }
+
+namespace {
+constexpr auto assignment_preserves_shared_locations() -> bool {
+    store_type store;
+    auto const outer = extend(store, empty(), x, number(1));
+    auto const shared = extend(store, outer.value(), y, number(2));
+    auto const shadow = extend(store, shared.value(), x, number(3));
+    using smd::cl::eval::environment::assign;
+    using smd::cl::eval::environment::location;
+    return location(store, outer.value(), x) ==
+               location(store, shared.value(), x) &&
+           location(store, outer.value(), x) !=
+               location(store, shadow.value(), x) &&
+           assign(store, shared.value(), x, number(9)) &&
+           lookup(store, outer.value(), x) == number(9) &&
+           lookup(store, shadow.value(), x) == number(3) &&
+           assign(store, shadow.value(), x, number(7)) &&
+           lookup(store, shadow.value(), x) == number(7) &&
+           lookup(store, outer.value(), x) == number(9) &&
+           lookup(store, shared.value(), y) == number(2) &&
+           !assign(store, outer.value(), z, number(4));
+}
+constexpr auto assignment_does_not_allocate() -> bool {
+    heap<2, 1, 1> store;
+    auto const scope = extend(store, empty(), x, number(1));
+    return scope.has_value() &&
+           smd::cl::eval::environment::assign(store, scope.value(), x,
+                                              number(9)) &&
+           lookup(store, scope.value(), x) == number(9) &&
+           !extend(store, scope.value(), y, number(2)).has_value();
+}
+} // namespace
+
+static_assert(assignment_preserves_shared_locations());
+static_assert(assignment_does_not_allocate());
+TEST_CASE("EnvironmentTest - AssignmentPreservesSharedLocations") {
+    CHECK(assignment_preserves_shared_locations());
+    CHECK(assignment_does_not_allocate());
+}

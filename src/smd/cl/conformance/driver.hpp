@@ -12,13 +12,25 @@
 #include <smd/cl/foundation/parse_error.hpp>
 #include <smd/cl/foundation/result.hpp>
 #include <smd/cl/foundation/result_instances.hpp>
+#include <smd/cl/foundation/static_vector.hpp>
+#include <smd/cl/foundation/tagged_tree_schemes.hpp>
+#include <smd/cl/foundation/trampoline.hpp>
+#include <smd/cl/macroexpand/datum_value.hpp>
+#include <smd/cl/macroexpand/expand.hpp>
+#include <smd/cl/macroexpand/macro_lambda.hpp>
 #include <smd/cl/reader/cursor.hpp>
 #include <smd/cl/reader/datum.hpp>
 #include <smd/cl/reader/read.hpp>
 #include <smd/cl/reader/readtable.hpp>
+#include <smd/cl/symbol/symbol_id.hpp>
 #include <smd/cl/symbol/symbol_table.hpp>
 
+#include <algorithm>
+#include <array>
+#include <ranges>
+#include <span>
 #include <string_view>
+#include <variant>
 
 /// The conformance driver: the fourth file of R6, and the answer to R5's
 /// step brief noting that driving a program is four steps — install, read,
@@ -33,6 +45,9 @@ namespace smd::cl::conformance {
 
 /// Default datum-tree node capacity for the convenience entry points below.
 inline constexpr int default_datum_nodes = 128;
+
+/// Minimum expansion arena capacity; wider input arenas retain their capacity.
+inline constexpr int default_expansion_nodes = 256;
 
 /// Default per-list element capacity for the convenience entry points.
 inline constexpr int default_datum_list = 16;
@@ -84,8 +99,9 @@ namespace detail {
 
 // 74829ac7-6ad9-4158-b990-7c59ffa5b40b
 /// Reads every top-level datum in @p source, interning into @p symbols and
-/// elaborating each into @p program — which may already hold earlier forms
-/// — and returns each form's root index, in source order.
+/// expanding executable macros and elaborating each into @p program — which may
+/// already hold earlier forms — and returns each form's root index, in source
+/// order.
 ///
 /// This is the sequence unfold R5's step brief left available but unwritten:
 /// @ref reader::read_datum already returns the cursor positioned after the
@@ -123,7 +139,15 @@ template <int DatumNodes, int DatumList, class SymbolTable, class CoreTree>
             reader::read_datum<DatumNodes, DatumList>(cur, symbols),
             [&](auto const &read) -> foundation::result<reader::cursor> {
                 return foundation::and_then(
-                    elaborator::elaborate_into(read.value, symbols, program),
+                    foundation::and_then(
+                        macroexpand::expand<(
+                            DatumNodes < default_expansion_nodes
+                                ? default_expansion_nodes
+                                : DatumNodes)>(read.value, symbols),
+                        [&](auto const &expanded) {
+                            return elaborator::elaborate_into(expanded, symbols,
+                                                              program);
+                        }),
                     [&](int root) -> foundation::result<reader::cursor> {
                         if (roots.size() >= roots.capacity()) {
                             return foundation::parse_error{
@@ -144,6 +168,244 @@ template <int DatumNodes, int DatumList, class SymbolTable, class CoreTree>
 // 74829ac7-6ad9-4158-b990-7c59ffa5b40b end
 
 namespace detail {
+
+/// The operator symbol of the list at @p index, or the invalid id.
+template <class DatumTree>
+[[nodiscard]] constexpr auto operator_of(DatumTree const &form, int index)
+    -> symbol::symbol_id {
+    if (form.is_leaf(index)) {
+        return {};
+    }
+    auto const &branch = form.branch(index);
+    if (branch.tag != reader::datum_branch::list || branch.children.empty() ||
+        !form.is_leaf(branch.children[0])) {
+        return {};
+    }
+    auto const *head =
+        std::get_if<reader::datum_symbol>(&form.leaf(branch.children[0]));
+    return head ? head->id : symbol::symbol_id{};
+}
+
+// d4799082-584a-4508-8297-ac0d43a432af
+/// Calls the macro function named by the head of @p call's root on the whole
+/// form and the null expansion environment, and returns the expansion as
+/// owned source data.
+///
+/// The expansion environment is `NIL`, the designator CLHS 3.1.1.3 gives
+/// the null lexical environment. Without MACROLET or SYMBOL-MACROLET every
+/// expansion here happens in exactly that environment, and the global
+/// definitions it implies are the symbol table's own slots.
+template <class DatumTree, class SymbolTable, class Machine>
+[[nodiscard]] constexpr auto call_macro(DatumTree const &call,
+                                        SymbolTable &symbols, Machine &running,
+                                        eval::standard_symbols known)
+    -> foundation::result<DatumTree> {
+    auto const name = operator_of(call, call.root());
+    if (!name.valid() || !symbols.macro(name)) {
+        return foundation::parse_error{{}, "not a macro call"};
+    }
+    auto const expander = *symbols.macro(name);
+    return foundation::and_then(
+        macroexpand::to_value(call, running.store(), symbols, known),
+        [&](eval::value form) -> foundation::result<DatumTree> {
+            std::array const args{form, eval::nil_value(known)};
+            auto const how = running.call(eval::function_binding{expander},
+                                          std::span<eval::value const>{args});
+            if (how.is_error()) {
+                return how.as_error();
+            }
+            if (how.is_unwind()) {
+                return foundation::parse_error{
+                    {}, "macro function exited nonlocally"};
+            }
+            return macroexpand::to_datum<DatumTree>(
+                how.as_value(), running.store(), symbols, known);
+        });
+}
+
+/// Expands, elaborates and runs one top-level form that is neither a
+/// sequence nor a definition processed by the driver itself.
+template <class DatumTree, class SymbolTable, class CoreTree, class Machine>
+[[nodiscard]] constexpr auto
+run_form(DatumTree const &form, SymbolTable &symbols, CoreTree &program,
+         Machine &running, eval::standard_symbols known) -> eval::outcome {
+    auto const elaborated = foundation::and_then(
+        macroexpand::expand_with(form, symbols,
+                                 [&](DatumTree const &call) {
+                                     return call_macro(call, symbols, running,
+                                                       known);
+                                 }),
+        [&](DatumTree const &expanded) {
+            return elaborator::elaborate_into(expanded, symbols, program);
+        });
+    if (!elaborated.has_value()) {
+        return eval::outcome{elaborated.error()};
+    }
+    program.set_root(elaborated.value());
+    return running.run(elaborated.value());
+}
+
+/// Evaluates a DEFMACRO form's expansion function and installs it.
+/// The function closure lives in the program heap with every other closure.
+template <class DatumTree, class SymbolTable, class CoreTree, class Machine>
+[[nodiscard]] constexpr auto
+define_macro(DatumTree const &form, SymbolTable &symbols, CoreTree &program,
+             Machine &running, eval::standard_symbols known) -> eval::outcome {
+    auto const definition =
+        macroexpand::macro_function<DatumTree>(form, symbols);
+    if (!definition.has_value()) {
+        return eval::outcome{definition.error()};
+    }
+    auto const made =
+        run_form(definition.value().function, symbols, program, running, known);
+    if (!made.is_value()) {
+        return made;
+    }
+    auto const *function = std::get_if<eval::value_function>(&made.as_value());
+    auto const *closure =
+        function ? std::get_if<eval::closure_ref>(&function->target) : nullptr;
+    if (closure == nullptr) {
+        return eval::outcome{
+            foundation::parse_error{{}, "macro function must be a closure"}};
+    }
+    auto const name = definition.value().name;
+    symbols.set_macro(name, *closure);
+    // A global macro definition replaces a function of the same name.
+    symbols.clear_function(name);
+    return eval::outcome{eval::symbol_value(name)};
+}
+
+/// Processes one read form's top-level forms in source order (CLHS
+/// 3.2.3.1): a PROGN's subforms, a macro call's expansion, DEFMACRO, or an
+/// ordinary form that is expanded, elaborated and run.
+///
+/// Each subform is processed only after the one before it has run, so a
+/// macro or helper function defined by one is available to the next. This
+/// is a source evaluator's order, not COMPILE-FILE's: every top-level form
+/// runs when it is processed, and there is no EVAL-WHEN to separate compile
+/// time from load time.
+template <class DatumTree, class SymbolTable, class CoreTree, class Machine>
+[[nodiscard]] constexpr auto
+process_top_level(DatumTree const &read, SymbolTable &symbols,
+                  CoreTree &program, Machine &running,
+                  eval::standard_symbols known, eval::outcome previous,
+                  macroexpand::limits budget = {}) -> eval::outcome {
+    struct state {
+        DatumTree form;
+        foundation::static_vector<int, DatumTree{}.capacity()> pending;
+        eval::outcome how;
+        int remaining;
+    };
+    state current{read, {}, std::move(previous), budget.rewrites};
+    current.pending.push_back(read.root());
+    auto const progn = symbols.find("PROGN");
+    auto const defmacro = symbols.find("DEFMACRO");
+    auto const finished = foundation::trampoline(
+        current, 2 * DatumTree{}.capacity() + budget.rewrites + 2,
+        [&](state &st) {
+            if (st.pending.empty() || !st.how.is_value()) {
+                return foundation::step_status::done;
+            }
+            int const index = st.pending[st.pending.size() - 1];
+            st.pending.pop_back();
+            auto const head = operator_of(st.form, index);
+            if (progn && head == *progn &&
+                st.form.branch(index).children.size() > 1) {
+                st.pending.append_range(st.form.branch(index).children |
+                                        std::views::drop(1) |
+                                        std::views::reverse);
+                return foundation::step_status::running;
+            }
+            auto sub = st.form;
+            sub.set_root(index);
+            if (defmacro && head == *defmacro) {
+                st.how = define_macro(sub, symbols, program, running, known);
+                return foundation::step_status::running;
+            }
+            if (!head.valid() || !symbols.macro(head)) {
+                st.how = run_form(sub, symbols, program, running, known);
+                return foundation::step_status::running;
+            }
+            // A top-level macro call's expansion is itself a top-level form.
+            if (st.remaining-- <= 0) {
+                st.how = eval::outcome{foundation::parse_error{
+                    {}, "macro expansion rewrite limit exceeded"}};
+                return foundation::step_status::running;
+            }
+            auto const expanded = foundation::and_then(
+                call_macro(sub, symbols, running, known),
+                [&](DatumTree const &expansion) {
+                    return macroexpand::splice(st.form, index, expansion);
+                });
+            if (!expanded.has_value()) {
+                st.how = eval::outcome{expanded.error()};
+                return foundation::step_status::running;
+            }
+            auto const &moved = expanded.value().moved;
+            std::ranges::transform(st.pending, st.pending.begin(),
+                                   [&](int old) { return moved[old]; });
+            st.pending.push_back(moved[index]);
+            st.form = expanded.value().tree;
+            return foundation::step_status::running;
+        });
+    if (!finished.has_value()) {
+        return eval::outcome{finished.error()};
+    }
+    return current.how;
+}
+// d4799082-584a-4508-8297-ac0d43a432af end
+
+/// Read/process/run is a source-order unfold with one persistent machine.
+/// Later proclamations cannot change binding decisions in earlier code.
+template <int DatumNodes, int DatumList, class SymbolTable, class CoreTree,
+          class Machine>
+[[nodiscard]] constexpr auto
+read_and_run_all(std::string_view source, SymbolTable &symbols,
+                 CoreTree &program, Machine &running,
+                 eval::standard_symbols known) -> eval::outcome {
+    struct state {
+        reader::cursor next;
+        eval::outcome how;
+        bool read_any = false;
+    };
+    state current{
+        skip_between_forms(reader::cursor{source}, reader::standard_readtable),
+        eval::outcome{eval::nil_value(known)}};
+    auto const finished = foundation::trampoline(
+        current, static_cast<int>(source.size()) + 1, [&](state &st) {
+            if (st.next.empty() || !st.how.is_value()) {
+                return foundation::step_status::done;
+            }
+            auto const read =
+                reader::read_datum<DatumNodes, DatumList>(st.next, symbols);
+            if (!read.has_value()) {
+                st.how = eval::outcome{read.error()};
+                return foundation::step_status::done;
+            }
+            st.read_any = true;
+            auto const normalized =
+                macroexpand::normalize<(DatumNodes < default_expansion_nodes
+                                            ? default_expansion_nodes
+                                            : DatumNodes)>(read.value().value,
+                                                           symbols);
+            if (!normalized.has_value()) {
+                st.how = eval::outcome{normalized.error()};
+                return foundation::step_status::done;
+            }
+            st.how = process_top_level(normalized.value(), symbols, program,
+                                       running, known, st.how);
+            st.next = skip_between_forms(read.value().rest,
+                                         reader::standard_readtable);
+            return foundation::step_status::running;
+        });
+    if (!finished.has_value()) {
+        return eval::outcome{finished.error()};
+    }
+    if (!current.read_any && current.how.is_value()) {
+        return eval::outcome{foundation::parse_error{{}, "no forms to read"}};
+    }
+    return current.how;
+}
 
 /// Returns @p roots as a single core index: the root itself when there is
 /// only one, otherwise a fresh @ref core::core_progn wrapping all of them —
@@ -177,17 +439,35 @@ combine_roots(CoreTree &program, typename CoreTree::child_list const &roots)
 /// only the protected form's outcome). Asking whether a chosen symbol's
 /// function slot became defined is the same probe @c machine.test.cpp
 /// reaches for, formalized so a corpus case does not hand-roll it.
-struct program_report {
-    eval::outcome how;            ///< The program's completion.
-    eval::standard_symbols known; ///< Resolved `NIL` and `T`.
-    bool witness_defined = false; ///< Whether the witness symbol, if any,
-                                  ///< acquired a function definition.
+/// Owns every arena referenced by its outcome, including escaping closures.
+/// Copies retain valid index handles because the storage owns no interior
+/// pointers.
+template <eval::limits Limits = default_limits,
+          int CoreNodes = default_core_nodes,
+          int CoreChildren = default_core_children,
+          int MaxSymbols = default_max_symbols,
+          int MaxNameChars = default_max_name_chars>
+struct basic_program_report {
+    eval::outcome how{eval::value{}}; ///< The program's completion.
+    eval::standard_symbols known{};   ///< Resolved NIL/T identities.
+    bool witness_defined = false; ///< Whether the witness function was defined.
+    core::core_tree<CoreNodes, CoreChildren>
+        program{}; ///< Owned function bodies.
+    eval::symbol_table<MaxSymbols, MaxNameChars>
+        symbols{}; ///< Owned names and slots.
+    eval::heap<Limits.cells, Limits.string_chars, Limits.closures>
+        store{}; ///< Owned objects.
 };
+
+/// The report with the convenience driver's default capacities.
+using program_report = basic_program_report<>;
 
 // e0cc2579-ecbe-41f7-973e-5649f0ba5bc6
 /// Runs @p source — one or more top-level forms — start to finish: installs
-/// the builtins, reads and elaborates every form into one arena, wraps more
-/// than one in a `progn`, and evaluates the result.
+/// the builtins, then reads, expands, elaborates and runs top-level forms in
+/// order. The core arena and machine heap survive across forms; the evaluation
+/// step budget applies to each top-level form. Top-level PROGN propagates this
+/// order.
 ///
 /// This formalizes the chain `install_builtins` -> `read` ->
 /// `elaborate` -> `machine::run` that R5 left open-coded in
@@ -219,31 +499,27 @@ template <
     int MaxNameChars = default_max_name_chars>
 [[nodiscard]] constexpr auto
 evaluate_program(std::string_view source, std::string_view witness_name = {})
-    -> program_report {
+    -> basic_program_report<Limits, CoreNodes, CoreChildren, MaxSymbols,
+                            MaxNameChars> {
     using table_type = eval::symbol_table<MaxSymbols, MaxNameChars>;
     using program_type = core::core_tree<CoreNodes, CoreChildren>;
 
-    table_type symbols;
-    program_type program;
-    eval::standard_symbols known{};
+    basic_program_report<Limits, CoreNodes, CoreChildren, MaxSymbols,
+                         MaxNameChars>
+        report;
+    auto &symbols = report.symbols;
+    auto &program = report.program;
+    auto &known = report.known;
     auto const ran = foundation::and_then(
         eval::install_builtins(symbols),
         [&](eval::standard_symbols k) -> foundation::result<eval::outcome> {
             known = k;
-            return foundation::and_then(
-                read_and_elaborate_all<DatumNodes, DatumList>(source, symbols,
-                                                              program),
-                [&](typename program_type::child_list const &roots)
-                    -> foundation::result<eval::outcome> {
-                    return foundation::and_then(
-                        detail::combine_roots(program, roots),
-                        [&](int root) -> foundation::result<eval::outcome> {
-                            program.set_root(root);
-                            eval::machine<Limits, program_type, table_type>
-                                running{program, symbols, k};
-                            return running.run();
-                        });
-                });
+            eval::machine<Limits, program_type, table_type> running{program,
+                                                                    symbols, k};
+            auto const how = detail::read_and_run_all<DatumNodes, DatumList>(
+                source, symbols, program, running, k);
+            report.store = running.store();
+            return how;
         });
     bool witness_defined = false;
     if (!witness_name.empty()) {
@@ -251,9 +527,9 @@ evaluate_program(std::string_view source, std::string_view witness_name = {})
             witness_defined = symbols.function(*found).has_value();
         }
     }
-    return program_report{ran.has_value() ? ran.value()
-                                          : eval::outcome{ran.error()},
-                          known, witness_defined};
+    report.how = ran.has_value() ? ran.value() : eval::outcome{ran.error()};
+    report.witness_defined = witness_defined;
+    return report;
 }
 // e0cc2579-ecbe-41f7-973e-5649f0ba5bc6 end
 

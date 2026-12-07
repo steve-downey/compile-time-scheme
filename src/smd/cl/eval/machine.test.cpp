@@ -457,3 +457,62 @@ TEST_CASE("MachineTest - CapacityIsDiagnosed") {
     CHECK(an_overflowing_control_stack_is_diagnosed());
     CHECK(bounded_recursion_finishes());
 }
+
+namespace {
+constexpr auto a_later_invocation_sees_restored_special(std::string_view first,
+                                                        bool initially_bound)
+    -> bool {
+    table_type symbols;
+    auto const installed = install_builtins(symbols);
+    if (!installed.has_value()) {
+        return false;
+    }
+    auto const x = symbols.intern("C4-X");
+    symbols.proclaim_special(x);
+    if (initially_bound) {
+        symbols.set_value(x, value{value_fixnum{3}});
+    }
+    program_type program;
+    auto const a = and_then(read<datum_nodes, datum_list>(first, symbols),
+                            [&](form_type const &form) {
+                                return elaborate_into(form, symbols, program);
+                            });
+    auto const b =
+        and_then(read<datum_nodes, datum_list>("((lambda () c4-x))", symbols),
+                 [&](form_type const &form) {
+                     return elaborate_into(form, symbols, program);
+                 });
+    if (!a.has_value() || !b.has_value()) {
+        return false;
+    }
+    constexpr limits bounded{.steps = 80};
+    machine<bounded, program_type, table_type> running{program, symbols,
+                                                       installed.value()};
+    auto const failed = running.run(a.value());
+    auto const fresh = running.run(b.value());
+    return failed.is_error() &&
+           (initially_bound
+                ? fresh.is_value() && fresh.as_value() == value{value_fixnum{3}}
+                : fresh.is_error());
+}
+constexpr auto dynamic_bindings_do_not_survive_a_failed_invocation() -> bool {
+    return a_later_invocation_sees_restored_special(
+               "(let ((c4-x 9)) (unwind-protect (car 2) (setq c4-x 8)))",
+               true) &&
+           a_later_invocation_sees_restored_special(
+               "(let ((c4-x 9)) (unwind-protect (car 2) (setq c4-x 8)))",
+               false) &&
+           a_later_invocation_sees_restored_special(
+               "(let ((c4-x 9)) (funcall (lambda (f) (funcall f f)) (lambda "
+               "(f) (funcall f f))))",
+               true) &&
+           a_later_invocation_sees_restored_special(
+               "(let ((c4-x 9)) (funcall (lambda (f) (funcall f f)) (lambda "
+               "(f) (funcall f f))))",
+               false);
+}
+} // namespace
+static_assert(dynamic_bindings_do_not_survive_a_failed_invocation());
+TEST_CASE("MachineTest - DynamicRestorationBeforeFreshInvocation") {
+    CHECK(dynamic_bindings_do_not_survive_a_failed_invocation());
+}

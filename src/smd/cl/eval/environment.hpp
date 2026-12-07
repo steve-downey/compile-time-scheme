@@ -30,24 +30,45 @@ namespace smd::cl::eval {
 namespace environment {
 
 // 8a26a939-6938-4e23-a016-5328e9288d5b
-/// Returns the value bound to @p id in @p env, or empty if it is unbound.
-///
-/// @tparam Heap The @ref heap instantiation holding @p env.
+// 020a6c1e-eff0-4465-9be6-d212b975d4d7
+/// Returns the nearest binding pair, preserving its shared location identity.
+template <class Heap>
+[[nodiscard]] constexpr auto location(Heap const &store, value const &env,
+                                      symbol::symbol_id id)
+    -> std::optional<cons_ref> {
+    auto const bindings = store.list(env);
+    auto const found =
+        std::ranges::find_if(bindings, [&store, id](value const &binding) {
+            auto const pair = as_cons(binding);
+            return pair.valid() && is_symbol(store.cell(pair).car, id);
+        });
+    if (found == bindings.end()) {
+        return std::nullopt;
+    }
+    return as_cons(*found);
+}
+
+/// Returns the value in the nearest lexical location, or empty if unbound.
 template <class Heap>
 [[nodiscard]] constexpr auto lookup(Heap const &store, value const &env,
                                     symbol::symbol_id id)
     -> std::optional<value> {
-    auto const bindings = store.list(env);
-    auto const binds_id = [&store, id](value const &binding) {
-        cons_ref const pair = as_cons(binding);
-        return pair.valid() && is_symbol(store.cell(pair).car, id);
-    };
-    auto const found = std::ranges::find_if(bindings, binds_id);
-    if (found == bindings.end()) {
-        return std::nullopt;
-    }
-    return store.cell(as_cons(*found)).cdr;
+    auto const found = location(store, env, id);
+    return found ? std::optional<value>{store.cell(*found).cdr} : std::nullopt;
 }
+
+/// Updates the nearest lexical location; false delegates to global assignment.
+template <class Heap>
+[[nodiscard]] constexpr auto assign(Heap &store, value const &env,
+                                    symbol::symbol_id id, value bound) -> bool {
+    auto const found = location(store, env, id);
+    if (!found) {
+        return false;
+    }
+    store.set_cdr(*found, std::move(bound));
+    return true;
+}
+// 020a6c1e-eff0-4465-9be6-d212b975d4d7 end
 
 /// Returns @p env extended with @p id bound to @p bound, or diagnoses a
 /// full heap.

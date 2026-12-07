@@ -28,7 +28,7 @@ inline constexpr int max_string_chars = 128;
 /// A constant rather than a template parameter, for the same reason
 /// @ref max_string_chars is one: a lambda's parameter list is storage
 /// inside a node, and decision D14 keeps capacities out of type identity.
-inline constexpr int max_lambda_params = 16;
+inline constexpr int max_lambda_params = 64;
 
 /// A fixnum literal in the elaborated core.
 struct core_fixnum {
@@ -48,9 +48,19 @@ struct core_fixnum {
 /// arise.
 struct core_variable {
     symbol::symbol_id id{}; ///< The referenced symbol.
+    bool special = false;   ///< Bypass lexical locations for this reference.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_variable, core_variable)
+        -> bool = default;
+};
+
+/// A FUNCTION-namespace lookup producing a first-class function object.
+struct core_function {
+    symbol::symbol_id id{}; ///< The function name, never a variable lookup.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_function, core_function)
         -> bool = default;
 };
 
@@ -125,9 +135,9 @@ struct core_quoted_symbol {
 };
 
 /// A core-tree leaf: one expression that has no subexpressions.
-using core_leaf =
-    std::variant<core_fixnum, core_variable, core_keyword, core_nil, core_t,
-                 core_character, core_string, core_quoted_symbol>;
+using core_leaf = std::variant<core_fixnum, core_variable, core_keyword,
+                               core_nil, core_t, core_character, core_string,
+                               core_quoted_symbol, core_function>;
 // 01c40466-6b6c-4651-b7b6-98c7a289ef5d end
 
 // 60da8def-db67-496e-9b36-6c544c60bc1e
@@ -139,6 +149,38 @@ struct core_call {
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_call, core_call) -> bool = default;
+};
+
+/// An indirect call: one callable child and its argument expressions.
+/// The callable is first by default; lowered bindings may put it last.
+/// A named core_call cannot express evaluating its callee as a subform.
+struct core_invoke {
+    /// Lowered parallel bindings evaluate init forms before the callable.
+    bool callee_last = false;
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_invoke, core_invoke)
+        -> bool = default;
+};
+
+/// Stores its one child's value in the nearest lexical or global binding.
+/// Assignment cannot be expressed by the existing pure core operations.
+struct core_assign {
+    symbol::symbol_id name{};
+    bool special = false;
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_assign, core_assign)
+        -> bool = default;
+};
+
+/// Proclaims a special and optionally initializes its global value slot.
+/// Conditional initialization must skip its child when a value already exists.
+struct core_defvar {
+    symbol::symbol_id name{};
+    bool always = false;
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_defvar, core_defvar)
+        -> bool = default;
 };
 
 /// A two- or three-armed conditional; children are test, then, and
@@ -173,23 +215,52 @@ struct core_cons {
 // 60da8def-db67-496e-9b36-6c544c60bc1e end
 
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07
-/// A function definition: the parameters it binds, and one child, the body
-/// it evaluates with them bound.
+// 4e0247ba-930a-4f0c-9be3-4a3b67cb99b5
+// 626808de-25c7-42e6-a568-55875b5f7aa5
+/// Binding phases following required parameters in an ordinary lambda list.
+enum class parameter_kind { optional, keyword, auxiliary };
+
+/// Initializer names a lambda child, or -1 for NIL.
+struct lambda_parameter {
+    symbol::symbol_id name{};
+    symbol::symbol_id supplied{};
+    int initializer = -1;
+    parameter_kind kind = parameter_kind::optional;
+    symbol::symbol_id keyword{}; ///< External name, for keyword parameters.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(lambda_parameter const &,
+                                     lambda_parameter const &)
+        -> bool = default;
+};
+
+/// A function definition: explicit parameter initializers are children,
+/// followed by the body. Initializer indices are child ordinals, so every
+/// expression remains visible to tree traversals and owned by the core.
 ///
-/// Not an expression yet. Nothing in the R5 object language evaluates a
-/// @c core_lambda — @ref core_defun reads this node without evaluating it,
-/// which is why there is no function object among the evaluator's values.
-/// The step that makes `lambda` an expression and `#'f` executable gives
-/// this node an evaluation rule and adds that value alternative; it does
-/// not change this node.
+/// Evaluating this node allocates a closure over the current lexical
+/// environment; core_defun installs the same representation in a function slot.
 struct core_lambda {
     foundation::static_vector<symbol::symbol_id, max_lambda_params>
-        params{}; ///< The parameter names, left to right.
+        params{}; ///< Required parameter names, left to right.
+    foundation::static_vector<lambda_parameter, max_lambda_params>
+        bindings{}; ///< Optional, keyword and aux parameters, in binding order.
+    int optional_count = 0;
+    bool has_key = false;
+    bool allow_other_keys = false;
+    symbol::symbol_id rest{}; ///< Invalid when there is no rest parameter.
+    foundation::static_vector<symbol::symbol_id, max_lambda_params * 2>
+        specials{}; ///< Binding names classified when this code is elaborated.
+    foundation::static_vector<symbol::symbol_id, max_lambda_params * 2>
+        declarations{}; ///< Body-local SPECIAL declarations, including free
+                        ///< names.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_lambda const &, core_lambda const &)
         -> bool = default;
 };
+// 626808de-25c7-42e6-a568-55875b5f7aa5 end
+// 4e0247ba-930a-4f0c-9be3-4a3b67cb99b5 end
 
 /// Installs its one child — a @ref core_lambda — in a symbol's function
 /// slot, and evaluates to that symbol.
@@ -245,8 +316,9 @@ struct core_unwind_protect {
 /// keeps that growth slow — prefer lowering onto existing forms over new
 /// tags.
 using core_tag =
-    std::variant<core_call, core_if, core_progn, core_cons, core_lambda,
-                 core_defun, core_block, core_return_from, core_unwind_protect>;
+    std::variant<core_call, core_invoke, core_assign, core_defvar, core_if,
+                 core_progn, core_cons, core_lambda, core_defun, core_block,
+                 core_return_from, core_unwind_protect>;
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07 end
 
 /// The elaborated core tree: a self-contained @ref foundation::tagged_tree

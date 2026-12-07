@@ -151,3 +151,24 @@ The ordinals are reading order only and collide with [blog-backfill](#blog-backf
 - [x] Step B6 — [forms-and-tokens](tmp/plan/step-B6.md): forms: the quote family and token data
 - [x] Step B7 — [readtable-dispatch](tmp/plan/step-B7.md): sharpsign dispatch and `read_node`
 - [x] Step B8 — [combinator-integration](tmp/plan/step-B8.md): integration: the D30 measurement, DIV-0028 dissolved, architecture section, project checklist
+
+## language-spine
+
+Implementation steps in [the language plan](docs/cl-language-plan.md), written against the ratified language scope.
+Write each step's bounded execution brief before implementation; the completed `tmp/plan/` tracker belongs to the earlier A/B series.
+Boxes below track the complete step, including its independently drafted and reviewed post under the plan's §7.
+Record code acceptance separately while its post is pending.
+
+- [ ] C1 — function-values: callable values, lambda expressions, `function`, `funcall`, and `apply` — implemented; post and pin pending
+- [ ] C2a — optional-and-rest: ordinary optional parameters, supplied-p and rest binding — implemented; post and pin pending
+- [ ] C2b — keyword-and-aux: complete ordinary lambda lists — implemented; post and pin pending
+- [ ] C3 — lexical-bindings: `let`, `let*`, `setq`, and shared captured locations — implemented; post and pin pending
+- [ ] C4 — special-variables: global values, declarations and dynamic restoration — implemented; post and pin pending
+- [ ] C5a — expansion-pass: datum expansion with host conditional macros — implemented; post and pin pending
+- [ ] C5b — backquote-and-gensym: nested backquote, splicing and fresh symbol identity — implemented; post and pin pending
+- [ ] C5c — macro-functions: `defmacro`, macro lambda lists and source-order visibility — implemented; post and pin pending
+- [ ] C5d — macro-integration: remaining host macros, spine corpus and later-lane dependency review — implemented; post and pin pending
+
+The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-plan.md#41-review-after-c5d).
+
+- [ ] nonlocal-control: `catch`/`throw`, `tagbody`/`go` — brief in `step-brief-language.md`; not dispatched

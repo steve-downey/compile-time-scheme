@@ -158,3 +158,141 @@ TEST_CASE("MachineSenderTest - WhenAllJoinsTwoIndependentPrograms") {
     CHECK(completed.as_value() == value{value_fixnum{25}});
 }
 // 84e9ce88-8829-4620-83f2-0b259fca7f3f end
+
+TEST_CASE("MachineSenderTest - FunctionValuesUseTheSameMachine") {
+    compiled prog =
+        compile_source("(funcall ((lambda (x) (lambda (y) (+ x y))) 10) 5)");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{15}});
+}
+
+TEST_CASE("MachineSenderTest - ExpiredCapturedBlockUsesTheErrorChannel") {
+    compiled prog =
+        compile_source("(funcall (block b (lambda () (return-from b 42))))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_error());
+    CHECK(std::string_view{completed.as_error().message} ==
+          "return-from: block has already exited");
+}
+
+TEST_CASE("MachineSenderTest - ReturningAClosureRequiresAnOwner") {
+    compiled prog = compile_source("(lambda () 1)");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_error());
+    CHECK(std::string_view{completed.as_error().message} ==
+          "sender cannot return a closure without its storage");
+}
+
+TEST_CASE("MachineSenderTest - ReturningABuiltinNeedsNoHeapOwner") {
+    compiled prog = compile_source("#'+");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    auto const &function =
+        std::get<smd::cl::eval::value_function>(completed.as_value());
+    CHECK(std::get<smd::cl::eval::builtin_op>(function.target) ==
+          smd::cl::eval::builtin_op::add);
+}
+
+TEST_CASE("MachineSenderTest - ParameterDefaultsAndRestUseTheSameBinder") {
+    compiled prog =
+        compile_source("(apply (lambda (x &optional (y (+ x 1) p) &rest xs) "
+                       "(+ x y (if p (car xs) 0))) 3 (list 4 5))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{12}});
+}
+
+TEST_CASE("MachineSenderTest - UnwindDuringParameterInitialization") {
+    compiled prog = compile_source(
+        "(block out ((lambda (&optional (x (return-from out 7))) 0)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{7}});
+}
+
+TEST_CASE("MachineSenderTest - OptionalDefaultsAndRestUseTheSameBinder") {
+    compiled prog =
+        compile_source("(apply (lambda (x &optional (y (+ x 1)) &rest xs) "
+                       "(+ x y (car xs))) 1 (list 3 4))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{8}});
+}
+
+TEST_CASE("MachineSenderTest - ParameterDefaultMayTransferControl") {
+    compiled prog = compile_source(
+        "(block out (funcall (lambda (&optional (x (return-from out 7))) 0)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{7}});
+}
+
+TEST_CASE("MachineSenderTest - KeywordAndAuxShareTheOrdinaryBinder") {
+    compiled prog =
+        compile_source("(apply (lambda (&key (x 3 p) &aux (y (+ x 1))) "
+                       "(if p y 0)) (list :x 7))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{8}});
+}
+
+TEST_CASE("MachineSenderTest - KeywordDefaultMayTransferControl") {
+    compiled prog = compile_source(
+        "(block out (funcall (lambda (&key (x (return-from out 7))) 0)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{7}});
+}
+
+TEST_CASE("MachineSenderTest - LexicalAssignmentUsesSharedLocations") {
+    compiled prog = compile_source(
+        "(let ((x 1)) (let ((f (lambda () x))) (setq x 9) (funcall f)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{9}});
+}
+
+TEST_CASE("MachineSenderTest - UnwindingAnAssignmentDoesNotStore") {
+    compiled prog = compile_source(
+        "(let ((x 1)) (+ (block out (setq x (return-from out 7))) x))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{8}});
+}
+
+TEST_CASE("MachineSenderTest - SpecialLookupAndRestoration") {
+    compiled prog = compile_source(
+        "(let ((x 1)) (declare (special x)) (let ((f (lambda () x))) "
+        "(let ((x 9)) (declare (special x)) (funcall f))))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_value());
+    CHECK(completed.as_value() == value{value_fixnum{9}});
+    auto const x = prog.symbols.find("X");
+    REQUIRE(x);
+    CHECK_FALSE(prog.symbols.value(*x));
+}
+
+TEST_CASE("MachineSenderTest - SpecialRestorationOnError") {
+    compiled prog = compile_source("(let ((x 1)) (declare (special x)) "
+                                   "(unwind-protect (car 2) (setq x 8)))");
+    auto const completed = run_sender(
+        evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
+    REQUIRE(completed.is_error());
+    auto const x = prog.symbols.find("X");
+    REQUIRE(x);
+    CHECK_FALSE(prog.symbols.value(*x));
+}

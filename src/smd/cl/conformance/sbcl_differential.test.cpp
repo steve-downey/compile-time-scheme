@@ -89,7 +89,19 @@ void check_against_sbcl(std::span<corpus_case const> table) {
         }
         INFO(c.name);
         INFO(c.origin);
-        auto const actual = sbcl_prin1(as_one_form(c.source));
+        auto form = as_one_form(c.source);
+        if (c.name == "closure.optional-capture") {
+            // SBCL 2.2.9's compiler copies a required parameter into the
+            // default's closure. Its interpreter observes the shared location
+            // required by CLHS 3.1.4; see the architecture's lexical-bindings
+            // section.
+            form = "(let ((sb-ext:*evaluator-mode* :interpret)) (eval '" +
+                   form + "))";
+        }
+        // The oracle prints its argument, which makes a naked PROGN a
+        // non-top-level expression. EVAL preserves the source program's
+        // top-level proclamation and later macro-definition visibility.
+        auto const actual = sbcl_prin1("(eval '" + form + ")");
         REQUIRE(actual.has_value());
         CHECK(*actual == *expected);
     }
@@ -115,6 +127,86 @@ TEST_CASE("SbclDifferentialTest - SpecDerivedCasesAgreeWithSbcl") {
     }
     INFO("oracle: " << *version);
     check_against_sbcl(spec_derived);
+}
+
+TEST_CASE("SbclDifferentialTest - FunctionValuesAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; differential check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::function_values);
+}
+
+TEST_CASE("SbclDifferentialTest - OptionalAndRestAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::optional_rest);
+}
+
+TEST_CASE("SbclDifferentialTest - KeywordAndAuxAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::keyword_aux);
+}
+
+TEST_CASE("SbclDifferentialTest - LexicalBindingsAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::lexical_bindings);
+}
+
+TEST_CASE("SbclDifferentialTest - SpecialVariablesAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::special_variables);
+}
+
+TEST_CASE("SbclDifferentialTest - HostConditionalsAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::host_conditionals);
+}
+
+TEST_CASE("SbclDifferentialTest - BackquoteAndGensymAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value())
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::backquote_gensym);
+}
+
+TEST_CASE("SbclDifferentialTest - MacroFunctionsAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::macro_functions);
+}
+
+TEST_CASE("SbclDifferentialTest - MacroIntegrationAgreesWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::macro_integration);
 }
 
 TEST_CASE(

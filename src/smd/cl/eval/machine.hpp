@@ -16,7 +16,11 @@
 #include <smd/cl/foundation/trampoline.hpp>
 #include <smd/cl/symbol/symbol_id.hpp>
 
+#include <algorithm>
+#include <iterator>
+#include <optional>
 #include <ranges>
+#include <span>
 #include <utility>
 #include <variant>
 
@@ -33,7 +37,7 @@ struct limits {
     int string_chars = 512; ///< Characters across all string objects.
     int closures = 32;      ///< Closures.
     int frames = 256;       ///< Continuation frames: the recursion depth.
-    int call_args = 16;     ///< Arguments to any one call.
+    int call_args = 64;     ///< Arguments to any one call.
     int steps = 200000;     ///< Machine steps before the budget is spent.
 
     // HIDDEN FRIEND
@@ -42,18 +46,24 @@ struct limits {
 
 namespace detail {
 
+/// Lexical variables and block names occupy separate namespaces.
+struct lexical_scope {
+    value variables{};
+    value blocks{};
+};
+
 /// Waiting for a test, to choose an arm of `if`.
 struct k_if {
-    int node = -1; ///< The `core_if` node.
-    value env{};   ///< The environment its arms are evaluated in.
+    int node = -1;               ///< The `core_if` node.
+    detail::lexical_scope env{}; ///< The environment its arms are evaluated in.
 };
 
 /// Waiting for one body form, to evaluate the next; the value of the last
 /// one is the value of the sequence.
 struct k_sequence {
-    int node = -1; ///< The node whose children are the body.
-    value env{};   ///< The environment the body is evaluated in.
-    int next = 0;  ///< Index of the child to evaluate next.
+    int node = -1;               ///< The node whose children are the body.
+    detail::lexical_scope env{}; ///< The environment the body is evaluated in.
+    int next = 0;                ///< Index of the child to evaluate next.
 };
 
 /// Waiting for one subform, to evaluate the next and then combine them —
@@ -63,20 +73,50 @@ struct k_sequence {
 template <int MaxArgs>
 struct k_arguments {
     int node = -1; ///< The node being combined.
-    value env{};   ///< The environment its subforms are evaluated in.
-    int next = 0;  ///< Index of the subform to evaluate next.
+    detail::lexical_scope
+        env{};    ///< The environment its subforms are evaluated in.
+    int next = 0; ///< Index of the subform to evaluate next.
     foundation::static_vector<value, MaxArgs>
         collected{}; ///< Subform values so far, left to right.
+};
+
+/// Waiting for a parameter initializer, or an already-supplied argument.
+/// Keeping binding in a frame lets defaults call Lisp functions or unwind.
+template <int MaxArgs>
+struct k_parameters {
+    int node = -1;
+    lexical_scope env{};
+    foundation::static_vector<value, MaxArgs> args{};
+    int next = 0;
+    bool tail_bound = false;
+};
+
+/// Waiting for an assignment's value, with the lexical scope to update.
+struct k_assign {
+    symbol::symbol_id name{};
+    bool special = false;
+    lexical_scope env{};
+};
+
+/// A dynamic binding restores both the old value and its unbound state.
+struct k_dynamic {
+    symbol::symbol_id name{};
+    std::optional<value> previous{};
+};
+struct k_defvar {
+    symbol::symbol_id name{};
 };
 
 /// Waiting for a block's body, ready to catch an unwind aimed at this name.
 struct k_block {
     symbol::symbol_id name{}; ///< The name this exit point answers to.
+    int activation = -1;      ///< This invocation of the block.
 };
 
 /// Waiting for a `return-from` result, to put it in flight.
 struct k_return_from {
     symbol::symbol_id name{}; ///< The block being returned from.
+    int activation = -1; ///< Captured lexical activation, not dynamic lookup.
 };
 
 // 2e6f8b3a-51d7-4a0c-9f6e-7c2b1d0a4e58
@@ -92,8 +132,8 @@ struct k_return_from {
 /// cleanups, and re-emits the saved one. Cleanup on all three channels is
 /// then a property of the frame's shape rather than a checklist item.
 struct k_protect {
-    int node = -1; ///< The `core_unwind_protect` node.
-    value env{};   ///< The environment its children run in.
+    int node = -1;               ///< The `core_unwind_protect` node.
+    detail::lexical_scope env{}; ///< The environment its children run in.
     int stage = 0; ///< Which child is running: 0 protected, 1+ cleanup.
     outcome saved{value{}}; ///< How the protected form completed.
 };
@@ -150,21 +190,42 @@ class machine {
     /// @pre the program has a root
     [[nodiscard]] constexpr auto run() -> outcome;
 
+    /// Invokes @p target on @p args from an empty control stack and returns
+    /// how the call completed. The macro expander enters Lisp code here: the
+    /// call is one more machine state, so a macro function's own calls stay
+    /// on the frame stack rather than the C++ stack.
+    [[nodiscard]] constexpr auto call(function_binding target,
+                                      std::span<value const> args) -> outcome;
+
     /// Returns the heap, so a caller can read the objects a value names.
     [[nodiscard]] constexpr auto store() const -> heap_type const &;
 
+    /// Returns the heap for a caller that builds argument objects, such as a
+    /// macro form reflected from source data before @ref call.
+    [[nodiscard]] constexpr auto store() -> heap_type &;
+
   private:
     using branch_type = typename CoreTree::branch_type;
-    using k_args = detail::k_arguments<Limits.call_args>;
+    using k_args = detail::k_arguments<Limits.call_args + 1>;
+    using k_params = detail::k_parameters<Limits.call_args + 1>;
     using frame =
         std::variant<detail::k_if, detail::k_sequence, k_args, detail::k_block,
-                     detail::k_return_from, detail::k_protect>;
-    using arg_list = foundation::static_vector<value, Limits.call_args>;
+                     detail::k_return_from, detail::k_protect, k_params,
+                     detail::k_assign, detail::k_dynamic, detail::k_defvar>;
+    using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
+
+    struct invocation {
+        function_binding target;
+        arg_list args;
+    };
 
     struct leaf_visitor;
     struct branch_visitor;
     struct resume_visitor;
     struct combine_visitor;
+
+    /// Runs the state already loaded until no work remains.
+    [[nodiscard]] constexpr auto drive() -> outcome;
 
     /// Advances the machine one transition.
     constexpr auto step() -> foundation::step_status;
@@ -179,7 +240,7 @@ class machine {
     constexpr auto complete(outcome o) -> void;
 
     /// Schedules @p node for evaluation in @p env.
-    constexpr auto go_to(int node, value env) -> void;
+    constexpr auto go_to(int node, detail::lexical_scope env) -> void;
 
     /// Pushes @p f, or completes with a diagnosed control-stack overflow.
     /// @return true if the frame was pushed
@@ -192,8 +253,8 @@ class machine {
 
     /// Evaluates @p node's children as a body: left to right, for the last
     /// one's value, with the empty body evaluating to `nil`.
-    constexpr auto evaluate_body(int node, branch_type const &branch, value env)
-        -> void;
+    constexpr auto evaluate_body(int node, branch_type const &branch,
+                                 detail::lexical_scope env) -> void;
 
     /// Completes with a diagnosed malformed core tree.
     constexpr auto malformed() -> void;
@@ -205,14 +266,57 @@ class machine {
     constexpr auto call_function(symbol::symbol_id callee, arg_list const &args)
         -> void;
 
+    /// Resolves a name or designator without invoking its function.
+    [[nodiscard]] constexpr auto lookup_function(symbol::symbol_id name) const
+        -> foundation::result<function_binding>;
+    [[nodiscard]] constexpr auto
+    resolve_designator(value const &designator) const
+        -> foundation::result<function_binding>;
+
+    /// A pending invocation is another machine state, never a recursive call.
+    constexpr auto schedule_call(function_binding target, arg_list args)
+        -> void;
+    constexpr auto invoke(function_binding const &target, arg_list const &args)
+        -> void;
+    constexpr auto call_designator(value const &designator, arg_list args)
+        -> void;
+    [[nodiscard]] constexpr auto collect_arguments(auto const &range) const
+        -> foundation::result<arg_list>;
+    [[nodiscard]] constexpr auto spread_arguments(arg_list const &args) const
+        -> foundation::result<arg_list>;
+    constexpr auto leave_block(symbol::symbol_id name, int activation,
+                               value payload) -> void;
+
     /// Enters the closure @p ref with @p args bound to its parameters.
     constexpr auto enter_closure(closure_ref ref, arg_list const &args) -> void;
+
+    /// Schedules one parameter initializer, or enters the fully bound body.
+    constexpr auto bind_next(k_params state) -> void;
+    [[nodiscard]] constexpr auto find_keyword(arg_list const &args, int first,
+                                              symbol::symbol_id keyword) const
+        -> std::optional<value>;
+    [[nodiscard]] constexpr auto
+    validate_keywords(core::core_lambda const &lambda,
+                      arg_list const &args) const -> foundation::result<bool>;
+    [[nodiscard]] constexpr auto
+    parameter_argument(k_params const &state,
+                       core::lambda_parameter const &parameter) const
+        -> std::optional<value>;
+    [[nodiscard]] constexpr auto bind_argument_tail(k_params const &state)
+        -> foundation::result<value>;
+
+    /// Bind one variable, installing a restoration frame for a special.
+    [[nodiscard]] constexpr auto
+    bind_variable(value env, symbol::symbol_id name, value bound, bool special)
+        -> foundation::result<value>;
+    constexpr auto restore_dynamic(detail::k_dynamic const &binding) -> void;
 
     /// Returns @p env extended by binding @p params to @p args pairwise.
     [[nodiscard]] constexpr auto bind_parameters(
         foundation::static_vector<symbol::symbol_id,
                                   core::max_lambda_params> const &params,
-        arg_list const &args, value env) -> foundation::result<value>;
+        arg_list const &args, value env, core::core_lambda const &lambda)
+        -> foundation::result<value>;
 
     CoreTree const &program_;
     SymbolTable &symbols_;
@@ -220,7 +324,9 @@ class machine {
     heap_type store_{};
     foundation::static_vector<frame, Limits.frames> konts_{};
     int control_ = -1;
-    value env_{};
+    detail::lexical_scope env_{};
+    std::optional<invocation> call_{};
+    int next_activation_ = 0;
     outcome pending_{value{}};
 };
 // 0b7a5e42-9d3c-4b19-83f4-6e5c2a1b7d04 end
@@ -231,6 +337,8 @@ class machine {
 template <limits Limits, class CoreTree, class SymbolTable>
 struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
     machine *self; ///< The machine whose environment and heap to use.
+
+    constexpr auto operator()(core::core_function leaf) const -> outcome;
 
     constexpr auto operator()(core::core_fixnum leaf) const -> outcome {
         return outcome{value{value_fixnum{leaf.value}}};
@@ -261,8 +369,13 @@ struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
     }
 
     constexpr auto operator()(core::core_variable leaf) const -> outcome {
-        auto const bound =
-            environment::lookup(self->store_, self->env_, leaf.id);
+        auto bound = leaf.special
+                         ? self->symbols_.value(leaf.id)
+                         : environment::lookup(self->store_,
+                                               self->env_.variables, leaf.id);
+        if (!bound) {
+            bound = self->symbols_.value(leaf.id);
+        }
         if (!bound) {
             return foundation::parse_error{{}, "unbound variable"};
         }
@@ -277,6 +390,36 @@ struct machine<Limits, CoreTree, SymbolTable>::branch_visitor {
     machine *self;             ///< The machine to advance.
     int node;                  ///< The node being evaluated.
     branch_type const &branch; ///< Its tag and children.
+
+    constexpr auto operator()(core::core_assign tag) const -> void {
+        if (branch.children.size() != 1 || !tag.name.valid()) {
+            self->malformed();
+            return;
+        }
+        if (self->push(
+                frame{detail::k_assign{tag.name, tag.special, self->env_}})) {
+            self->go_to(branch.children[0], self->env_);
+        }
+    }
+
+    constexpr auto operator()(core::core_defvar tag) const -> void {
+        if (!tag.name.valid() || branch.children.size() > 1 ||
+            (tag.always && branch.children.empty())) {
+            self->malformed();
+            return;
+        }
+        self->symbols_.proclaim_special(tag.name);
+        if (branch.children.empty() ||
+            (!tag.always && self->symbols_.value(tag.name))) {
+            self->complete(outcome{symbol_value(tag.name)});
+            return;
+        }
+        if (self->push(frame{detail::k_defvar{tag.name}})) {
+            self->go_to(branch.children[0], self->env_);
+        }
+    }
+
+    constexpr auto operator()(core::core_invoke) const -> void;
 
     constexpr auto operator()(core::core_call) const -> void {
         self->evaluate_subforms(node, branch);
@@ -300,21 +443,9 @@ struct machine<Limits, CoreTree, SymbolTable>::branch_visitor {
         self->evaluate_body(node, branch, self->env_);
     }
 
-    constexpr auto operator()(core::core_block tag) const -> void {
-        if (self->push(frame{detail::k_block{tag.name}})) {
-            self->evaluate_body(node, branch, self->env_);
-        }
-    }
+    constexpr auto operator()(core::core_block tag) const -> void;
 
-    constexpr auto operator()(core::core_return_from tag) const -> void {
-        if (branch.children.empty()) {
-            self->complete(outcome{unwind{tag.name, nil_value(self->known_)}});
-            return;
-        }
-        if (self->push(frame{detail::k_return_from{tag.name}})) {
-            self->go_to(branch.children[0], self->env_);
-        }
-    }
+    constexpr auto operator()(core::core_return_from tag) const -> void;
 
     constexpr auto operator()(core::core_unwind_protect) const -> void {
         if (branch.children.empty()) {
@@ -332,20 +463,19 @@ struct machine<Limits, CoreTree, SymbolTable>::branch_visitor {
             self->malformed();
             return;
         }
-        auto const made =
-            self->store_.make_closure(branch.children[0], self->env_);
+        auto const made = self->store_.make_closure(
+            branch.children[0], self->env_.variables, self->env_.blocks);
         if (!made.has_value()) {
             self->complete(outcome{made.error()});
             return;
         }
         self->symbols_.set_function(tag.name, function_binding{made.value()});
+        // A global function definition replaces a macro of the same name.
+        self->symbols_.clear_macro(tag.name);
         self->complete(outcome{symbol_value(tag.name)});
     }
 
-    constexpr auto operator()(core::core_lambda const &) const -> void {
-        self->complete(outcome{foundation::parse_error{
-            {}, "a function definition is not yet an expression"}});
-    }
+    constexpr auto operator()(core::core_lambda const &) const -> void;
 };
 
 /// Dispatches the alternatives of one branch tag again, this time for a
@@ -354,6 +484,8 @@ template <limits Limits, class CoreTree, class SymbolTable>
 struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
     machine *self;        ///< The machine to advance.
     arg_list const &args; ///< The subform values, left to right.
+
+    constexpr auto operator()(core::core_invoke) const -> void;
 
     constexpr auto operator()(core::core_call tag) const -> void {
         self->call_function(tag.callee, args);
@@ -367,6 +499,12 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
         self->complete(to_outcome(self->store_.cons(args[0], args[1])));
     }
 
+    constexpr auto operator()(core::core_assign) const -> void {
+        unreachable();
+    }
+    constexpr auto operator()(core::core_defvar) const -> void {
+        unreachable();
+    }
     constexpr auto operator()(core::core_if) const -> void { unreachable(); }
     constexpr auto operator()(core::core_progn) const -> void { unreachable(); }
     constexpr auto operator()(core::core_block) const -> void { unreachable(); }
@@ -382,7 +520,7 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
     }
 
   private:
-    /// Only @c core_call and @c core_cons evaluate all their subforms first;
+    /// Calls and hermetic pairs evaluate all their subforms first;
     /// every other tag is driven by a frame of its own and never reaches
     /// here. Diagnosed rather than asserted, so a future tag that forgets to
     /// say which it is fails loudly and survivably.
@@ -400,7 +538,7 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
 
     constexpr auto operator()(detail::k_if const &f) const -> void {
         auto const &children = self->program_.branch(f.node).children;
-        value const env = f.env;
+        detail::lexical_scope const env = f.env;
         bool const took_else =
             self->pending_.is_value() &&
             is_false(self->pending_.as_value(), self->known_);
@@ -456,11 +594,77 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         self->combine(node, args);
     }
 
+    constexpr auto operator()(k_params const &f) const -> void {
+        k_params state = f;
+        self->konts_.pop_back();
+        if (!self->pending_.is_value()) {
+            return;
+        }
+        auto const &lambda =
+            std::get<core::core_lambda>(self->program_.branch(state.node).tag);
+        auto const &parameter = lambda.bindings[state.next];
+        bool const supplied =
+            self->parameter_argument(state, parameter).has_value();
+        auto const bound = foundation::and_then(
+            self->bind_variable(
+                state.env.variables, parameter.name, self->pending_.as_value(),
+                std::ranges::contains(lambda.specials, parameter.name)),
+            [&](value scope) -> foundation::result<value> {
+                if (!parameter.supplied.valid()) {
+                    return scope;
+                }
+                return self->bind_variable(
+                    scope, parameter.supplied,
+                    supplied ? symbol_value(self->known_.t)
+                             : nil_value(self->known_),
+                    std::ranges::contains(lambda.specials, parameter.supplied));
+            });
+        if (!bound.has_value()) {
+            self->complete(outcome{bound.error()});
+            return;
+        }
+        state.env.variables = bound.value();
+        ++state.next;
+        self->bind_next(std::move(state));
+    }
+
+    // ceb78089-417c-4b88-8dac-60950f2cae4d
+    constexpr auto operator()(detail::k_assign const &f) const -> void {
+        auto const name = f.name;
+        auto const scope = f.env;
+        bool const special = f.special;
+        self->konts_.pop_back();
+        if (!self->pending_.is_value()) {
+            return;
+        }
+        value const bound = self->pending_.as_value();
+        if (special ||
+            !environment::assign(self->store_, scope.variables, name, bound)) {
+            self->symbols_.set_value(name, bound);
+        }
+        self->complete(outcome{bound});
+    }
+    // ceb78089-417c-4b88-8dac-60950f2cae4d end
+
+    constexpr auto operator()(detail::k_dynamic const &f) const -> void {
+        auto const saved = f;
+        self->konts_.pop_back();
+        self->restore_dynamic(saved);
+    }
+    constexpr auto operator()(detail::k_defvar const &f) const -> void {
+        auto const name = f.name;
+        self->konts_.pop_back();
+        if (self->pending_.is_value()) {
+            self->symbols_.set_value(name, self->pending_.as_value());
+            self->complete(outcome{symbol_value(name)});
+        }
+    }
+
     constexpr auto operator()(detail::k_block const &f) const -> void {
-        symbol::symbol_id const name = f.name;
+        int const activation = f.activation;
         self->konts_.pop_back();
         if (self->pending_.is_unwind() &&
-            self->pending_.as_unwind().target == name) {
+            self->pending_.as_unwind().activation == activation) {
             // Aimed at this block: the unwind lands and becomes a value.
             self->complete(outcome{self->pending_.as_unwind().payload});
         }
@@ -468,11 +672,12 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
 
     constexpr auto operator()(detail::k_return_from const &f) const -> void {
         symbol::symbol_id const name = f.name;
+        int const activation = f.activation;
         self->konts_.pop_back();
         if (!self->pending_.is_value()) {
             return;
         }
-        self->complete(outcome{unwind{name, self->pending_.as_value()}});
+        self->leave_block(name, activation, self->pending_.as_value());
     }
 
     constexpr auto operator()(detail::k_protect &f) const -> void {
@@ -498,10 +703,243 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
 };
 
 template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::leaf_visitor::operator()(
+    core::core_function leaf) const -> outcome {
+    return to_outcome(foundation::fmap(
+        [](function_binding const &target) {
+            return value{value_function{target}};
+        },
+        self->lookup_function(leaf.id)));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::branch_visitor::operator()(
+    core::core_invoke) const -> void {
+    self->evaluate_subforms(node, branch);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::branch_visitor::operator()(
+    core::core_lambda const &) const -> void {
+    self->complete(to_outcome(foundation::fmap(
+        [](closure_ref ref) { return value{value_function{ref}}; },
+        self->store_.make_closure(node, self->env_.variables,
+                                  self->env_.blocks))));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::branch_visitor::operator()(
+    core::core_block tag) const -> void {
+    int const activation = self->next_activation_++;
+    auto const extended =
+        environment::extend(self->store_, self->env_.blocks, tag.name,
+                            value{value_fixnum{activation}});
+    if (!extended.has_value()) {
+        self->complete(outcome{extended.error()});
+        return;
+    }
+    if (self->push(frame{detail::k_block{tag.name, activation}})) {
+        self->evaluate_body(
+            node, branch,
+            detail::lexical_scope{self->env_.variables, extended.value()});
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::branch_visitor::operator()(
+    core::core_return_from tag) const -> void {
+    auto const binding =
+        environment::lookup(self->store_, self->env_.blocks, tag.name);
+    int const activation =
+        binding ? std::get<value_fixnum>(*binding).value : -1;
+    if (branch.children.empty()) {
+        self->leave_block(tag.name, activation, nil_value(self->known_));
+        return;
+    }
+    if (self->push(frame{detail::k_return_from{tag.name, activation}})) {
+        self->go_to(branch.children[0], self->env_);
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::combine_visitor::operator()(
+    core::core_invoke tag) const -> void {
+    if (args.empty()) {
+        self->malformed();
+        return;
+    }
+    auto const collected =
+        tag.callee_last
+            ? self->collect_arguments(args | std::views::take(args.size() - 1))
+            : self->collect_arguments(args | std::views::drop(1));
+    if (!collected.has_value()) {
+        self->complete(outcome{collected.error()});
+        return;
+    }
+    self->call_designator(args[tag.callee_last ? args.size() - 1 : 0],
+                          collected.value());
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::lookup_function(
+    symbol::symbol_id name) const -> foundation::result<function_binding> {
+    auto const &slot = symbols_.function(name);
+    if (!slot) {
+        return foundation::parse_error{{}, "undefined function"};
+    }
+    return *slot;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::resolve_designator(
+    value const &designator) const -> foundation::result<function_binding> {
+    if (auto const *function = std::get_if<value_function>(&designator)) {
+        return function->target;
+    }
+    if (auto const *symbol = std::get_if<value_symbol>(&designator)) {
+        return lookup_function(symbol->id);
+    }
+    return foundation::parse_error{{},
+                                   "argument must be a function designator"};
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::schedule_call(function_binding target,
+                                                      arg_list args) -> void {
+    if (args.size() > Limits.call_args) {
+        complete(outcome{
+            foundation::parse_error{{}, "too many arguments in one call"}});
+        return;
+    }
+    control_ = -1;
+    call_ = invocation{std::move(target), std::move(args)};
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::call_designator(value const &designator,
+                                                        arg_list args) -> void {
+    auto const target = resolve_designator(designator);
+    if (!target.has_value()) {
+        complete(outcome{target.error()});
+        return;
+    }
+    schedule_call(target.value(), std::move(args));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::collect_arguments(
+    auto const &range) const -> foundation::result<arg_list> {
+    return foundation::fold_left_short(
+        range, arg_list{},
+        [](arg_list collected,
+           value const &argument) -> foundation::result<arg_list> {
+            if (collected.size() >= Limits.call_args) {
+                return foundation::parse_error{
+                    {}, "too many arguments in one call"};
+            }
+            collected.push_back(argument);
+            return collected;
+        });
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::spread_arguments(
+    arg_list const &args) const -> foundation::result<arg_list> {
+    struct spread {
+        arg_list collected;
+        value tail;
+    };
+    return foundation::and_then(
+        collect_arguments(args | std::views::drop(1) |
+                          std::views::take(args.size() - 2)),
+        [this, &args](arg_list prefix) -> foundation::result<arg_list> {
+            value const tail = args[args.size() - 1];
+            return foundation::and_then(
+                foundation::fold_left_short(
+                    store_.list(tail), spread{std::move(prefix), tail},
+                    [this](spread state,
+                           value const &element) -> foundation::result<spread> {
+                        if (state.collected.size() >= Limits.call_args) {
+                            return foundation::parse_error{
+                                {}, "too many arguments in one call"};
+                        }
+                        state.collected.push_back(element);
+                        state.tail = store_.cell(as_cons(state.tail)).cdr;
+                        return state;
+                    }),
+                [this](spread const &state) -> foundation::result<arg_list> {
+                    if (!is_false(state.tail, known_)) {
+                        return foundation::parse_error{
+                            {}, "apply requires a proper final list"};
+                    }
+                    return state.collected;
+                });
+        });
+}
+
+// 95fa9c36-2d2e-42ea-8f72-41c1ff12dde0
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
+                                               arg_list const &args) -> void {
+    auto const *op = std::get_if<builtin_op>(&target);
+    if (op == nullptr) {
+        enter_closure(std::get<closure_ref>(target), args);
+        return;
+    }
+    if (*op == builtin_op::gensym) {
+        complete(to_outcome(make_gensym(args, store_, symbols_)));
+        return;
+    }
+    if (*op != builtin_op::funcall && *op != builtin_op::apply) {
+        complete(apply_builtin(*op, args, store_, known_));
+        return;
+    }
+    int const minimum = *op == builtin_op::apply ? 2 : 1;
+    if (args.size() < minimum) {
+        complete(
+            outcome{foundation::parse_error{{}, "wrong number of arguments"}});
+        return;
+    }
+    auto const collected = *op == builtin_op::apply
+                               ? spread_arguments(args)
+                               : collect_arguments(args | std::views::drop(1));
+    if (!collected.has_value()) {
+        complete(outcome{collected.error()});
+        return;
+    }
+    call_designator(args[0], collected.value());
+}
+
+// 95fa9c36-2d2e-42ea-8f72-41c1ff12dde0 end
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::leave_block(
+    symbol::symbol_id name, int activation, value payload) -> void {
+    if (activation >= 0 &&
+        !std::ranges::any_of(konts_, [activation](frame const &f) {
+            auto const *block = std::get_if<detail::k_block>(&f);
+            return block != nullptr && block->activation == activation;
+        })) {
+        complete(outcome{foundation::parse_error{
+            {}, "return-from: block has already exited"}});
+        return;
+    }
+    complete(outcome{unwind{name, std::move(payload), activation}});
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
 constexpr machine<Limits, CoreTree, SymbolTable>::machine(
     CoreTree const &program, SymbolTable &symbols, standard_symbols known)
     : program_{program}, symbols_{symbols}, known_{known},
-      env_{nil_value(known)}, pending_{nil_value(known)} {}
+      env_{nil_value(known), nil_value(known)}, pending_{nil_value(known)} {}
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::store() const
@@ -510,16 +948,21 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::store() const
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::store() -> heap_type & {
+    return store_;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::complete(outcome o)
     -> void {
     control_ = -1;
+    call_.reset();
     pending_ = std::move(o);
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
-constexpr auto machine<Limits, CoreTree, SymbolTable>::go_to(int node,
-                                                             value env)
-    -> void {
+constexpr auto machine<Limits, CoreTree, SymbolTable>::go_to(
+    int node, detail::lexical_scope env) -> void {
     control_ = node;
     env_ = std::move(env);
 }
@@ -538,6 +981,12 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::push(frame f) -> bool {
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::step()
     -> foundation::step_status {
+    if (call_) {
+        invocation const next = std::move(*call_);
+        call_.reset();
+        invoke(next.target, next.args);
+        return foundation::step_status::running;
+    }
     if (control_ >= 0) {
         evaluate();
         return foundation::step_status::running;
@@ -569,6 +1018,13 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::resume() -> void {
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::evaluate_subforms(
     int node, branch_type const &branch) -> void {
+    int const callee =
+        std::holds_alternative<core::core_invoke>(branch.tag) ? 1 : 0;
+    if (branch.children.size() > Limits.call_args + callee) {
+        complete(outcome{
+            foundation::parse_error{{}, "too many arguments in one call"}});
+        return;
+    }
     if (branch.children.empty()) {
         combine(node, arg_list{});
         return;
@@ -580,7 +1036,7 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::evaluate_subforms(
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::evaluate_body(
-    int node, branch_type const &branch, value env) -> void {
+    int node, branch_type const &branch, detail::lexical_scope env) -> void {
     if (branch.children.empty()) {
         complete(outcome{nil_value(known_)});
         return;
@@ -608,19 +1064,12 @@ machine<Limits, CoreTree, SymbolTable>::combine(int node, arg_list const &args)
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::call_function(
     symbol::symbol_id callee, arg_list const &args) -> void {
-    auto const &slot = symbols_.function(callee);
-    if (!slot) {
-        // DIV-0009's failure mode, and where it is now impossible: this
-        // lookup happens per call, so a function being defined is already
-        // in its own slot by the time its body runs.
-        complete(outcome{foundation::parse_error{{}, "undefined function"}});
+    auto const target = lookup_function(callee);
+    if (!target.has_value()) {
+        complete(outcome{target.error()});
         return;
     }
-    if (auto const *op = std::get_if<builtin_op>(&*slot)) {
-        complete(apply_builtin(*op, args, store_, known_));
-        return;
-    }
-    enter_closure(std::get<closure_ref>(*slot), args);
+    schedule_call(target.value(), args);
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
@@ -634,48 +1083,244 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::enter_closure(
             foundation::parse_error{{}, "malformed function definition"}});
         return;
     }
-    if (lambda->params.size() != args.size()) {
+    if (args.size() < lambda->params.size() ||
+        (!lambda->rest.valid() && !lambda->has_key &&
+         args.size() > lambda->params.size() + lambda->optional_count)) {
         complete(
             outcome{foundation::parse_error{{}, "wrong number of arguments"}});
         return;
     }
-    auto const bound = bind_parameters(lambda->params, args, entered.env);
+    auto const bound =
+        bind_parameters(lambda->params, args, entered.env, *lambda);
     if (!bound.has_value()) {
         complete(outcome{bound.error()});
         return;
     }
-    // No frame: the body's value is the call's value, so whatever frame is
-    // already underneath continues with its own environment. Entering a
-    // function therefore costs no continuation frame of its own. It is not
-    // yet a tail call in the usual sense, because the implicit `block` a
-    // `defun` body sits in does push one and cannot pop it until the body
-    // finishes — a self-call in tail position costs one frame per call
-    // rather than none.
-    go_to(definition.children[0], bound.value());
+    bind_next(k_params{entered.lambda_node,
+                       detail::lexical_scope{bound.value(), entered.blocks},
+                       args, 0});
 }
 // 7fb628ca-8a1d-4af4-ac88-3a05726e237f end
+
+// 485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b
+// 1823f249-cc21-4e8d-b9f3-6da0c78da9e2
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::find_keyword(
+    arg_list const &args, int first, symbol::symbol_id keyword) const
+    -> std::optional<value> {
+    auto const pairs = args | std::views::drop(first) | std::views::chunk(2);
+    auto const found = std::ranges::find_if(pairs, [&](auto const &pair) {
+        return is_symbol(*pair.begin(), keyword);
+    });
+    if (found == pairs.end()) {
+        return std::nullopt;
+    }
+    auto const pair = *found;
+    return *std::next(pair.begin());
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::validate_keywords(
+    core::core_lambda const &lambda, arg_list const &args) const
+    -> foundation::result<bool> {
+    if (!lambda.has_key) {
+        return true;
+    }
+    int const first =
+        std::min(args.size(), lambda.params.size() + lambda.optional_count);
+    if ((args.size() - first) % 2 != 0) {
+        return foundation::parse_error{{}, "odd number of keyword arguments"};
+    }
+    auto const allow_id = symbols_.find(":ALLOW-OTHER-KEYS");
+    auto const allowed = allow_id ? find_keyword(args, first, *allow_id)
+                                  : std::optional<value>{};
+    if (lambda.allow_other_keys || (allowed && !is_false(*allowed, known_))) {
+        return true;
+    }
+    auto const pairs = args | std::views::drop(first) | std::views::chunk(2);
+    bool const recognized = std::ranges::all_of(pairs, [&](auto const &pair) {
+        auto const &name = *pair.begin();
+        return (allow_id && is_symbol(name, *allow_id)) ||
+               std::ranges::any_of(lambda.bindings, [&](auto const &parameter) {
+                   return parameter.kind == core::parameter_kind::keyword &&
+                          is_symbol(name, parameter.keyword);
+               });
+    });
+    if (!recognized) {
+        return foundation::parse_error{{}, "unrecognized keyword argument"};
+    }
+    return true;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::parameter_argument(
+    k_params const &state, core::lambda_parameter const &parameter) const
+    -> std::optional<value> {
+    auto const &lambda =
+        std::get<core::core_lambda>(program_.branch(state.node).tag);
+    if (parameter.kind == core::parameter_kind::optional) {
+        int const index = lambda.params.size() + state.next;
+        return index < state.args.size()
+                   ? std::optional<value>{state.args[index]}
+                   : std::nullopt;
+    }
+    if (parameter.kind == core::parameter_kind::keyword) {
+        return find_keyword(state.args,
+                            lambda.params.size() + lambda.optional_count,
+                            parameter.keyword);
+    }
+    return std::nullopt;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_argument_tail(
+    k_params const &state) -> foundation::result<value> {
+    auto const &lambda =
+        std::get<core::core_lambda>(program_.branch(state.node).tag);
+    return foundation::and_then(
+        validate_keywords(lambda, state.args),
+        [&](bool) -> foundation::result<value> {
+            if (!lambda.rest.valid()) {
+                return state.env.variables;
+            }
+            auto const rest = foundation::fold_left_short(
+                state.args |
+                    std::views::drop(lambda.params.size() +
+                                     lambda.optional_count) |
+                    std::views::reverse,
+                nil_value(known_), [this](value tail, value const &head) {
+                    return store_.cons(head, std::move(tail));
+                });
+            return foundation::and_then(rest, [&](value const &list) {
+                return bind_variable(
+                    state.env.variables, lambda.rest, list,
+                    std::ranges::contains(lambda.specials, lambda.rest));
+            });
+        });
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_next(k_params state)
+    -> void {
+    auto const &definition = program_.branch(state.node);
+    auto const &lambda = std::get<core::core_lambda>(definition.tag);
+    if (!state.tail_bound && state.next >= lambda.optional_count) {
+        auto const scope = bind_argument_tail(state);
+        if (!scope.has_value()) {
+            complete(outcome{scope.error()});
+            return;
+        }
+        state.env.variables = scope.value();
+        state.tail_bound = true;
+    }
+    if (state.next < lambda.bindings.size()) {
+        auto const &parameter = lambda.bindings[state.next];
+        if (parameter.initializer < -1 ||
+            parameter.initializer >= definition.children.size() - 1) {
+            malformed();
+            return;
+        }
+        auto const supplied = parameter_argument(state, parameter);
+        if (!push(frame{state})) {
+            return;
+        }
+        if (supplied) {
+            complete(outcome{*supplied});
+        } else if (parameter.initializer >= 0) {
+            go_to(definition.children[parameter.initializer], state.env);
+        } else {
+            complete(outcome{nil_value(known_)});
+        }
+        return;
+    }
+    go_to(definition.children[definition.children.size() - 1], state.env);
+}
+// 1823f249-cc21-4e8d-b9f3-6da0c78da9e2 end
+// 485a81ed-5f4c-43a1-9d7a-b29e8ec4a95b end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_parameters(
     foundation::static_vector<symbol::symbol_id, core::max_lambda_params> const
         &params,
-    arg_list const &args, value env) -> foundation::result<value> {
+    arg_list const &args, value env, core::core_lambda const &lambda)
+    -> foundation::result<value> {
     return foundation::fold_left_short(
         std::views::zip(params, args), std::move(env),
-        [this](value scope, auto const &binding) {
+        [this, &lambda](value scope, auto const &binding) {
             auto const &[name, bound] = binding;
-            return environment::extend(store_, scope, name, bound);
+            return bind_variable(scope, name, bound,
+                                 std::ranges::contains(lambda.specials, name));
         });
+}
+
+// ebf5ab4f-2564-4243-8b06-4fdeba63e416
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_variable(
+    value env, symbol::symbol_id name, value bound, bool special)
+    -> foundation::result<value> {
+    if (!special) {
+        return environment::extend(store_, env, name, bound);
+    }
+    if (!push(frame{detail::k_dynamic{name, symbols_.value(name)}})) {
+        return foundation::parse_error{{}, "control stack overflow"};
+    }
+    symbols_.set_value(name, std::move(bound));
+    return env;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::restore_dynamic(
+    detail::k_dynamic const &binding) -> void {
+    if (binding.previous) {
+        symbols_.set_value(binding.name, *binding.previous);
+    } else {
+        symbols_.clear_value(binding.name);
+    }
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::run(int root)
     -> outcome {
     control_ = root;
-    env_ = nil_value(known_);
+    env_ = detail::lexical_scope{nil_value(known_), nil_value(known_)};
+    konts_ = {};
+    call_.reset();
     pending_ = outcome{nil_value(known_)};
+    return drive();
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::call(
+    function_binding target, std::span<value const> args) -> outcome {
+    control_ = -1;
+    env_ = detail::lexical_scope{nil_value(known_), nil_value(known_)};
+    konts_ = {};
+    call_.reset();
+    pending_ = outcome{nil_value(known_)};
+    auto const collected = collect_arguments(args);
+    if (!collected.has_value()) {
+        return outcome{collected.error()};
+    }
+    schedule_call(std::move(target), collected.value());
+    return drive();
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::drive() -> outcome {
     auto const steps = foundation::trampoline(
         *this, Limits.steps, [](machine &m) { return m.step(); });
+    // A budget failure halts before pending continuations can restore bindings.
+    // Restore those frames from the inside out without running more Lisp code.
+    if (!steps.has_value()) {
+        std::ranges::for_each(
+            konts_ | std::views::reverse, [this](frame const &f) {
+                if (auto const *binding = std::get_if<detail::k_dynamic>(&f)) {
+                    restore_dynamic(*binding);
+                }
+            });
+        konts_ = {};
+        call_.reset();
+    }
     // The trampoline's success value is a step count, which says only that
     // the machine halted; what the program produced is in pending_.
     // Substituting one for the other is a map over the effect, and widening
@@ -684,6 +1329,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::run(int root)
     return to_outcome(
         foundation::fmap([this](int) { return pending_; }, steps));
 }
+
+// ebf5ab4f-2564-4243-8b06-4fdeba63e416 end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::run() -> outcome {

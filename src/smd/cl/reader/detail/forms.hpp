@@ -108,7 +108,9 @@ template <class Ctx>
                                             foundation::source_pos where)
     -> foundation::result<parse_state<int>> {
     typename Ctx::child_list children;
-    auto const step = [&children](cursor c, reader_context auto &rc)
+    bool tail_read = false;
+    auto const step = [&children, &kind, &tail_read](cursor c,
+                                                     reader_context auto &rc)
         -> foundation::result<parse_state<std::optional<int>>> {
         c = skip_intertoken_space(c, rc.table);
         if (c.empty()) {
@@ -117,6 +119,38 @@ template <class Ctx>
         if (rc.table.macro_of(c.peek()) == macro_kind::right_paren) {
             return parse_state<std::optional<int>>{std::nullopt, c.bump()};
         }
+        if (tail_read) {
+            return foundation::parse_error{c.position(),
+                                           "expected ')' after dotted tail"};
+        }
+        // 8aabe5dd-401e-4c52-ae9e-07f21a7c763c
+        if (c.peek() == '.') {
+            auto const token = scan_token(c, rc.table);
+            if (token.has_value() && !token.value().value.has_escape &&
+                token.value().value.view() == ".") {
+                if (kind != datum_branch::list || children.empty()) {
+                    return foundation::parse_error{c.position(),
+                                                   "misplaced consing dot"};
+                }
+                auto const after =
+                    skip_intertoken_space(token.value().rest, rc.table);
+                return and_then(
+                    read_node(after, rc),
+                    [&](parse_state<int> const &tail)
+                        -> foundation::result<parse_state<std::optional<int>>> {
+                        if (children.size() == children.capacity()) {
+                            return foundation::parse_error{after.position(),
+                                                           "too many elements"};
+                        }
+                        children.push_back(tail.value);
+                        kind = datum_branch::dotted_list;
+                        tail_read = true;
+                        return parse_state<std::optional<int>>{tail.value,
+                                                               tail.rest};
+                    });
+            }
+        }
+        // 8aabe5dd-401e-4c52-ae9e-07f21a7c763c end
         // Read one element and record it: two steps, the second taking the
         // first's output, which is a bind. Running out of room is one more
         // way reading an element fails, so the check belongs inside the

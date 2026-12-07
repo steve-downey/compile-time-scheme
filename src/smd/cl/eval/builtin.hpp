@@ -15,8 +15,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <ranges>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -31,24 +35,28 @@ namespace smd::cl::eval {
 /// why redefining one is not a language question the evaluator has to
 /// answer: `(defun car ...)` overwrites the slot like any other.
 enum class builtin_op : unsigned char {
-    car,           ///< `(car list)`
-    cdr,           ///< `(cdr list)`
-    cons,          ///< `(cons car cdr)`
-    list,          ///< `(list object...)`
-    null,          ///< `(null object)`
-    not_,          ///< `(not object)`, the same test as `null`
-    eq,            ///< `(eq a b)`
-    eql,           ///< `(eql a b)`
-    atom,          ///< `(atom object)`
-    consp,         ///< `(consp object)`
-    symbolp,       ///< `(symbolp object)`
-    length,        ///< `(length list)`
-    add,           ///< `(+ number...)`
-    subtract,      ///< `(- number number...)`
-    multiply,      ///< `(* number...)`
+    car,      ///< `(car list)`
+    cdr,      ///< `(cdr list)`
+    cons,     ///< `(cons car cdr)`
+    append,   ///< Copies proper prefixes; final argument may be any object.
+    gensym,   ///< Uses the symbol table and dynamic counter in the machine.
+    list,     ///< `(list object...)`
+    null,     ///< `(null object)`
+    not_,     ///< `(not object)`, the same test as `null`
+    eq,       ///< `(eq a b)`
+    eql,      ///< `(eql a b)`
+    atom,     ///< `(atom object)`
+    consp,    ///< `(consp object)`
+    symbolp,  ///< `(symbolp object)`
+    length,   ///< `(length list)`
+    add,      ///< `(+ number...)`
+    subtract, ///< `(- number number...)`
+    multiply, ///< `(* number...)`
     numeric_equal, ///< `(= number...)`
     less,          ///< `(< number...)`
-    greater        ///< `(> number...)`
+    greater,       ///< `(> number...)`
+    funcall,       ///< Invoked by the machine, without C++ recursion.
+    apply          ///< Spreads a proper list and schedules another call.
 };
 
 /// One builtin's ANSI name, spelled as the reader's `:upcase` read case
@@ -65,49 +73,34 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 18> builtins{{
-    {"CAR", builtin_op::car},
-    {"CDR", builtin_op::cdr},
-    {"CONS", builtin_op::cons},
-    {"LIST", builtin_op::list},
-    {"NULL", builtin_op::null},
-    {"NOT", builtin_op::not_},
-    {"EQ", builtin_op::eq},
-    {"EQL", builtin_op::eql},
-    {"ATOM", builtin_op::atom},
-    {"CONSP", builtin_op::consp},
-    {"SYMBOLP", builtin_op::symbolp},
-    {"LENGTH", builtin_op::length},
-    {"+", builtin_op::add},
-    {"-", builtin_op::subtract},
-    {"*", builtin_op::multiply},
-    {"=", builtin_op::numeric_equal},
-    {"<", builtin_op::less},
-    {">", builtin_op::greater},
+inline constexpr std::array<builtin_entry, 22> builtins{{
+    {"APPEND", builtin_op::append},   {"GENSYM", builtin_op::gensym},
+    {"FUNCALL", builtin_op::funcall}, {"APPLY", builtin_op::apply},
+    {"CAR", builtin_op::car},         {"CDR", builtin_op::cdr},
+    {"CONS", builtin_op::cons},       {"LIST", builtin_op::list},
+    {"NULL", builtin_op::null},       {"NOT", builtin_op::not_},
+    {"EQ", builtin_op::eq},           {"EQL", builtin_op::eql},
+    {"ATOM", builtin_op::atom},       {"CONSP", builtin_op::consp},
+    {"SYMBOLP", builtin_op::symbolp}, {"LENGTH", builtin_op::length},
+    {"+", builtin_op::add},           {"-", builtin_op::subtract},
+    {"*", builtin_op::multiply},      {"=", builtin_op::numeric_equal},
+    {"<", builtin_op::less},          {">", builtin_op::greater},
 }};
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10 end
-
-/// What a symbol's function slot holds (decision D12): a function the
-/// evaluator implements, or one the program defined.
-///
-/// The slot is what makes recursion work and what makes a builtin
-/// redefinable, and it is one slot either way — the call path asks the
-/// symbol, not a table of special names.
-using function_binding = std::variant<builtin_op, closure_ref>;
 
 /// The symbol table a running program resolves names against: a @ref value
 /// in the value slot, a @ref function_binding in the function slot.
 ///
-/// The macro slot holds @c std::monostate, which is the honest type for
-/// "there is no macroexpander yet" — a placeholder that can hold nothing is
-/// better than a placeholder that can hold the wrong thing.
+/// The macro slot holds the closure DEFMACRO made: an ordinary function of
+/// the whole form and an expansion environment, called by the expander
+/// through @ref machine::call. Its handle names the program's heap, which is
+/// why the symbol table and the heap share an owner.
 ///
 /// @tparam MaxSymbols   Maximum entries.
 /// @tparam MaxNameChars Maximum total characters across all names.
 template <int MaxSymbols, int MaxNameChars>
-using symbol_table =
-    symbol::symbol_table<value, function_binding, std::monostate, MaxSymbols,
-                         MaxNameChars>;
+using symbol_table = symbol::symbol_table<value, function_binding, closure_ref,
+                                          MaxSymbols, MaxNameChars>;
 
 // feb024b9-0150-4cda-a395-00cdf2d2474c
 /// Interns `NIL`, `T` and every builtin's name into @p symbols, and puts
@@ -124,6 +117,12 @@ using symbol_table =
 template <class SymbolTable>
 [[nodiscard]] constexpr auto install_builtins(SymbolTable &symbols)
     -> foundation::result<standard_symbols> {
+    auto const counter = symbol::intern_checked(symbols, "*GENSYM-COUNTER*");
+    if (!counter.has_value())
+        return counter.error();
+    symbols.proclaim_special(counter.value());
+    if (!symbols.value(counter.value()))
+        symbols.set_value(counter.value(), value{value_fixnum{0}});
     return foundation::and_then(
         symbol::intern_checked(symbols, "NIL"),
         [&symbols](symbol::symbol_id nil) {
@@ -148,6 +147,14 @@ template <class SymbolTable>
         });
 }
 // feb024b9-0150-4cda-a395-00cdf2d2474c end
+
+/// ANSI GENSYM: no argument, string prefix, or nonnegative fixnum suffix.
+/// The implicit suffix uses and increments the dynamically bound counter.
+/// Bignum counters are diagnosed until the numeric tower is executable.
+template <class Args, class Heap, class Symbols>
+[[nodiscard]] constexpr auto make_gensym(Args const &args, Heap const &store,
+                                         Symbols &symbols)
+    -> foundation::result<value>;
 
 namespace detail {
 
@@ -258,6 +265,69 @@ template <class Args>
 
 } // namespace detail
 
+} // namespace smd::cl::eval
+
+// c70bfa18-d14e-44d8-bd95-a7e5bed07fa1
+template <class Args, class Heap, class Symbols>
+constexpr auto smd::cl::eval::make_gensym(Args const &args, Heap const &store,
+                                          Symbols &symbols)
+    -> foundation::result<value> {
+    if (args.size() > 1)
+        return foundation::parse_error{{},
+                                       "wrong number of arguments to gensym"};
+    std::string_view prefix = "G";
+    bool implicit = true;
+    int suffix = 0;
+    if (!args.empty()) {
+        if (auto const *number = std::get_if<value_fixnum>(&args[0])) {
+            implicit = false;
+            suffix = number->value;
+        } else if (auto const *text = std::get_if<value_string>(&args[0])) {
+            prefix = store.string(text->ref);
+        } else
+            return foundation::parse_error{
+                {}, "gensym argument must be a string or nonnegative integer"};
+    }
+    auto const counter = symbols.find("*GENSYM-COUNTER*");
+    if (implicit) {
+        auto const bound = counter ? symbols.value(*counter) : std::nullopt;
+        auto const *number =
+            bound ? std::get_if<value_fixnum>(&*bound) : nullptr;
+        if (!number || number->value < 0)
+            return foundation::parse_error{
+                {}, "gensym counter must be a nonnegative integer"};
+        suffix = number->value;
+        if (suffix == std::numeric_limits<int>::max())
+            return foundation::parse_error{
+                {}, "gensym counter exceeds fixnum storage"};
+    }
+    if (suffix < 0)
+        return foundation::parse_error{
+            {}, "gensym argument must be a string or nonnegative integer"};
+    std::array<char, 16> digits{};
+    auto const converted =
+        std::to_chars(digits.data(), digits.data() + digits.size(), suffix);
+    int const count = static_cast<int>(converted.ptr - digits.data());
+    if (symbols.size() == symbols.capacity() ||
+        prefix.size() + count >
+            static_cast<std::size_t>(symbols.name_chars_capacity() -
+                                     symbols.name_chars_used())) {
+        return foundation::parse_error{{}, "gensym symbol storage full"};
+    }
+    // The heap limits a string prefix to its own storage; no extra name cap.
+    // Reserve once, using the symbol table's checked pool capacity above.
+    std::string name(prefix);
+    name.append(digits.data(), static_cast<std::size_t>(count));
+    auto const id = symbols.make_uninterned(name);
+    if (implicit)
+        symbols.set_value(*counter, value{value_fixnum{suffix + 1}});
+    return symbol_value(id);
+}
+
+// c70bfa18-d14e-44d8-bd95-a7e5bed07fa1 end
+
+namespace smd::cl::eval {
+
 // 1f9a4b57-2c1d-4a75-9a17-6b8b4b0f2a63
 /// Applies the builtin @p op to @p args.
 ///
@@ -272,6 +342,7 @@ template <class Args>
 /// @param  args  Its arguments, left to right.
 /// @param  store The heap, for the builtins that allocate.
 /// @param  known `NIL` and `T`, resolved.
+
 template <class Heap, class Args>
 [[nodiscard]] constexpr auto apply_builtin(builtin_op op, Args const &args,
                                            Heap &store, standard_symbols known)
@@ -279,6 +350,11 @@ template <class Heap, class Args>
     auto const wrong_arity = foundation::parse_error{
         {}, "wrong number of arguments to a builtin function"};
     switch (op) {
+    case builtin_op::gensym:
+    case builtin_op::funcall:
+    case builtin_op::apply:
+        return foundation::parse_error{{},
+                                       "function requires machine invocation"};
     case builtin_op::car:
         if (!detail::arity_ok(args, 1, 1)) {
             return wrong_arity;
@@ -291,6 +367,35 @@ template <class Heap, class Args>
         }
         return detail::cons_half(store, args[0], known,
                                  [](cons_cell const &c) { return c.cdr; });
+    case builtin_op::append: {
+        if (args.empty())
+            return outcome{symbol_value(known.nil)};
+        // Copy each proper prefix right-to-left, retaining the final cdr.
+        auto const final = args[args.size() - 1];
+        return to_outcome(foundation::fold_left_short(
+            args | std::views::take(args.size() - 1) | std::views::reverse,
+            final,
+            [&](value tail, value const &prefix) -> foundation::result<value> {
+                auto rest = prefix;
+                auto reversed = foundation::fold_left_short(
+                    store.list(prefix), symbol_value(known.nil),
+                    [&](value reversed, value const &element) {
+                        rest = store.cell(as_cons(rest)).cdr;
+                        return store.cons(element, reversed);
+                    });
+                if (!is_false(rest, known))
+                    return foundation::parse_error{
+                        {}, "append requires proper prefix lists"};
+                return foundation::and_then(
+                    reversed, [&](value const &backwards) {
+                        return foundation::fold_left_short(
+                            store.list(backwards), tail,
+                            [&](value result, value const &element) {
+                                return store.cons(element, result);
+                            });
+                    });
+            }));
+    }
     case builtin_op::cons:
         if (!detail::arity_ok(args, 2, 2)) {
             return wrong_arity;
