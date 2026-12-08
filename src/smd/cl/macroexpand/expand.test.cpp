@@ -338,3 +338,39 @@ TEST_CASE("ExpandTest - ClausesAreNotForms") {
     CHECK(offered_calls("(cond (m))") == 0);
     CHECK(offered_calls("(case (m) ((m) (m)))") == 2);
 }
+
+// TAGBODY's tags are the atoms it was written with, so a statement that
+// expands to an atom is kept compound; a tag and a GO operand are not forms.
+static_assert(expands_to("(tagbody (and) a (or x))",
+                         "(TAGBODY (PROGN T) A (PROGN X))"));
+static_assert(expands_to("(tagbody (go (and)) (when a b))",
+                         "(TAGBODY (GO (AND)) (IF A (PROGN B) NIL))"));
+static_assert(expands_to("(tagbody (progn (and)))", "(TAGBODY (PROGN T))"));
+static_assert(expands_to("(tagbody a (f 1) 2)", "(TAGBODY A (F 1) 2)"));
+static_assert(offered_calls("(tagbody m (m) (go (m)) (f (m)))") == 2);
+
+namespace {
+constexpr auto a_user_macro_statement_stays_a_statement() -> bool {
+    auto const expanded = expand_user(
+        "(tagbody (m) 7)", 8,
+        [](wide_tree const &,
+           table &symbols) -> smd::cl::foundation::result<wide_tree> {
+            return smd::cl::reader::read<128, 16>("7", symbols);
+        });
+    if (!expanded.has_value()) {
+        return false;
+    }
+    auto const &tree = expanded.value();
+    auto const &body = tree.branch(tree.root()).children;
+    return tree.is_children_before_parent() && body.size() == 3 &&
+           !tree.is_leaf(body[1]) && tree.is_leaf(body[2]);
+}
+} // namespace
+static_assert(a_user_macro_statement_stays_a_statement());
+
+TEST_CASE("ExpandTest - TagbodyStatements") {
+    CHECK(expands_to("(tagbody (and) a (or x))",
+                     "(TAGBODY (PROGN T) A (PROGN X))"));
+    CHECK(offered_calls("(tagbody m (m) (go (m)) (f (m)))") == 2);
+    CHECK(a_user_macro_statement_stays_a_statement());
+}

@@ -68,3 +68,11 @@ Closed when there is a condition system with handlers that run *before* the
 stack unwinds -- i.e. when signaling can be a call rather than a return -- at
 which point an uncaught `throw` can signal `control-error` in place and leave
 intervening cleanups untouched unless a handler transfers control.
+
+## 2026-12-08 — nonlocal-control disposition
+
+`cl` keeps this scope decision: a throw with no matching catch is a diagnosed error, and cleanups run as the error leaves the program.
+SBCL 2.6.0 signals the error in place.
+A `handler-bind` handler there sees that cleanups have not yet run, and a `handler-case` that takes the error runs them on the way out.
+`cl` has no handlers, so a program in it cannot observe the state between the two.
+The record stays open for the conditions lane.

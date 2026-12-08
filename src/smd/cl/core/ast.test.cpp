@@ -138,6 +138,16 @@ constexpr auto the_control_tags_are_comparable_values() -> bool {
            core_lambda{} == core_lambda{};
 }
 
+// A tagbody is named like a block but is not one: it continues after it
+// catches an exit.
+constexpr auto a_tagbody_is_not_a_block() -> bool {
+    using namespace smd::cl::core;
+    return core_tagbody{symbol_id{1}} == core_tagbody{symbol_id{1}} &&
+           !(core_tag{core_tagbody{symbol_id{1}}} ==
+             core_tag{core_block{symbol_id{1}}}) &&
+           !(core_tag{core_catch{}} == core_tag{core_throw{}});
+}
+
 // A block and a return-from that name the same symbol are still different
 // tags: one is where an unwind lands, the other is where it starts. That
 // distinction is why the two ids being equal does not make the tags equal.
@@ -251,6 +261,7 @@ static_assert(a_quoted_symbol_is_not_a_variable());
 static_assert(a_string_leaf_owns_its_characters());
 static_assert(quoted_data_composes());
 static_assert(the_control_tags_are_comparable_values());
+static_assert(a_tagbody_is_not_a_block());
 static_assert(naming_a_block_is_not_leaving_it());
 static_assert(a_lambda_carries_its_parameters());
 static_assert(a_definition_nests_three_tags());
@@ -271,6 +282,7 @@ TEST_CASE("AstTest - QuotedDataComposes") { CHECK(quoted_data_composes()); }
 
 TEST_CASE("AstTest - ControlTags") {
     CHECK(the_control_tags_are_comparable_values());
+    CHECK(a_tagbody_is_not_a_block());
     CHECK(naming_a_block_is_not_leaving_it());
     CHECK(a_lambda_carries_its_parameters());
     CHECK(a_definition_nests_three_tags());

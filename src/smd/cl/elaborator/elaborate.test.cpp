@@ -465,6 +465,40 @@ constexpr auto unwind_protect_is_protected_form_then_cleanups() -> bool {
            fails("(unwind-protect)");
 }
 
+// GO is an exit to its TAGBODY carrying the ordinal of the statement after
+// the tag. Tags emit nothing, so a trailing tag's ordinal is one past the last.
+constexpr auto go_is_an_exit_to_its_tagbody() -> bool {
+    using smd::cl::core::core_tagbody;
+    auto const r = elaborated("(tagbody (go end) a (f) end)");
+    if (!r.has_value()) {
+        return false;
+    }
+    auto const &tree = r.value();
+    auto const &root = tree.branch(tree.root());
+    if (!std::holds_alternative<core_tagbody>(root.tag) ||
+        root.children.size() != 2) {
+        return false;
+    }
+    auto const &exit = tree.branch(root.children[0]);
+    auto const name = std::get<core_tagbody>(root.tag).name;
+    return name.valid() && tree.is_children_before_parent() &&
+           std::holds_alternative<core_return_from>(exit.tag) &&
+           std::get<core_return_from>(exit.tag).name == name &&
+           std::get<smd::cl::core::core_fixnum>(tree.leaf(exit.children[0]))
+                   .value == 2;
+}
+
+constexpr auto a_go_needs_a_visible_tag() -> bool {
+    return fails("(go a)") && fails("(tagbody (go b) a)") &&
+           fails("(tagbody (tagbody a) (go a))") && fails("(tagbody a a)") &&
+           fails("(tagbody '(tagbody a) (go a))") &&
+           fails("(tagbody (go) a)") && fails("(tagbody (go 'a) a)") &&
+           fails("(catch)") && fails("(throw 1)") && fails("(throw 1 2 3)") &&
+           elaborated("(tagbody (tagbody (go a)) a)").has_value() &&
+           elaborated("(tagbody (lambda () (go 1)) 1)").has_value() &&
+           elaborated("(tagbody (go nil) ())").has_value();
+}
+
 // A special operator is only special because a symbol named it. Shadowing is
 // not attempted here, but a name the source never mentions is not resolved
 // at all, which is why recognition costs nothing per form.
@@ -552,6 +586,8 @@ static_assert(blocks_carry_their_name_in_the_tag());
 static_assert(return_from_takes_an_optional_value());
 static_assert(malformed_exits_are_diagnosed());
 static_assert(any_symbol_names_a_block());
+static_assert(go_is_an_exit_to_its_tagbody());
+static_assert(a_go_needs_a_visible_tag());
 static_assert(unwind_protect_is_protected_form_then_cleanups());
 static_assert(an_unmentioned_operator_is_not_resolved());
 static_assert(several_forms_share_one_arena());
@@ -604,6 +640,8 @@ TEST_CASE("ElaborateTest - NonLocalExit") {
     CHECK(return_from_takes_an_optional_value());
     CHECK(malformed_exits_are_diagnosed());
     CHECK(any_symbol_names_a_block());
+    CHECK(go_is_an_exit_to_its_tagbody());
+    CHECK(a_go_needs_a_visible_tag());
     CHECK(unwind_protect_is_protected_form_then_cleanups());
 }
 

@@ -298,9 +298,24 @@ TEST_CASE("CorpusTest - ExpansionLeavesMacroFreeProgramsUnchanged") {
         std::span<corpus::corpus_case const>{corpus::host_conditionals},
         std::span<corpus::corpus_case const>{corpus::backquote_gensym},
         std::span<corpus::corpus_case const>{corpus::macro_functions},
-        std::span<corpus::corpus_case const>{corpus::macro_integration}};
+        std::span<corpus::corpus_case const>{corpus::macro_integration},
+        std::span<corpus::corpus_case const>{corpus::nonlocal_control}};
     int const checked = std::ranges::fold_left(
         tables | std::views::transform(check_unchanged), 0, std::plus<>{});
     INFO("macro-free forms checked: " << checked);
     CHECK(checked > 300);
+}
+
+static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
+    return (verified_base_case<smd::cl::conformance::nonlocal_control, I> &&
+            ...);
+}(std::make_index_sequence<smd::cl::conformance::nonlocal_control.size()>{}));
+
+TEST_CASE("CorpusTest - NonlocalControl") {
+    std::ranges::for_each(smd::cl::conformance::nonlocal_control,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
 }

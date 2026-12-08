@@ -59,3 +59,11 @@ Appended, not edited in place, per the append-only rule for these docs.
 Diagnosed rather than silent, but ANSI-nonconforming, and this doc records a second consequence that is not merely a conformance gap: a `block` inside a `tagbody` loop grows the ambient environment by one binding per iteration until `MaxBindings` trips.
 The truncation operation it says `static_vector` lacks is now an ordinary change under D11.
 `EvalDirectTest - SameNamedInnerScopeShadowsForTheRestOfTheBody` pins this and must not be carried forward.
+
+## 2026-12-08 — nonlocal-control disposition
+
+In `cl` a block and a tagbody bind their exit point in a lexical environment that covers only their own body, so the outer name is visible again when the inner form ends.
+A loop built from GO reuses its tagbody's frame and binding, so neither grows with the number of transfers.
+An inner form entered on each iteration still allocates its own binding, because the heap reclaims nothing.
+The witnesses are the `tagbody.shadow-ends`, `block.shadow-ends` and `tagbody.long-loop` cases of the nonlocal-control corpus.
+The record is closed for `cl`.

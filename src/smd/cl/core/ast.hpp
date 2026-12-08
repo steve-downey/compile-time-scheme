@@ -311,6 +311,38 @@ struct core_unwind_protect {
         -> bool = default;
 };
 
+/// Establishes a dynamic exit point; children are the tag form and the body.
+///
+/// A @ref core_block cannot express it: the tag is a value computed on entry,
+/// and a throw finds the exit point among the active continuations rather
+/// than in the lexical scope.
+struct core_catch {
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_catch, core_catch) -> bool = default;
+};
+
+/// Exits to the innermost active catch whose tag is EQ to the first child's
+/// value, carrying the second child's value.
+struct core_throw {
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_throw, core_throw) -> bool = default;
+};
+
+/// A sequence of statements that an exit can re-enter; children are the
+/// statements, and the form's value is `nil`.
+///
+/// The exit is a @ref core_return_from naming this node, whose value is the
+/// ordinal of the statement to continue from. `go` therefore needs no tag of
+/// its own (decision D18). This node needs one because a @ref core_block ends
+/// when it catches an exit and a tagbody continues.
+struct core_tagbody {
+    symbol::symbol_id name{}; ///< Uninterned, so no source name collides.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_tagbody, core_tagbody)
+        -> bool = default;
+};
+
 /// A core-tree branch tag: what a compound expression is. The elaborator
 /// grows this variant as it lowers more special operators; decision D18
 /// keeps that growth slow — prefer lowering onto existing forms over new
@@ -318,7 +350,8 @@ struct core_unwind_protect {
 using core_tag =
     std::variant<core_call, core_invoke, core_assign, core_defvar, core_if,
                  core_progn, core_cons, core_lambda, core_defun, core_block,
-                 core_return_from, core_unwind_protect>;
+                 core_return_from, core_unwind_protect, core_catch, core_throw,
+                 core_tagbody>;
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07 end
 
 /// The elaborated core tree: a self-contained @ref foundation::tagged_tree

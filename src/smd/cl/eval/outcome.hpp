@@ -18,13 +18,14 @@ namespace smd::cl::eval {
 /// A non-local exit in flight: which exit point it is aimed at, and the
 /// value it is carrying there.
 ///
-/// The target carries the block's name and activation identity. "Is this unwind
-/// aimed at me?" is asked and answered by the block's own frame, which is where
-/// the question belongs — no evaluator-wide register, and no sentinel.
+/// The target carries a name and an activation identity. "Is this unwind aimed
+/// at me?" is asked and answered by the frame of a block, catch or tagbody,
+/// which is where the question belongs — no evaluator-wide register, and no
+/// sentinel.
 struct unwind {
-    symbol::symbol_id target{}; ///< The block being returned from.
+    symbol::symbol_id target{}; ///< The block's name; invalid for a throw.
     value payload{};            ///< The value it carries.
-    int activation = -1;        ///< Lexical activation, or an unmatched exit.
+    int activation = -1;        ///< The exit point's activation, or unmatched.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(unwind const &, unwind const &)
