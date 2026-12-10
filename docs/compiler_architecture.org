@@ -356,7 +356,41 @@ This closes DIV-0023.
 
 #+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::13d9ea18-4fd9-40b8-a138-1f0d1f152fa2]] :lines 2- :src cpp :end "13d9ea18-4fd9-40b8-a138-1f0d1f152fa2 end"
 
-Every corpus form that uses no macro, across all eleven tables, expands to the identical datum tree, so the integrated pipeline elaborates exactly what the reader produced for it.
+Every corpus form that uses no macro, across every corpus table, expands to the identical datum tree, so the integrated pipeline elaborates exactly what the reader produced for it.
+
+** Catches, throws and tagbodies
+:PROPERTIES:
+:CUSTOM_ID: dd565386-f761-44cf-b10e-a69011e9f874
+:END:
+
+CATCH, THROW, TAGBODY and GO all use the unwind a block uses: a target activation and one payload value.
+They differ in how the target is found.
+
+A catch tag is a value with dynamic extent, so CATCH's exit point is a frame and not a lexical binding.
+The tag form runs before that frame exists.
+THROW evaluates its tag and its result, then searches the active frames from the innermost for a tag that is EQ, and aims the unwind at that catch's activation.
+Cleanups and dynamic bindings between the two are handled by the frames that already handle them for RETURN-FROM.
+A throw with no matching catch is a diagnosed error; it runs cleanups as it leaves, which DIV-0011 records.
+
+A tagbody is a sequence that an exit can re-enter.
+Each TAGBODY gets an uninterned exit-point name, bound to its activation in the block environment.
+GO lowers to =core_return_from= on that name, with the number of statements before the tag as its value, so it has no core tag of its own.
+The frame catches the unwind, continues from that statement and stays on the stack, so a loop does not grow the control stack.
+Because the target is a lexical binding, a GO in a closure reaches the activation it captured, an expired target is diagnosed, and an inner TAGBODY or BLOCK shadows an outer one only within its own body.
+That closes DIV-0021 for =cl=.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::4ff98c9e-119d-429d-8299-74892ae959df]] :lines 2- :src cpp :end "4ff98c9e-119d-429d-8299-74892ae959df end"
+
+The elaborator finds GO's target by climbing the source tree's link column to the nearest TAGBODY with that tag.
+A GO with no visible tag is diagnosed there, whether or not it would run.
+
+#+transclude: [[file:../src/smd/cl/elaborator/elaborate.hpp::0a703dfc-5362-49b6-b5ea-9e2a92f3d183]] :lines 2- :src cpp :end "0a703dfc-5362-49b6-b5ea-9e2a92f3d183 end"
+
+The elements of a TAGBODY are tags or statements according to how they were written, before any expansion (CLHS TAGBODY).
+Expansion runs before elaboration, so a statement whose expansion is an atom would look like a tag.
+The expander gives statements their own role and wraps such an atom in PROGN.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::fd714faf-0d6c-43e8-9936-d15b035255fc]] :lines 2- :src cpp :end "fd714faf-0d6c-43e8-9936-d15b035255fc end"
 
 ** The interned symbol table survives into the runtime program
 

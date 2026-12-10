@@ -12,6 +12,7 @@
 #include <smd/cl/foundation/tagged_tree.hpp>
 #include <smd/cl/foundation/tagged_tree_instances.hpp>
 #include <smd/cl/foundation/tagged_tree_schemes.hpp>
+#include <smd/cl/foundation/trampoline.hpp>
 #include <smd/cl/foundation/traversable.hpp>
 #include <smd/cl/reader/datum.hpp>
 #include <smd/cl/symbol/symbol_id.hpp>
@@ -235,6 +236,10 @@ enum class form_kind : unsigned char {
     sequential_bindings, ///< LET*.
     assignment,          ///< SETQ.
     variable_definition, ///< DEFVAR or DEFPARAMETER.
+    dynamic_catch,       ///< CATCH.
+    dynamic_throw,       ///< THROW.
+    tagged_body,         ///< TAGBODY.
+    tag_transfer,        ///< GO.
     declaration          ///< DECLARE, consumed by its enclosing body.
 };
 
@@ -273,10 +278,15 @@ struct child_roles {
     case form_kind::named_block:
     case form_kind::block_exit:
         return child_roles{1, node_role::evaluate};
+    case form_kind::tag_transfer:
+        return child_roles{0, node_role::unreachable};
     case form_kind::call:
     case form_kind::conditional:
     case form_kind::sequence:
     case form_kind::protection:
+    case form_kind::dynamic_catch:
+    case form_kind::dynamic_throw:
+    case form_kind::tagged_body:
     case form_kind::assignment:
     case form_kind::variable_definition:
     case form_kind::declaration:
@@ -305,15 +315,19 @@ struct operator_ids {
     symbol::symbol_id let{};
     symbol::symbol_id let_star{};
     symbol::symbol_id setq{};
-    symbol::symbol_id lambda{};      ///< `LAMBDA`.
-    symbol::symbol_id function{};    ///< `FUNCTION`.
-    symbol::symbol_id quote{};       ///< `QUOTE`.
-    symbol::symbol_id conditional{}; ///< `IF`.
-    symbol::symbol_id sequence{};    ///< `PROGN`.
-    symbol::symbol_id definition{};  ///< `DEFUN`.
-    symbol::symbol_id named_block{}; ///< `BLOCK`.
-    symbol::symbol_id block_exit{};  ///< `RETURN-FROM`.
-    symbol::symbol_id protection{};  ///< `UNWIND-PROTECT`.
+    symbol::symbol_id lambda{};        ///< `LAMBDA`.
+    symbol::symbol_id function{};      ///< `FUNCTION`.
+    symbol::symbol_id quote{};         ///< `QUOTE`.
+    symbol::symbol_id conditional{};   ///< `IF`.
+    symbol::symbol_id sequence{};      ///< `PROGN`.
+    symbol::symbol_id definition{};    ///< `DEFUN`.
+    symbol::symbol_id named_block{};   ///< `BLOCK`.
+    symbol::symbol_id block_exit{};    ///< `RETURN-FROM`.
+    symbol::symbol_id protection{};    ///< `UNWIND-PROTECT`.
+    symbol::symbol_id dynamic_catch{}; ///< `CATCH`.
+    symbol::symbol_id dynamic_throw{}; ///< `THROW`.
+    symbol::symbol_id tagged_body{};   ///< `TAGBODY`.
+    symbol::symbol_id tag_transfer{};  ///< `GO`.
 };
 
 /// Resolves the recognized special operators against @p symbols.
@@ -335,7 +349,11 @@ template <class SymbolTable>
                         find_or_invalid(symbols, "DEFUN"),
                         find_or_invalid(symbols, "BLOCK"),
                         find_or_invalid(symbols, "RETURN-FROM"),
-                        find_or_invalid(symbols, "UNWIND-PROTECT")};
+                        find_or_invalid(symbols, "UNWIND-PROTECT"),
+                        find_or_invalid(symbols, "CATCH"),
+                        find_or_invalid(symbols, "THROW"),
+                        find_or_invalid(symbols, "TAGBODY"),
+                        find_or_invalid(symbols, "GO")};
 }
 
 /// Returns the symbol at the head of @p children, or the invalid id when
@@ -403,7 +421,34 @@ head_symbol(lowered_tree<MaxNodes, MaxList> const &tree,
     if (head == operators.protection) {
         return form_kind::protection;
     }
+    if (head == operators.dynamic_catch) {
+        return form_kind::dynamic_catch;
+    }
+    if (head == operators.dynamic_throw) {
+        return form_kind::dynamic_throw;
+    }
+    if (head == operators.tagged_body) {
+        return form_kind::tagged_body;
+    }
+    if (head == operators.tag_transfer) {
+        return form_kind::tag_transfer;
+    }
     return form_kind::call;
+}
+
+/// Returns true if the TAGBODY element at @p index is a tag: a symbol or an
+/// integer, where `()` is the symbol NIL. Every other element is a statement.
+template <int MaxNodes, int MaxList>
+[[nodiscard]] constexpr auto
+is_go_tag(lowered_tree<MaxNodes, MaxList> const &tree, int index) -> bool {
+    if (!tree.is_leaf(index)) {
+        auto const &branch = tree.branch(index);
+        return branch.tag == reader::datum_branch::list &&
+               branch.children.empty();
+    }
+    auto const &leaf = tree.leaf(index);
+    return !std::holds_alternative<core::core_character>(leaf) &&
+           !std::holds_alternative<core::core_string>(leaf);
 }
 
 /// The role @p index plays, read from its parent instead of written by it.
@@ -473,6 +518,9 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
         return node_role::binding_list;
     }
     if (parent_plan.form == form_kind::declaration) {
+        return node_role::unreachable;
+    }
+    if (parent_plan.form == form_kind::tagged_body && is_go_tag(tree, index)) {
         return node_role::unreachable;
     }
     if (parent_plan.form == form_kind::variable_definition) {
@@ -586,6 +634,10 @@ struct emit_context {
     /// Sparse synthesized initializer results, appended by parameter specs.
     /// The enclosing lambda reads these by source index while parsing syntax.
     foundation::static_vector<std::pair<int, int>, DatumNodes> initializers{};
+    /// Each TAGBODY's source index and the exit-point name made for it. A GO
+    /// is emitted before the TAGBODY enclosing it, so names come first.
+    foundation::static_vector<std::pair<int, symbol::symbol_id>, DatumNodes>
+        tagbodies{};
 };
 
 /// Appends a core leaf, surfacing a full tree as a @ref
@@ -1577,6 +1629,181 @@ emit_block_exit(Ctx &ctx, typename Ctx::source_children const &source_children,
         });
 }
 
+// 0a703dfc-5362-49b6-b5ea-9e2a92f3d183
+/// A tag as GO compares it: an integer, a symbol, or not a tag at all.
+using go_tag = std::variant<std::monostate, int, symbol::symbol_id>;
+
+/// Reads the tag at @p index.
+template <class Ctx>
+[[nodiscard]] constexpr auto go_tag_at(Ctx const &ctx, int index) -> go_tag {
+    if (!is_go_tag(ctx.source, index)) {
+        return {};
+    }
+    if (!ctx.source.is_leaf(index)) {
+        return find_or_invalid(ctx.symbols, "NIL");
+    }
+    if (auto const *number =
+            std::get_if<core::core_fixnum>(&ctx.source.leaf(index))) {
+        return number->value;
+    }
+    return symbol_name_at(ctx, index);
+}
+
+/// Makes each TAGBODY in @p plans an uninterned exit-point name.
+template <class Ctx>
+[[nodiscard]] constexpr auto name_tagbodies(Ctx &ctx)
+    -> foundation::result<int> {
+    return foundation::fold_left_short(
+        ctx.plans | std::views::enumerate, 0,
+        [&ctx](int count, auto const &entry) -> foundation::result<int> {
+            auto const &[index, plan] = entry;
+            if (plan.form != form_kind::tagged_body) {
+                return count;
+            }
+            if (ctx.symbols.size() >= ctx.symbols.capacity()) {
+                return foundation::parse_error{{}, "symbol table full"};
+            }
+            ctx.tagbodies.push_back(
+                {static_cast<int>(index), ctx.symbols.make_uninterned("")});
+            return count + 1;
+        });
+}
+
+/// Emits `(tagbody {tag | statement}...)`. Tags emit nothing, so the
+/// statements are the children that did.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_tagbody(Ctx &ctx, int index,
+             typename Ctx::source_children const &source_children,
+             typename Ctx::source_children const &children)
+    -> foundation::result<int> {
+    using tag_list =
+        foundation::static_vector<go_tag,
+                                  (typename Ctx::source_children{}).capacity()>;
+    auto const tags = foundation::fold_left_short(
+        source_children | std::views::drop(1), tag_list{},
+        [&ctx](tag_list seen, int child) -> foundation::result<tag_list> {
+            if (!is_go_tag(ctx.source, child)) {
+                return seen;
+            }
+            auto const tag = go_tag_at(ctx, child);
+            if (std::ranges::contains(seen, tag)) {
+                return foundation::parse_error{{}, "duplicate tagbody tag"};
+            }
+            seen.push_back(tag);
+            return seen;
+        });
+    return foundation::and_then(tags, [&](tag_list const &) {
+        return foundation::and_then(
+            collect_emitted<typename Ctx::out_children>(children, 1),
+            [&](typename Ctx::out_children statements) {
+                auto const named = std::ranges::find(
+                    ctx.tagbodies, index,
+                    &std::pair<int, symbol::symbol_id>::first);
+                return add_branch_checked(
+                    ctx, core::core_tag{core::core_tagbody{named->second}},
+                    std::move(statements));
+            });
+    });
+}
+
+/// Emits `(go tag)` as an exit to the innermost enclosing TAGBODY with that
+/// tag, carrying the number of statements before it.
+///
+/// The target is found by climbing the link column. Only a TAGBODY in an
+/// executable position has that form in its plan, and every element of one
+/// that can contain a GO is a statement, so each one met is lexically visible.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_go(Ctx &ctx, int index,
+        typename Ctx::source_children const &source_children)
+    -> foundation::result<int> {
+    auto const tag = source_children.size() == 2
+                         ? go_tag_at(ctx, source_children[1])
+                         : go_tag{};
+    if (std::holds_alternative<std::monostate>(tag)) {
+        return foundation::parse_error{{}, "go takes a symbol or integer tag"};
+    }
+    auto const is_target = [&ctx, &tag](int child) {
+        return go_tag_at(ctx, child) == tag;
+    };
+    auto const elements = [&ctx](int body) {
+        return ctx.source.branch(body).children | std::views::drop(1);
+    };
+    int at = index;
+    auto const climbed =
+        foundation::trampoline(at, ctx.source.size() + 1, [&](int &node) {
+            if (node == ctx.source.root()) {
+                node = -1;
+                return foundation::step_status::done;
+            }
+            node = ctx.source.link(node).parent;
+            return node < 0 ||
+                           (ctx.plans[node].form == form_kind::tagged_body &&
+                            std::ranges::any_of(elements(node), is_target))
+                       ? foundation::step_status::done
+                       : foundation::step_status::running;
+        });
+    if (!climbed.has_value() || at < 0) {
+        return foundation::parse_error{{}, "go: no visible tag of that name"};
+    }
+    auto const before = elements(at) | std::views::take_while([&](int child) {
+                            return !is_target(child);
+                        });
+    auto const statements = static_cast<int>(std::ranges::count_if(
+        before, [&ctx](int child) { return !is_go_tag(ctx.source, child); }));
+    auto const named = std::ranges::find(
+        ctx.tagbodies, at, &std::pair<int, symbol::symbol_id>::first);
+    return foundation::and_then(
+        add_leaf_checked(ctx, core::core_leaf{core::core_fixnum{statements}}),
+        [&ctx, name = named->second](int ordinal) {
+            return emit_wrapper(
+                ctx, core::core_tag{core::core_return_from{name}}, ordinal);
+        });
+}
+// 0a703dfc-5362-49b6-b5ea-9e2a92f3d183 end
+
+/// Emits `(catch tag form...)`.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_catch(Ctx &ctx, typename Ctx::source_children const &children)
+    -> foundation::result<int> {
+    if (children.size() < 2) {
+        return foundation::parse_error{{}, "catch takes a tag and a body"};
+    }
+    return foundation::and_then(
+        collect_emitted<typename Ctx::out_children>(children, 2),
+        [&](typename Ctx::out_children body) {
+            return foundation::and_then(
+                add_branch_checked(ctx, core::core_tag{core::core_progn{}},
+                                   std::move(body)),
+                [&](int sequence) {
+                    typename Ctx::out_children parts;
+                    parts.push_back(children[1]);
+                    parts.push_back(sequence);
+                    return add_branch_checked(
+                        ctx, core::core_tag{core::core_catch{}},
+                        std::move(parts));
+                });
+        });
+}
+
+/// Emits `(throw tag result)`.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_throw(Ctx &ctx, typename Ctx::source_children const &children)
+    -> foundation::result<int> {
+    if (children.size() != 3) {
+        return foundation::parse_error{{}, "throw takes a tag and a result"};
+    }
+    return foundation::and_then(
+        collect_emitted<typename Ctx::out_children>(children, 1),
+        [&ctx](typename Ctx::out_children parts) {
+            return add_branch_checked(ctx, core::core_tag{core::core_throw{}},
+                                      std::move(parts));
+        });
+}
+
 /// Emits `(unwind-protect protected cleanup...)`.
 template <class Ctx>
 [[nodiscard]] constexpr auto
@@ -1600,7 +1827,7 @@ emit_protection(Ctx &ctx, typename Ctx::source_children const &children)
 /// Emits a parenthesized form in an expression position.
 template <class Ctx>
 [[nodiscard]] constexpr auto
-emit_compound(Ctx &ctx, node_plan const &plan,
+emit_compound(Ctx &ctx, int index, node_plan const &plan,
               typename Ctx::source_children const &source_children,
               typename Ctx::source_children const &children)
     -> foundation::result<int> {
@@ -1647,6 +1874,14 @@ emit_compound(Ctx &ctx, node_plan const &plan,
         return emit_block_exit(ctx, source_children, children);
     case form_kind::protection:
         return emit_protection(ctx, children);
+    case form_kind::dynamic_catch:
+        return emit_catch(ctx, children);
+    case form_kind::dynamic_throw:
+        return emit_throw(ctx, children);
+    case form_kind::tagged_body:
+        return emit_tagbody(ctx, index, source_children, children);
+    case form_kind::tag_transfer:
+        return emit_go(ctx, index, source_children);
     case form_kind::call:
         return emit_call(ctx, source_children, children);
     }
@@ -1664,7 +1899,7 @@ emit_evaluated(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
     auto const &branch = std::get<typename Ctx::source_branch>(node);
     switch (branch.tag) {
     case reader::datum_branch::list:
-        return emit_compound(ctx, plan, tree.branch(index).children,
+        return emit_compound(ctx, index, plan, tree.branch(index).children,
                              branch.children);
     case reader::datum_branch::quote:
         return branch.children[0];
@@ -1885,6 +2120,10 @@ elaborate_into(reader::datum_tree<DatumNodes, DatumList> const &form,
             auto const plans =
                 detail::plan_nodes(lowered, detail::resolve_operators(symbols));
             context ctx{lowered, plans, symbols, out};
+            auto const named = detail::name_tagbodies(ctx);
+            if (!named.has_value()) {
+                return named.error();
+            }
             // The paramorphism: bottom-up over the source, each node's
             // carrier its emitted core index, each layer arriving with
             // its child slots already emitted. Its return value is the
@@ -1912,7 +2151,8 @@ elaborate_into(reader::datum_tree<DatumNodes, DatumList> const &form,
 /// reader never spelled.
 ///
 /// Recognizes `quote` (spelled either way), `if`, `progn`, `defun`, `block`,
-/// `return-from` and `unwind-protect`; every other compound form in an
+/// `return-from`, `unwind-protect`, `catch`, `throw`, `tagbody`, `go` and the
+/// lambda, binding and definition operators; every other compound form in an
 /// expression position is a call, with the callee resolved in the function
 /// namespace (Lisp-2). Self-evaluating atoms are fixnums, characters,
 /// strings, keywords, `NIL` and `T`; a numeric-tower literal is readable but

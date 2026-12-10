@@ -119,6 +119,30 @@ struct k_return_from {
     int activation = -1; ///< Captured lexical activation, not dynamic lookup.
 };
 
+// 4ff98c9e-119d-429d-8299-74892ae959df
+/// Waiting for a `catch` tag's value; the exit point is not active yet.
+struct k_catch_tag {
+    int node = -1;               ///< The `core_catch` node.
+    detail::lexical_scope env{}; ///< The environment its body runs in.
+};
+
+/// Waiting for a catch's body, ready to catch a throw that selected it.
+struct k_catch {
+    value tag{};         ///< What a throw compares with EQ.
+    int activation = -1; ///< This invocation of the catch.
+};
+
+/// Waiting for a statement, to run the next one or the one an exit names.
+/// The frame stays on the stack while control transfers within the tagbody,
+/// so a loop built from `go` runs in constant control depth.
+struct k_tagbody {
+    int node = -1;               ///< The `core_tagbody` node.
+    detail::lexical_scope env{}; ///< The environment its statements run in.
+    int next = 0;                ///< Index of the statement to run next.
+    int activation = -1;         ///< This invocation of the tagbody.
+};
+// 4ff98c9e-119d-429d-8299-74892ae959df end
+
 // 2e6f8b3a-51d7-4a0c-9f6e-7c2b1d0a4e58
 /// Waiting for a protected form, then for each cleanup in turn.
 ///
@@ -162,9 +186,9 @@ struct k_protect {
 ///
 /// **How a step completes.** With one of the three alternatives of
 /// @ref outcome, per decision D13. A frame receives one and decides: most
-/// pass an error or a foreign unwind straight through, @c detail::k_block
-/// catches an unwind aimed at its own name, and @c detail::k_protect
-/// intercepts all three.
+/// pass an error or a foreign unwind straight through, @c detail::k_block,
+/// @c detail::k_catch and @c detail::k_tagbody catch an unwind aimed at their
+/// own activation, and @c detail::k_protect intercepts all three.
 ///
 /// @tparam Limits      Storage and budget.
 /// @tparam CoreTree    The @ref core::core_tree instantiation to evaluate.
@@ -211,7 +235,8 @@ class machine {
     using frame =
         std::variant<detail::k_if, detail::k_sequence, k_args, detail::k_block,
                      detail::k_return_from, detail::k_protect, k_params,
-                     detail::k_assign, detail::k_dynamic, detail::k_defvar>;
+                     detail::k_assign, detail::k_dynamic, detail::k_defvar,
+                     detail::k_catch_tag, detail::k_catch, detail::k_tagbody>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -286,6 +311,9 @@ class machine {
         -> foundation::result<arg_list>;
     constexpr auto leave_block(symbol::symbol_id name, int activation,
                                value payload) -> void;
+
+    /// Exits to the innermost active catch whose tag is EQ to @p tag.
+    constexpr auto throw_to(value const &tag, value payload) -> void;
 
     /// Enters the closure @p ref with @p args bound to its parameters.
     constexpr auto enter_closure(closure_ref ref, arg_list const &args) -> void;
@@ -458,6 +486,22 @@ struct machine<Limits, CoreTree, SymbolTable>::branch_visitor {
         }
     }
 
+    constexpr auto operator()(core::core_catch) const -> void {
+        if (branch.children.size() != 2) {
+            self->malformed();
+            return;
+        }
+        if (self->push(frame{detail::k_catch_tag{node, self->env_}})) {
+            self->go_to(branch.children[0], self->env_);
+        }
+    }
+
+    constexpr auto operator()(core::core_throw) const -> void {
+        self->evaluate_subforms(node, branch);
+    }
+
+    constexpr auto operator()(core::core_tagbody tag) const -> void;
+
     constexpr auto operator()(core::core_defun tag) const -> void {
         if (branch.children.empty()) {
             self->malformed();
@@ -499,6 +543,18 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
         self->complete(to_outcome(self->store_.cons(args[0], args[1])));
     }
 
+    constexpr auto operator()(core::core_throw) const -> void {
+        if (args.size() != 2) {
+            self->malformed();
+            return;
+        }
+        self->throw_to(args[0], args[1]);
+    }
+
+    constexpr auto operator()(core::core_catch) const -> void { unreachable(); }
+    constexpr auto operator()(core::core_tagbody) const -> void {
+        unreachable();
+    }
     constexpr auto operator()(core::core_assign) const -> void {
         unreachable();
     }
@@ -520,7 +576,7 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
     }
 
   private:
-    /// Calls and hermetic pairs evaluate all their subforms first;
+    /// Calls, throws and hermetic pairs evaluate all their subforms first;
     /// every other tag is driven by a frame of its own and never reaches
     /// here. Diagnosed rather than asserted, so a future tag that forgets to
     /// say which it is fails loudly and survivably.
@@ -680,6 +736,55 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         self->leave_block(name, activation, self->pending_.as_value());
     }
 
+    constexpr auto operator()(detail::k_catch_tag const &f) const -> void {
+        auto const waiting = f;
+        self->konts_.pop_back();
+        if (!self->pending_.is_value()) {
+            return;
+        }
+        int const activation = self->next_activation_++;
+        if (self->push(frame{
+                detail::k_catch{self->pending_.as_value(), activation}})) {
+            self->go_to(self->program_.branch(waiting.node).children[1],
+                        waiting.env);
+        }
+    }
+
+    constexpr auto operator()(detail::k_catch const &f) const -> void {
+        int const activation = f.activation;
+        self->konts_.pop_back();
+        if (self->pending_.is_unwind() &&
+            self->pending_.as_unwind().activation == activation) {
+            self->complete(outcome{self->pending_.as_unwind().payload});
+        }
+    }
+
+    constexpr auto operator()(detail::k_tagbody &f) const -> void {
+        auto const &children = self->program_.branch(f.node).children;
+        if (self->pending_.is_unwind() &&
+            self->pending_.as_unwind().activation == f.activation) {
+            auto const *target =
+                std::get_if<value_fixnum>(&self->pending_.as_unwind().payload);
+            if (target == nullptr || target->value < 0) {
+                self->konts_.pop_back();
+                self->malformed();
+                return;
+            }
+            f.next = target->value;
+        } else if (!self->pending_.is_value()) {
+            self->konts_.pop_back();
+            return;
+        }
+        if (f.next >= children.size()) {
+            self->konts_.pop_back();
+            self->complete(outcome{nil_value(self->known_)});
+            return;
+        }
+        int const next = f.next;
+        ++f.next;
+        self->go_to(children[next], f.env);
+    }
+
     constexpr auto operator()(detail::k_protect &f) const -> void {
         auto const &children = self->program_.branch(f.node).children;
         if (f.stage == 0) {
@@ -745,6 +850,26 @@ machine<Limits, CoreTree, SymbolTable>::branch_visitor::operator()(
         self->evaluate_body(
             node, branch,
             detail::lexical_scope{self->env_.variables, extended.value()});
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::branch_visitor::operator()(
+    core::core_tagbody tag) const -> void {
+    int const activation = self->next_activation_++;
+    auto const extended =
+        environment::extend(self->store_, self->env_.blocks, tag.name,
+                            value{value_fixnum{activation}});
+    if (!extended.has_value()) {
+        self->complete(outcome{extended.error()});
+        return;
+    }
+    if (self->push(frame{detail::k_tagbody{
+            node, detail::lexical_scope{self->env_.variables, extended.value()},
+            0, activation}})) {
+        // Resuming the frame with any value runs its first statement.
+        self->complete(outcome{nil_value(self->known_)});
     }
 }
 
@@ -926,13 +1051,33 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::leave_block(
     if (activation >= 0 &&
         !std::ranges::any_of(konts_, [activation](frame const &f) {
             auto const *block = std::get_if<detail::k_block>(&f);
-            return block != nullptr && block->activation == activation;
+            auto const *tagbody = std::get_if<detail::k_tagbody>(&f);
+            return (block != nullptr && block->activation == activation) ||
+                   (tagbody != nullptr && tagbody->activation == activation);
         })) {
         complete(outcome{foundation::parse_error{
-            {}, "return-from: block has already exited"}});
+            {}, "nonlocal exit: target has already exited"}});
         return;
     }
     complete(outcome{unwind{name, std::move(payload), activation}});
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::throw_to(value const &tag,
+                                                 value payload) -> void {
+    auto const active = konts_ | std::views::reverse;
+    auto const found = std::ranges::find_if(active, [&tag](frame const &f) {
+        auto const *waiting = std::get_if<detail::k_catch>(&f);
+        return waiting != nullptr && waiting->tag == tag;
+    });
+    if (found == active.end()) {
+        complete(
+            outcome{foundation::parse_error{{}, "throw: no catch for tag"}});
+        return;
+    }
+    complete(outcome{unwind{
+        {}, std::move(payload), std::get<detail::k_catch>(*found).activation}});
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>

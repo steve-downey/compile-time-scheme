@@ -443,6 +443,38 @@ TEST_CASE("MachineTest - BlockAndReturnFrom") {
     CHECK(an_unwind_passes_through_a_foreign_block());
 }
 
+namespace {
+constexpr auto a_throw_selects_by_dynamic_tag() -> bool {
+    return yields("(catch 1 (+ 10 (catch 2 (throw 1 5))))", 5) &&
+           yields("(+ 10 (catch 1 (catch 2 (throw 2 5)) 7))", 17) &&
+           is_error("(catch 1 (throw 2 5))") && is_error("(throw 1 2)");
+}
+
+// A diagnosed throw takes the error channel, which runs cleanups on the way
+// out. DIV-0011.
+constexpr auto an_uncaught_throw_runs_cleanups() -> bool {
+    auto const done = evaluate("(unwind-protect (throw 1 2) (defun ran () 1))");
+    return done.how.is_error() && done.cleanup_ran;
+}
+
+// Each transfer reuses the tagbody's frame, so the loop's length is not
+// bounded by the 256 frames the machine has.
+constexpr auto a_go_loop_is_not_bounded_by_frames() -> bool {
+    return yields("((lambda (n) (tagbody a (setq n (+ n 1)) (if (< n 300) "
+                  "(go a))) n) 0)",
+                  300);
+}
+} // namespace
+
+static_assert(a_throw_selects_by_dynamic_tag());
+static_assert(an_uncaught_throw_runs_cleanups());
+
+TEST_CASE("MachineTest - CatchAndTagbody") {
+    CHECK(a_throw_selects_by_dynamic_tag());
+    CHECK(an_uncaught_throw_runs_cleanups());
+    CHECK(a_go_loop_is_not_bounded_by_frames());
+}
+
 TEST_CASE("MachineTest - UnwindProtectOnAllThreeChannels") {
     CHECK(cleanup_runs_on_the_value_channel());
     CHECK(cleanup_runs_on_the_error_channel());

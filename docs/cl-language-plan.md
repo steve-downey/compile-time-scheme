@@ -246,9 +246,9 @@ This review was made against the C5d representation, on the `cl-macro-integratio
 
 **The retired pivot's language surface.**
 The pivot recognized nineteen special operators and six host macros, plus DEFMACRO and backquote, at `iteration/smdlisp-final`.
-The table records which now have an independently checked witness in `cl`: a corpus case checked at compile time and against SBCL.
+The table, updated as later lanes land, records which now have an independently checked witness in `cl`: a corpus case checked at compile time and against SBCL.
 
-| Pivot surface | `cl` after C5d | Witness |
+| Pivot surface | `cl` | Witness |
 | --- | --- | --- |
 | QUOTE, IF, PROGN, FUNCTION, LAMBDA, DEFUN | executable | base corpus; C1 `function_values` |
 | LET, LET*, SETQ | executable, with shared captured locations | C3 `lexical_bindings` |
@@ -258,8 +258,8 @@ The table records which now have an independently checked witness in `cl`: a cor
 | WHEN, UNLESS, AND, OR | host macros | C5a `host_conditionals` |
 | COND, CASE | host macros | C5d `macro_integration` |
 | DEFMACRO, backquote | executable; DIV-0037 limits | C5b `backquote_gensym`; C5c `macro_functions` |
-| CATCH, THROW | not implemented | nonlocal-control lane |
-| TAGBODY, GO | not implemented | nonlocal-control lane |
+| CATCH, THROW | executable, dynamic tags compared with EQ | `nonlocal_control` |
+| TAGBODY, GO | executable, lexical tags with activation identity | `nonlocal_control` |
 | MULTIPLE-VALUE-BIND | not implemented; one value per completion | multiple-values lane |
 
 `cl` also has lambda-list keywords, `funcall`, `apply`, `gensym` and RETURN, which the pivot lacked.
@@ -298,7 +298,7 @@ A lane's brief names its files.
 `conformance/corpus.hpp` is shared by appending: each lane adds its own table and registers it in `corpus.test.cpp` and `sbcl_differential.test.cpp`.
 `docs/divergences/README.md` is shared by appending rows.
 
-The nonlocal-control brief is in `step-brief-language.md`.
+The multiple-values brief is in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

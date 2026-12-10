@@ -130,7 +130,9 @@ enum class syntax {
     block,
     return_from,
     cond,
-    case_
+    case_,
+    tagbody,
+    go
 };
 
 enum class role {
@@ -142,7 +144,9 @@ enum class role {
     binding,
     function_operand,
     clause,
-    case_clause
+    case_clause,
+    statement ///< An expression that must not become an atom: see
+              ///< @ref guard_statement.
 };
 
 template <class Tree>
@@ -200,6 +204,16 @@ template <class Tree, class Symbols>
 normalize_backquotes(Tree const &source, Symbols &symbols, limits budget)
     -> foundation::result<Tree>;
 
+/// Returns @p node, wrapped in PROGN if it is an atom.
+///
+/// TAGBODY's tags are the atoms it was written with (CLHS TAGBODY): a
+/// statement whose expansion is an atom is still a statement. The elaborator
+/// sees only the expansion, so an atom there has to be made compound.
+template <class Tree, class Symbols>
+[[nodiscard]] constexpr auto guard_statement(builder<Tree, Symbols> &ctx,
+                                             int node)
+    -> foundation::result<int>;
+
 /// Reindex the reachable tree into left-to-right postorder, preserving I1/I2.
 /// Generated parents may refer to earlier input subtrees in a different order;
 /// subtree sizes and inherited offsets give each node its postorder position.
@@ -232,9 +246,10 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
                                                    Symbols const &symbols)
     -> foundation::static_vector<role, Tree{}.capacity()> {
     constexpr std::array names{
-        "QUOTE", "DECLARE",     "FUNCTION", "LAMBDA", "DEFUN",
-        "LET",   "LET*",        "SETQ",     "DEFVAR", "DEFPARAMETER",
-        "BLOCK", "RETURN-FROM", "COND",     "CASE"};
+        "QUOTE",  "DECLARE",      "FUNCTION", "LAMBDA",
+        "DEFUN",  "LET",          "LET*",     "SETQ",
+        "DEFVAR", "DEFPARAMETER", "BLOCK",    "RETURN-FROM",
+        "COND",   "CASE",         "TAGBODY",  "GO"};
     std::array<symbol::symbol_id, names.size()> ids{};
     std::ranges::transform(names, ids.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);
@@ -308,6 +323,12 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         }
         if (named(p, syntax::block) || named(p, syntax::return_from)) {
             return link.ordinal == 1 ? role::opaque : role::expression;
+        }
+        if (named(p, syntax::go)) {
+            return role::opaque;
+        }
+        if (named(p, syntax::tagbody)) {
+            return within.is_leaf(index) ? role::opaque : role::statement;
         }
         if (named(p, syntax::cond)) {
             return role::clause;
@@ -853,6 +874,18 @@ constexpr auto smd::cl::macroexpand::detail::source_order(Tree const &tree)
 
 // 054fa156-1b86-4415-9fd3-bd406d7e7bf8 end
 
+// fd714faf-0d6c-43e8-9936-d15b035255fc
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::guard_statement(
+    builder<Tree, Symbols> &ctx, int node) -> foundation::result<int> {
+    bool const atom = ctx.out.is_leaf(node) ||
+                      (ctx.out.branch(node).tag == reader::datum_branch::list &&
+                       ctx.out.branch(node).children.empty());
+    return atom ? ctx.form("PROGN", ctx.pack({node}))
+                : foundation::result<int>{node};
+}
+// fd714faf-0d6c-43e8-9936-d15b035255fc end
+
 template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
 constexpr auto smd::cl::macroexpand::detail::expand_hosts(
     reader::datum_tree<InputNodes, MaxList> const &source, SymbolTable &symbols,
@@ -887,12 +920,21 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
                 return foundation::parse_error{{}, "comma outside backquote"};
             }
             auto const id = detail::head_id(within, index);
-            if (plans[index] == detail::role::expression && id.valid()) {
+            bool const statement = plans[index] == detail::role::statement;
+            if ((statement || plans[index] == detail::role::expression) &&
+                id.valid()) {
                 auto const found = std::ranges::find(hosts, id);
                 if (found != hosts.end()) {
-                    return ctx.rewrite(
+                    auto const rewritten = ctx.rewrite(
                         static_cast<detail::host_macro>(found - hosts.begin()),
                         branch.children);
+                    return statement
+                               ? foundation::and_then(
+                                     rewritten,
+                                     [&](int node) {
+                                         return guard_statement(ctx, node);
+                                     })
+                               : rewritten;
                 }
             }
             return ctx.branch(branch.tag, branch.children);
@@ -974,7 +1016,9 @@ constexpr auto smd::cl::macroexpand::detail::next_macro_call(
     auto const plans = roles(tree, symbols);
     auto const defmacro = symbols.find("DEFMACRO");
     auto const executable = [&](int index) {
-        return index >= 0 && plans[index] == role::expression &&
+        return index >= 0 &&
+               (plans[index] == role::expression ||
+                plans[index] == role::statement) &&
                head_id(tree, index).valid();
     };
     auto const is_call = [&](int index) {
@@ -1098,8 +1142,23 @@ constexpr auto smd::cl::macroexpand::expand_with(
             call.set_root(next.value());
             auto const expansion = foundation::and_then(
                 std::invoke(call_macro, std::as_const(call)),
-                [&](tree const &replacement) {
-                    return splice(st.form, next.value(), replacement);
+                [&](tree const &replacement)
+                    -> foundation::result<spliced<tree>> {
+                    bool const statement =
+                        detail::roles(st.form, symbols)[next.value()] ==
+                        detail::role::statement;
+                    if (!statement) {
+                        return splice(st.form, next.value(), replacement);
+                    }
+                    detail::builder<tree, SymbolTable> ctx{replacement, symbols,
+                                                           0};
+                    return foundation::and_then(
+                        detail::guard_statement(ctx, replacement.root()),
+                        [&](int guarded) {
+                            ctx.out.set_root(guarded);
+                            return splice(st.form, next.value(),
+                                          detail::source_order(ctx.out));
+                        });
                 });
             if (!expansion.has_value())
                 return fail(st, expansion.error());

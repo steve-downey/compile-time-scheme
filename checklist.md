@@ -171,4 +171,5 @@ Record code acceptance separately while its post is pending.
 
 The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-plan.md#41-review-after-c5d).
 
-- [ ] nonlocal-control: `catch`/`throw`, `tagbody`/`go` — brief in `step-brief-language.md`; not dispatched
+- [ ] nonlocal-control: `catch`/`throw`, `tagbody`/`go` — implemented; post and pin pending
+- [ ] multiple-values: `values`, binding and single-value contexts — brief in `step-brief-language.md`; not dispatched

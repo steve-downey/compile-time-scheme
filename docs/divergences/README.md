@@ -51,7 +51,7 @@ Five classes:
 | DIV-0008 | nested backquote has no depth tracking | `defect` | Closed for live list templates at C5b; vectors remain diagnosed under DIV-0036 |
 | DIV-0009 | recursive `defun` unsupported | `defect` | **the headline defect**; closes under D12, witnessed in R5 |
 | DIV-0010 | `defmacro` scope and lambda list | mixed | per-form scope `defect` closed for `cl` at C5c; remaining macro limits are DIV-0037 |
-| DIV-0011 | uncaught `throw` runs cleanups | `scope-decision` | needs a condition system; diagnosed, never silent |
+| DIV-0011 | uncaught `throw` runs cleanups | `scope-decision` | kept in `cl`; needs a condition system; diagnosed, never silent |
 | DIV-0012 | `source_literal` copied not shared | `artifact-of-D1` | closes under D11 |
 | DIV-0013 | constexpr null compare under `-fsanitize=null` | `toolchain` | GCC defect; re-verify against the current trunk in R1 |
 | DIV-0014 | binding an unbound special is an error | `defect` | Closed for live `cl` at C4; archived iterations unchanged |
@@ -61,7 +61,7 @@ Five classes:
 | DIV-0018 | sender backend rejects multiple values | `scope-decision` | subsumed by D17; diagnosed, never a wrong answer |
 | DIV-0019 | escapes carry one value, not multiple | `defect` | **the only silent wrong answer**; needs D14 |
 | DIV-0020 | multiple-value operator set and cap | mixed | the two-form operator subset is `scope-decision`; the cap of 8 is a `defect` — ANSI requires at least 20 |
-| DIV-0021 | same-named inner exit scope shadows permanently | `defect` | ANSI-nonconforming, and the environment grows without bound in a loop; needs D13 |
+| DIV-0021 | same-named inner exit scope shadows permanently | `defect` | closed for `cl` by the nonlocal-control lane; archived iterations unchanged |
 | DIV-0022 | reader has no dotted-pair consing-dot syntax | `scope-decision` | Closed for live `cl` at C5b; reader/printer differential coverage added |
 | DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | closed for `cl` at C5d; any symbol names a block |
 | DIV-0024 | ordinary and macro lambda lists implemented | `scope-decision` | ordinary lists closed by C2b; macro lists closed by C5c |

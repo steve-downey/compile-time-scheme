@@ -175,7 +175,7 @@ TEST_CASE("MachineSenderTest - ExpiredCapturedBlockUsesTheErrorChannel") {
         evaluate<standard_limits>(prog.program, prog.symbols, prog.known));
     REQUIRE(completed.is_error());
     CHECK(std::string_view{completed.as_error().message} ==
-          "return-from: block has already exited");
+          "nonlocal exit: target has already exited");
 }
 
 TEST_CASE("MachineSenderTest - ReturningAClosureRequiresAnOwner") {
@@ -295,4 +295,19 @@ TEST_CASE("MachineSenderTest - SpecialRestorationOnError") {
     auto const x = prog.symbols.find("X");
     REQUIRE(x);
     CHECK_FALSE(prog.symbols.value(*x));
+}
+
+TEST_CASE("MachineSenderTest - ThrowsAndTransfersUseTheSameMachine") {
+    compiled caught = compile_source("(catch 1 (tagbody a (throw 1 4)) 5)");
+    auto const value_done = run_sender(evaluate<standard_limits>(
+        caught.program, caught.symbols, caught.known));
+    REQUIRE(value_done.is_value());
+    CHECK(value_done.as_value() == value{value_fixnum{4}});
+
+    compiled uncaught = compile_source("(throw 1 2)");
+    auto const error_done = run_sender(evaluate<standard_limits>(
+        uncaught.program, uncaught.symbols, uncaught.known));
+    REQUIRE(error_done.is_error());
+    CHECK(std::string_view{error_done.as_error().message} ==
+          "throw: no catch for tag");
 }
