@@ -47,3 +47,10 @@ Appended, not edited in place, per the append-only rule for these docs.
 The two-form operator subset is a `scope-decision` and may be pinned by tests.
 The cap of 8 is a `defect`: ANSI requires `multiple-values-limit` to be at least 20, so this is nonconformance rather than scope.
 `EvalDirectTest - MoreValuesThanMaxValuesIsDiagnosed` pins the defect half and must not be carried forward.
+
+## 2026-12-10 — multiple-values disposition
+
+`cl` implements VALUES, VALUES-LIST, MULTIPLE-VALUE-CALL, MULTIPLE-VALUE-BIND, MULTIPLE-VALUE-LIST and MULTIPLE-VALUE-PROG1.
+NTH-VALUE and MULTIPLE-VALUE-SETQ are not yet implemented and are undefined functions; that part remains a `scope-decision`.
+A form may return up to 20 values, ANSI's least `multiple-values-limit`; more is the diagnosed error "too many values".
+The cap half, the `defect`, is closed for `cl`.

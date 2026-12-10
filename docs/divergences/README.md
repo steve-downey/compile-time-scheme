@@ -59,8 +59,8 @@ Five classes:
 | DIV-0016 | `mendler_para` re-derived locally | `artifact-of-D1` | closes under D11; `fold_fix` is deleted in R1 |
 | DIV-0017 | sender backend does not cover L20 | `scope-decision` | subsumed by D17 — backends may lag |
 | DIV-0018 | sender backend rejects multiple values | `scope-decision` | subsumed by D17; diagnosed, never a wrong answer |
-| DIV-0019 | escapes carry one value, not multiple | `defect` | **the only silent wrong answer**; needs D14 |
-| DIV-0020 | multiple-value operator set and cap | mixed | the two-form operator subset is `scope-decision`; the cap of 8 is a `defect` — ANSI requires at least 20 |
+| DIV-0019 | escapes carry one value, not multiple | `defect` | closed for `cl` by the multiple-values lane; archived iterations unchanged |
+| DIV-0020 | multiple-value operator set and cap | mixed | in `cl` the cap is 20, closing the `defect`; NTH-VALUE and MULTIPLE-VALUE-SETQ remain a `scope-decision` |
 | DIV-0021 | same-named inner exit scope shadows permanently | `defect` | closed for `cl` by the nonlocal-control lane; archived iterations unchanged |
 | DIV-0022 | reader has no dotted-pair consing-dot syntax | `scope-decision` | Closed for live `cl` at C5b; reader/printer differential coverage added |
 | DIV-0023 | `(block nil ...)` is diagnosed, not accepted | `defect` | closed for `cl` at C5d; any symbol names a block |

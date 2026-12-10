@@ -475,6 +475,50 @@ TEST_CASE("MachineTest - CatchAndTagbody") {
     CHECK(a_go_loop_is_not_bounded_by_frames());
 }
 
+namespace {
+// A frame that waits for a subform takes its primary value; a form's last
+// subform passes on all of its values, through exits and cleanups alike.
+constexpr auto values_reach_the_form_that_receives_them() -> bool {
+    return yields("(+ (values 1 2) (values 3))", 4) &&
+           yields("(multiple-value-call #'+ (values 1 2) (values) 3)", 6) &&
+           yields("(multiple-value-call #'+ (block b (return-from b "
+                  "(values 1 2)) 9))",
+                  3) &&
+           yields("(multiple-value-call #'+ (catch 1 (throw 1 (values 1 2))))",
+                  3) &&
+           yields("(multiple-value-call #'+ (unwind-protect (values 1 2) "
+                  "(values 4 5 6)))",
+                  3) &&
+           yields("(multiple-value-call #'+ (values-list '(1 2 3)))", 6) &&
+           is_error("(+ (values))") && is_error("(values-list '(1 . 2))");
+}
+
+constexpr auto a_completion_keeps_every_value() -> bool {
+    auto const three = evaluate("(values 1 2 3)").how;
+    auto const none = evaluate("(values)").how;
+    return three.is_value() && three.as_values().all().size() == 3 &&
+           three.as_value() == value{value_fixnum{1}} && none.is_value() &&
+           none.as_values().all().empty();
+}
+
+// GO's payload is a statement ordinal, not a bundle of values.
+constexpr auto a_go_ordinal_is_not_a_values_bundle() -> bool {
+    return yields("((lambda (n) (tagbody a (setq n (+ n 1)) (if (< n 3) "
+                  "(go a))) (multiple-value-call #'+ (values n 10))) 0)",
+                  13);
+}
+} // namespace
+
+static_assert(values_reach_the_form_that_receives_them());
+static_assert(a_completion_keeps_every_value());
+static_assert(a_go_ordinal_is_not_a_values_bundle());
+
+TEST_CASE("MachineTest - MultipleValues") {
+    CHECK(values_reach_the_form_that_receives_them());
+    CHECK(a_completion_keeps_every_value());
+    CHECK(a_go_ordinal_is_not_a_values_bundle());
+}
+
 TEST_CASE("MachineTest - UnwindProtectOnAllThreeChannels") {
     CHECK(cleanup_runs_on_the_value_channel());
     CHECK(cleanup_runs_on_the_error_channel());

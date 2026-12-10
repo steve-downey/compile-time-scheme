@@ -53,6 +53,20 @@ constexpr auto three_forms_share_one_arena() -> bool {
     return yields("(defun a () 1) (defun b () (+ (a) 1)) (b)", 2);
 }
 
+// A program's last form may complete with several values. The limit on
+// them is diagnosed rather than truncated.
+constexpr auto a_program_completes_with_all_its_values() -> bool {
+    auto const done = evaluate_program("(values 1 2)").how;
+    auto const over =
+        evaluate_program("(defun four () (values 1 1 1 1)) "
+                         "(multiple-value-call #'values (four) (four) (four) "
+                         "(four) (four) 1)")
+            .how;
+    return done.is_value() && done.as_values().all().size() == 2 &&
+           over.is_error() &&
+           std::string_view{over.as_error().message} == "too many values";
+}
+
 constexpr auto an_empty_source_is_diagnosed() -> bool {
     return evaluate_program("").how.is_error() &&
            evaluate_program("   ; only a comment\n").how.is_error();
@@ -465,6 +479,7 @@ static_assert(the_expansion_environment_is_the_null_environment());
 static_assert(macro_and_function_definitions_replace_each_other());
 static_assert(top_level_expansions_are_processed_in_order());
 static_assert(elaboration_alone_runs_no_macro_definition());
+static_assert(a_program_completes_with_all_its_values());
 TEST_CASE("DriverTest - MacroExpansionLimits") {
     CHECK(expansion_loops_exhaust_the_rewrite_budget());
     CHECK(expansions_are_copied_into_checked_datum_storage());
@@ -475,4 +490,8 @@ TEST_CASE("DriverTest - MacroScopeAndTopLevelOrder") {
     CHECK(macro_and_function_definitions_replace_each_other());
     CHECK(top_level_expansions_are_processed_in_order());
     CHECK(elaboration_alone_runs_no_macro_definition());
+}
+
+TEST_CASE("DriverTest - MultipleValues") {
+    CHECK(a_program_completes_with_all_its_values());
 }
