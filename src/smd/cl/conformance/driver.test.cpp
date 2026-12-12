@@ -412,15 +412,19 @@ constexpr auto expansion_loops_exhaust_the_rewrite_budget() -> bool {
                                  "rewrite limit exceeded");
 }
 
-constexpr auto expansions_are_copied_into_checked_datum_storage() -> bool {
+constexpr std::string_view doubled =
+    "(defun dup (n x) (if (= n 0) x (dup (- n 1) (list x x)))) ";
+
+constexpr auto an_expansion_too_big_for_datum_storage_is_diagnosed() -> bool {
     // Shared heap structure becomes a tree: eight doublings need 511 nodes.
-    constexpr std::string_view doubled =
-        "(defun dup (n x) (if (= n 0) x (dup (- n 1) (list x x)))) ";
     return error_contains(std::string{doubled} +
                               "(defmacro m () (list 'quote (dup 8 1)))"
                               " (m)",
-                          "macro expansion output full") &&
-           error_contains("(defun wide (n x) (if (= n 0) x (wide (- n 1) "
+                          "macro expansion output full");
+}
+
+constexpr auto expansions_are_copied_into_checked_datum_storage() -> bool {
+    return error_contains("(defun wide (n x) (if (= n 0) x (wide (- n 1) "
                           "(cons n x)))) (defmacro m () (list 'quote (wide 17 "
                           "nil))) (m)",
                           "macro expansion list too wide") &&
@@ -473,6 +477,10 @@ constexpr auto elaboration_alone_runs_no_macro_definition() -> bool {
 // Runtime only: 256 expansions exceed GCC's default constexpr operation
 // limit. The same rewrite-limit path is constant-evaluated, at a smaller
 // scale, by ExpandTest - UserMacroRewriteLimit.
+// Also runtime only: copying a 511-node expansion needs about 35 million
+// operations, just over GCC's default limit of 33554432 since the condition
+// builtins lengthened the symbol table. The two cases beside it in
+// expansions_are_copied_into_checked_datum_storage are constant-evaluated.
 static_assert(expansions_are_copied_into_checked_datum_storage());
 static_assert(unsupported_macro_surfaces_are_diagnosed());
 static_assert(the_expansion_environment_is_the_null_environment());
@@ -482,6 +490,7 @@ static_assert(elaboration_alone_runs_no_macro_definition());
 static_assert(a_program_completes_with_all_its_values());
 TEST_CASE("DriverTest - MacroExpansionLimits") {
     CHECK(expansion_loops_exhaust_the_rewrite_budget());
+    CHECK(an_expansion_too_big_for_datum_storage_is_diagnosed());
     CHECK(expansions_are_copied_into_checked_datum_storage());
 }
 TEST_CASE("DriverTest - MacroScopeAndTopLevelOrder") {

@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <string_view>
 #include <variant>
 
 using smd::cl::eval::apply_builtin;
@@ -382,4 +383,63 @@ TEST_CASE("BuiltinTest - GensymNamesCounterAndStorage") {
 }
 TEST_CASE("BuiltinTest - AppendProperPrefixesAndArbitraryTail") {
     CHECK(append_proper_prefix_final_tail_and_errors());
+}
+
+namespace {
+// One arity table serves the machine and direct calls: every builtin has a
+// least count no greater than its most, and a direct call outside the range
+// reports the table's own diagnostic.
+constexpr auto arity_is_stated_once() -> bool {
+    store_type store;
+    bool const consistent =
+        std::ranges::all_of(builtins, [](auto const &entry) {
+            auto const arity = smd::cl::eval::arity_of(entry.op);
+            return arity.least >= 0 &&
+                   (arity.most < 0 || arity.least <= arity.most);
+        });
+    auto const short_of =
+        apply_builtin(builtin_op::subtract, args_of({}), store, known);
+    auto const too_many =
+        apply_builtin(builtin_op::car, args_of({nil(), nil()}), store, known);
+    return consistent && short_of.is_error() &&
+           std::string_view{short_of.as_error().message} ==
+               smd::cl::eval::arity_message(builtin_op::subtract) &&
+           too_many.is_error() &&
+           std::string_view{too_many.as_error().message} ==
+               smd::cl::eval::arity_message(builtin_op::car);
+}
+
+// The machine signals a type-error for the argument a builtin rejected by its
+// type, and nothing for a failure that is not about one argument's type.
+constexpr auto a_type_failure_names_its_argument() -> bool {
+    auto const list = smd::cl::eval::argument_type_failure(
+        builtin_op::car, args_of({number(3)}), known);
+    auto const sum = smd::cl::eval::argument_type_failure(
+        builtin_op::add, args_of({number(1), truth(), number(2)}), known);
+    auto const fine = smd::cl::eval::argument_type_failure(
+        builtin_op::car, args_of({nil()}), known);
+    auto const reader = smd::cl::eval::argument_type_failure(
+        builtin_op::datum, args_of({number(3)}), known);
+    return list && list->datum == number(3) && list->expected == "LIST" &&
+           sum && sum->datum == truth() && sum->expected == "NUMBER" && !fine &&
+           reader && reader->expected == "TYPE-ERROR";
+}
+
+// The condition readers are a contiguous run, each naming its slot.
+constexpr auto each_reader_reads_its_slot() -> bool {
+    using smd::cl::eval::condition_slot;
+    using smd::cl::eval::slot_read_by;
+    return slot_read_by(builtin_op::format_control) ==
+               condition_slot::format_control &&
+           slot_read_by(builtin_op::name) == condition_slot::name &&
+           !slot_read_by(builtin_op::typep) && !slot_read_by(builtin_op::car);
+}
+} // namespace
+static_assert(arity_is_stated_once());
+static_assert(a_type_failure_names_its_argument());
+static_assert(each_reader_reads_its_slot());
+TEST_CASE("BuiltinTest - ArityAndTypeFailures") {
+    CHECK(arity_is_stated_once());
+    CHECK(a_type_failure_names_its_argument());
+    CHECK(each_reader_reads_its_slot());
 }

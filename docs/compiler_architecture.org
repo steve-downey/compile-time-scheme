@@ -424,6 +424,52 @@ MULTIPLE-VALUE-PROG1 adds the later forms as one more argument that ends with =(
 
 #+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::31e62aa7-4da7-4c7b-9a99-1654be63728f]] :lines 2- :src cpp :end "31e62aa7-4da7-4c7b-9a99-1654be63728f end"
 
+** A signal runs its handlers where it happens
+:PROPERTIES:
+:CUSTOM_ID: 0ae7207b-08ef-4d69-900a-795d4eab0839
+:END:
+
+A condition is an object a handler receives, binds and compares, so it is a value: =eval::value_condition=, a type and a handle to one cons cell that holds its slots.
+Every standard slot belongs to a type that has at most two, so one cell is enough, and the cell is allocated even for a type with none.
+Its identity is the condition's, which is what EQ compares, and =eval::value= gains no capacity (decision D14).
+
+#+transclude: [[file:../src/smd/cl/eval/value.hpp::cb0a8219-a6e9-457b-97fd-dd760ca4c481]] :lines 2- :src cpp :end "cb0a8219-a6e9-457b-97fd-dd760ca4c481 end"
+
+The thirteen standard types and their supertypes are a table.
+Each type lists every type it is a subtype of, itself included, as a bit set, so TYPEP and handler matching test one bit.
+A symbol names a type only if it is the interned symbol of that name, and the names are looked up when a program asks rather than interned when the builtins are installed; installing them all would have crowded the symbol tables the tests use.
+
+#+transclude: [[file:../src/smd/cl/eval/condition.hpp::ec82520e-1eee-4ee4-90d2-10aafb11e37b]] :lines 2- :src cpp :end "ec82520e-1eee-4ee4-90d2-10aafb11e37b end"
+
+Handler clusters are frames, as catches are.
+=%handler-bind=, the builtin HANDLER-BIND expands to, pushes a =k_handlers= frame and calls the body as a thunk above it.
+The clusters form a chain, and the machine's =handlers_= register names the innermost visible one, which makes the chain a dynamic binding: every frame that changes it restores it when left by any channel, the way SBCL binds its own list of clusters.
+
+A signal does not unwind.
+It pushes a =k_signal= frame that tries one handler per machine step, so the search is a sequence of machine states rather than a loop.
+A matching handler is called above that frame, at the point of signaling, with =handlers_= set to the clusters outside its own; a nested signal therefore sees only the handlers that were active when the running one was established.
+A handler that returns has declined and the search goes on; one that transfers control leaves through the frame, which restores the chain.
+When the search runs out, SIGNAL and WARN return =nil= and an error leaves on the error channel.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::c0b1f326-cf8c-4f5a-a5fe-ce852045996b]] :lines 2- :src cpp :end "c0b1f326-cf8c-4f5a-a5fe-ce852045996b end"
+
+The errors the machine found before conditions are now signaled where they occur, with nothing unwound.
+An unbound variable is an =unbound-variable= and an undefined function an =undefined-function=, each naming the symbol.
+A wrong argument count, an odd or unknown keyword argument, and a builtin called with the wrong number of arguments are =program-error=s.
+A throw with no catch and an exit to a block or tagbody that has ended are =control-error=s; the throw case closes DIV-0011.
+A builtin given an argument of the wrong type signals a =type-error= naming that argument: the machine asks which argument the builtin rejected by reading the arguments again, never the diagnostic text.
+With no handler, each leaves with the diagnostic it had before, so a program without handlers behaves as it did.
+Running out of storage or steps, and a malformed tree, stay plain errors; DIV-0040 lists the rest.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::0d661282-8d5b-413d-83c1-97334c0f29fa]] :lines 2- :src cpp :end "0d661282-8d5b-413d-83c1-97334c0f29fa end"
+
+HANDLER-CASE must transfer before its clause runs, so it is a host macro over the exits the language already has.
+Each clause's handler stores the condition in a fresh variable and does a GO to the clause's tag in a TAGBODY, which unwinds; the clause then runs in a LET that binds its variable, and returns from a fresh block.
+A =:no-error= clause receives every value of a form that returns, through MULTIPLE-VALUE-CALL.
+IGNORE-ERRORS is HANDLER-CASE with one ERROR clause that returns =nil= and the condition as two values.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::cd7b70a2-57dd-4fcf-904f-16484da00b12]] :lines 2- :src cpp :end "cd7b70a2-57dd-4fcf-904f-16484da00b12 end"
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
