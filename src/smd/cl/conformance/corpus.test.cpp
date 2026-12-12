@@ -333,3 +333,15 @@ TEST_CASE("CorpusTest - MultipleValues") {
                               CHECK(satisfies(c));
                           });
 }
+
+static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
+    return (verified_base_case<smd::cl::conformance::conditions, I> && ...);
+}(std::make_index_sequence<smd::cl::conformance::conditions.size()>{}));
+
+TEST_CASE("CorpusTest - Conditions") {
+    std::ranges::for_each(smd::cl::conformance::conditions, [](auto const &c) {
+        INFO(c.name);
+        INFO(c.source);
+        CHECK(satisfies(c));
+    });
+}

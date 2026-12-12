@@ -5,6 +5,7 @@
 
 #include <smd/cl/core/ast.hpp>
 #include <smd/cl/eval/builtin.hpp>
+#include <smd/cl/eval/condition.hpp>
 #include <smd/cl/eval/environment.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/outcome.hpp>
@@ -182,6 +183,44 @@ struct k_protect {
 };
 // 2e6f8b3a-51d7-4a0c-9f6e-7c2b1d0a4e58 end
 
+// c0b1f326-cf8c-4f5a-a5fe-ce852045996b
+/// The extent of one handler cluster: HANDLER-BIND's body runs above this
+/// frame, and the cluster is visible to a signal while it is on the stack.
+///
+/// The clusters form a chain through @c outer, and the machine's
+/// @c handlers_ register names the innermost visible one. That is a dynamic
+/// binding of the handler chain, restored when this frame is left by any of
+/// the three channels, which is how SBCL binds its own list of clusters.
+struct k_handlers {
+    value cluster{}; ///< `(type handler type handler ...)`, types as symbols.
+    int outer = -1;  ///< The cluster visible before this one, or none.
+};
+
+/// Which operator began a signal, and so what happens when no handler
+/// takes it.
+enum class signal_kind : unsigned char {
+    signal, ///< SIGNAL: returns `nil`.
+    warn,   ///< WARN: returns `nil`.
+    error   ///< ERROR, or an error the machine found: leaves as an error.
+};
+
+/// A signal in progress, which tries one handler per machine step.
+///
+/// Nothing unwinds while it searches. A handler runs above this frame, at
+/// the point of signaling, with the handler chain set to the clusters
+/// outside its own; when it returns it has declined, and the search goes
+/// on. A handler that transfers control leaves through this frame, which
+/// restores the chain.
+struct k_signal {
+    value condition{};        ///< What was signaled.
+    signal_kind kind{};       ///< What happens when no handler takes it.
+    char const *message = ""; ///< The error a declined ERROR leaves with.
+    int cluster = -1;         ///< The cluster being searched, or none left.
+    value rest{};             ///< Its handlers not yet tried.
+    int saved = -1;           ///< The handler chain when the signal began.
+};
+// c0b1f326-cf8c-4f5a-a5fe-ce852045996b end
+
 } // namespace detail
 
 // 0b7a5e42-9d3c-4b19-83f4-6e5c2a1b7d04
@@ -255,7 +294,8 @@ class machine {
         std::variant<detail::k_if, detail::k_sequence, k_args, detail::k_block,
                      detail::k_return_from, detail::k_protect, k_params,
                      detail::k_assign, detail::k_dynamic, detail::k_defvar,
-                     detail::k_catch_tag, detail::k_catch, detail::k_tagbody>;
+                     detail::k_catch_tag, detail::k_catch, detail::k_tagbody,
+                     detail::k_handlers, detail::k_signal>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -334,6 +374,39 @@ class machine {
     /// Exits to the innermost active catch whose tag is EQ to @p tag.
     constexpr auto throw_to(value const &tag, multiple_values payload) -> void;
 
+    /// Signals @p condition from where control is now, without unwinding.
+    /// A declined error leaves on the error channel with @p message.
+    constexpr auto begin_signal(value condition, detail::signal_kind kind,
+                                char const *message) -> void;
+
+    /// Signals an error of type @p type the machine itself found, with slots
+    /// @p first and @p second. With no handler to take it, the program
+    /// leaves with the diagnostic @p message, as it did before conditions.
+    constexpr auto signal_error(condition_type type, value first, value second,
+                                char const *message) -> void;
+
+    /// Signals a `type-error` for @p datum, which is not of the type named
+    /// @p expected.
+    constexpr auto signal_type_error(value datum, std::string_view expected,
+                                     char const *message) -> void;
+
+    /// Signals the error a function designator that names nothing callable
+    /// stands for: an undefined function, or a type error.
+    constexpr auto fail_designator(value const &designator,
+                                   foundation::parse_error const &why) -> void;
+
+    /// SIGNAL, ERROR or WARN, as @p op says, of the condition @p args
+    /// designate.
+    constexpr auto raise(builtin_op op, arg_list const &args) -> void;
+
+    /// Establishes the handler cluster @p args[0] and calls the thunk
+    /// @p args[1] with it visible.
+    constexpr auto establish_handlers(arg_list const &args) -> void;
+
+    /// Tries the next handler of the signal @p f, moves to the next cluster,
+    /// or finishes the signal.
+    constexpr auto next_handler(detail::k_signal &f) -> void;
+
     /// Enters the closure @p ref with @p args bound to its parameters.
     constexpr auto enter_closure(closure_ref ref, arg_list const &args) -> void;
 
@@ -374,6 +447,7 @@ class machine {
     detail::lexical_scope env_{};
     std::optional<invocation> call_{};
     int next_activation_ = 0;
+    int handlers_ = -1; ///< The innermost visible handler cluster's frame.
     outcome pending_{value{}};
 };
 // 0b7a5e42-9d3c-4b19-83f4-6e5c2a1b7d04 end
@@ -424,7 +498,12 @@ struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
             bound = self->symbols_.value(leaf.id);
         }
         if (!bound) {
-            return foundation::parse_error{{}, "unbound variable"};
+            // Signaling pushes a frame and leaves the machine's own pending
+            // outcome to resume it; returning that outcome keeps it.
+            self->signal_error(condition_type::unbound_variable,
+                               symbol_value(leaf.id), nil_value(self->known_),
+                               "unbound variable");
+            return self->pending_;
         }
         return outcome{*bound};
     }
@@ -813,6 +892,23 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         self->go_to(children[next], f.env);
     }
 
+    constexpr auto operator()(detail::k_handlers const &f) const -> void {
+        int const outer = f.outer;
+        self->konts_.pop_back();
+        self->handlers_ = outer;
+    }
+
+    constexpr auto operator()(detail::k_signal &f) const -> void {
+        if (!self->pending_.is_value()) {
+            // A handler transferred control, or failed: the signal is over.
+            int const saved = f.saved;
+            self->konts_.pop_back();
+            self->handlers_ = saved;
+            return;
+        }
+        self->next_handler(f);
+    }
+
     constexpr auto operator()(detail::k_protect &f) const -> void {
         auto const &children = self->program_.branch(f.node).children;
         if (f.stage == 0) {
@@ -838,11 +934,12 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::leaf_visitor::operator()(
     core::core_function leaf) const -> outcome {
-    return to_outcome(foundation::fmap(
-        [](function_binding const &target) {
-            return value{value_function{target}};
-        },
-        self->lookup_function(leaf.id)));
+    auto const target = self->lookup_function(leaf.id);
+    if (!target.has_value()) {
+        self->fail_designator(symbol_value(leaf.id), target.error());
+        return self->pending_;
+    }
+    return outcome{value{value_function{target.value()}}};
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
@@ -980,7 +1077,7 @@ machine<Limits, CoreTree, SymbolTable>::call_designator(value const &designator,
                                                         arg_list args) -> void {
     auto const target = resolve_designator(designator);
     if (!target.has_value()) {
-        complete(outcome{target.error()});
+        fail_designator(designator, target.error());
         return;
     }
     schedule_call(target.value(), std::move(args));
@@ -1047,19 +1144,47 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         enter_closure(std::get<closure_ref>(target), args);
         return;
     }
-    if (*op == builtin_op::gensym) {
+    if (auto const arity = arity_of(*op);
+        !detail::arity_ok(args, arity.least, arity.most)) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), arity_message(*op));
+        return;
+    }
+    switch (*op) {
+    case builtin_op::gensym:
         complete(to_outcome(make_gensym(args, store_, symbols_)));
         return;
-    }
-    if (*op != builtin_op::funcall && *op != builtin_op::apply) {
-        complete(apply_builtin(*op, args, store_, known_));
+    case builtin_op::signal:
+    case builtin_op::error:
+    case builtin_op::warn:
+        raise(*op, args);
+        return;
+    case builtin_op::handler_bind:
+        establish_handlers(args);
+        return;
+    case builtin_op::make_condition:
+        complete(to_outcome(make_condition(store_, args, known_, symbols_)));
+        return;
+    case builtin_op::typep:
+        complete(to_outcome(foundation::fmap(
+            [this](bool holds) { return boolean_value(holds, known_); },
+            condition_typep(args[0], args[1], known_, symbols_))));
+        return;
+    case builtin_op::funcall:
+    case builtin_op::apply:
+        break;
+    default: {
+        auto applied = apply_builtin(*op, args, store_, known_);
+        if (applied.is_error()) {
+            if (auto const failure = argument_type_failure(*op, args, known_)) {
+                signal_type_error(failure->datum, failure->expected,
+                                  applied.as_error().message);
+                return;
+            }
+        }
+        complete(std::move(applied));
         return;
     }
-    int const minimum = *op == builtin_op::apply ? 2 : 1;
-    if (args.size() < minimum) {
-        complete(
-            outcome{foundation::parse_error{{}, "wrong number of arguments"}});
-        return;
     }
     auto const collected = *op == builtin_op::apply
                                ? spread_arguments(args)
@@ -1083,8 +1208,9 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::leave_block(
             return (block != nullptr && block->activation == activation) ||
                    (tagbody != nullptr && tagbody->activation == activation);
         })) {
-        complete(outcome{foundation::parse_error{
-            {}, "nonlocal exit: target has already exited"}});
+        signal_error(condition_type::control_error, nil_value(known_),
+                     nil_value(known_),
+                     "nonlocal exit: target has already exited");
         return;
     }
     complete(outcome{unwind{name, std::move(payload), activation}});
@@ -1099,8 +1225,10 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::throw_to(
         return waiting != nullptr && waiting->tag == tag;
     });
     if (found == active.end()) {
-        complete(
-            outcome{foundation::parse_error{{}, "throw: no catch for tag"}});
+        // Signaled here, before anything unwinds, so a handler sees the
+        // cleanups between the throw and the top still pending.
+        signal_error(condition_type::control_error, nil_value(known_),
+                     nil_value(known_), "throw: no catch for tag");
         return;
     }
     complete(outcome{unwind{
@@ -1238,7 +1366,7 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::call_function(
     symbol::symbol_id callee, arg_list const &args) -> void {
     auto const target = lookup_function(callee);
     if (!target.has_value()) {
-        complete(outcome{target.error()});
+        fail_designator(symbol_value(callee), target.error());
         return;
     }
     schedule_call(target.value(), args);
@@ -1258,8 +1386,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::enter_closure(
     if (args.size() < lambda->params.size() ||
         (!lambda->rest.valid() && !lambda->has_key &&
          args.size() > lambda->params.size() + lambda->optional_count)) {
-        complete(
-            outcome{foundation::parse_error{{}, "wrong number of arguments"}});
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "wrong number of arguments");
         return;
     }
     auto const bound =
@@ -1349,26 +1477,21 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_argument_tail(
     k_params const &state) -> foundation::result<value> {
     auto const &lambda =
         std::get<core::core_lambda>(program_.branch(state.node).tag);
-    return foundation::and_then(
-        validate_keywords(lambda, state.args),
-        [&](bool) -> foundation::result<value> {
-            if (!lambda.rest.valid()) {
-                return state.env.variables;
-            }
-            auto const rest = foundation::fold_left_short(
-                state.args |
-                    std::views::drop(lambda.params.size() +
-                                     lambda.optional_count) |
-                    std::views::reverse,
-                nil_value(known_), [this](value tail, value const &head) {
-                    return store_.cons(head, std::move(tail));
-                });
-            return foundation::and_then(rest, [&](value const &list) {
-                return bind_variable(
-                    state.env.variables, lambda.rest, list,
-                    std::ranges::contains(lambda.specials, lambda.rest));
-            });
+    if (!lambda.rest.valid()) {
+        return state.env.variables;
+    }
+    auto const rest = foundation::fold_left_short(
+        state.args |
+            std::views::drop(lambda.params.size() + lambda.optional_count) |
+            std::views::reverse,
+        nil_value(known_), [this](value tail, value const &head) {
+            return store_.cons(head, std::move(tail));
         });
+    return foundation::and_then(rest, [&](value const &list) {
+        return bind_variable(
+            state.env.variables, lambda.rest, list,
+            std::ranges::contains(lambda.specials, lambda.rest));
+    });
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
@@ -1377,6 +1500,12 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::bind_next(k_params state)
     auto const &definition = program_.branch(state.node);
     auto const &lambda = std::get<core::core_lambda>(definition.tag);
     if (!state.tail_bound && state.next >= lambda.optional_count) {
+        auto const checked = validate_keywords(lambda, state.args);
+        if (!checked.has_value()) {
+            signal_error(condition_type::program_error, nil_value(known_),
+                         nil_value(known_), checked.error().message);
+            return;
+        }
         auto const scope = bind_argument_tail(state);
         if (!scope.has_value()) {
             complete(outcome{scope.error()});
@@ -1450,10 +1579,161 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::restore_dynamic(
     }
 }
 
+// 0d661282-8d5b-413d-83c1-97334c0f29fa
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_signal(
+    value condition, detail::signal_kind kind, char const *message) -> void {
+    int const cluster = handlers_;
+    value const rest =
+        cluster >= 0 ? std::get<detail::k_handlers>(konts_[cluster]).cluster
+                     : nil_value(known_);
+    if (push(frame{detail::k_signal{std::move(condition), kind, message,
+                                    cluster, rest, handlers_}})) {
+        // Resuming the frame with any value tries the first handler.
+        complete(outcome{nil_value(known_)});
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::next_handler(detail::k_signal &f)
+    -> void {
+    if (auto const pair = as_cons(f.rest); pair.valid()) {
+        // establish_handlers checked the cluster: it alternates type names
+        // and handlers, and ends in nil.
+        cons_cell const named = store_.cell(pair);
+        cons_cell const handler = store_.cell(as_cons(named.cdr));
+        f.rest = handler.cdr;
+        auto const type = condition_type_of(named.car, symbols_);
+        if (type &&
+            is_subtype(std::get<value_condition>(f.condition).type, *type)) {
+            handlers_ = std::get<detail::k_handlers>(konts_[f.cluster]).outer;
+            arg_list args;
+            args.push_back(f.condition);
+            call_designator(handler.car, std::move(args));
+        }
+        return;
+    }
+    if (f.cluster >= 0) {
+        f.cluster = std::get<detail::k_handlers>(konts_[f.cluster]).outer;
+        f.rest = f.cluster >= 0
+                     ? std::get<detail::k_handlers>(konts_[f.cluster]).cluster
+                     : nil_value(known_);
+        return;
+    }
+    detail::signal_kind const kind = f.kind;
+    char const *const message = f.message;
+    int const saved = f.saved;
+    konts_.pop_back();
+    handlers_ = saved;
+    if (kind == detail::signal_kind::error) {
+        complete(outcome{foundation::parse_error{{}, message}});
+        return;
+    }
+    complete(outcome{nil_value(known_)});
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::establish_handlers(arg_list const &args)
+    -> void {
+    struct walk {
+        int count;
+        value rest;
+    };
+    auto const walked = foundation::fold_left_short(
+        store_.list(args[0]), walk{0, args[0]},
+        [this](walk state, value const &element) -> foundation::result<walk> {
+            if (state.count % 2 == 0 && !condition_type_of(element, symbols_)) {
+                return foundation::parse_error{
+                    {}, "handler-bind: not a condition type"};
+            }
+            ++state.count;
+            state.rest = store_.cell(as_cons(state.rest)).cdr;
+            return state;
+        });
+    if (!walked.has_value()) {
+        complete(outcome{walked.error()});
+        return;
+    }
+    if (walked.value().count % 2 != 0 ||
+        !is_false(walked.value().rest, known_)) {
+        complete(outcome{foundation::parse_error{
+            {}, "handler-bind: malformed handler cluster"}});
+        return;
+    }
+    if (!push(frame{detail::k_handlers{args[0], handlers_}})) {
+        return;
+    }
+    handlers_ = konts_.size() - 1;
+    call_designator(args[1], arg_list{});
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::raise(builtin_op op,
+                                              arg_list const &args) -> void {
+    condition_type const simple =
+        op == builtin_op::signal ? condition_type::simple_condition
+        : op == builtin_op::warn ? condition_type::simple_warning
+                                 : condition_type::simple_error;
+    auto const made = coerce_condition(store_, args, simple, known_, symbols_);
+    if (!made.has_value()) {
+        complete(outcome{made.error()});
+        return;
+    }
+    detail::signal_kind const kind =
+        op == builtin_op::signal ? detail::signal_kind::signal
+        : op == builtin_op::warn ? detail::signal_kind::warn
+                                 : detail::signal_kind::error;
+    auto const type = std::get<value_condition>(made.value()).type;
+    begin_signal(made.value(), kind,
+                 condition_types[static_cast<int>(type)].unhandled);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::signal_error(
+    condition_type type, value first, value second, char const *message)
+    -> void {
+    auto const made = make_condition_object(store_, type, std::move(first),
+                                            std::move(second));
+    if (!made.has_value()) {
+        // No room for the condition: the error still leaves, unsignaled.
+        complete(outcome{foundation::parse_error{{}, message}});
+        return;
+    }
+    begin_signal(made.value(), detail::signal_kind::error, message);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::signal_type_error(
+    value datum, std::string_view expected, char const *message) -> void {
+    // The expected type is interned here, when it is first needed; with no
+    // room to intern it, the slot holds nil and the error is still signaled.
+    auto const named = symbol::intern_checked(symbols_, expected);
+    signal_error(condition_type::type_error, std::move(datum),
+                 named.has_value() ? symbol_value(named.value())
+                                   : nil_value(known_),
+                 message);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::fail_designator(
+    value const &designator, foundation::parse_error const &why) -> void {
+    if (std::holds_alternative<value_symbol>(designator)) {
+        signal_error(condition_type::undefined_function, designator,
+                     nil_value(known_), why.message);
+        return;
+    }
+    signal_type_error(designator, "FUNCTION", why.message);
+}
+// 0d661282-8d5b-413d-83c1-97334c0f29fa end
+
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::run(int root)
     -> outcome {
     control_ = root;
+    handlers_ = -1;
     env_ = detail::lexical_scope{nil_value(known_), nil_value(known_)};
     konts_ = {};
     call_.reset();
@@ -1465,6 +1745,7 @@ template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::call(
     function_binding target, std::span<value const> args) -> outcome {
     control_ = -1;
+    handlers_ = -1;
     env_ = detail::lexical_scope{nil_value(known_), nil_value(known_)};
     konts_ = {};
     call_.reset();
@@ -1492,6 +1773,7 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::drive() -> outcome {
             });
         konts_ = {};
         call_.reset();
+        handlers_ = -1;
     }
     // The trampoline's success value is a step count, which says only that
     // the machine halted; what the program produced is in pending_.

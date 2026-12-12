@@ -10,6 +10,7 @@ target_sources(
             BASE_DIRS ${PROJECT_SOURCE_DIR}/src
             FILES
                 builtin.hpp
+                condition.hpp
                 environment.hpp
                 heap.hpp
                 machine.hpp
@@ -26,6 +27,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
         cl_eval_test
         PRIVATE
             builtin.test.cpp
+            condition.test.cpp
             environment.test.cpp
             heap.test.cpp
             machine.test.cpp
