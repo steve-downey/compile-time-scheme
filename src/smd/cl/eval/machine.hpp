@@ -67,7 +67,9 @@ struct k_sequence {
 };
 
 /// Waiting for one subform, to evaluate the next and then combine them —
-/// the arguments of a call, or the two halves of a hermetic pair.
+/// the arguments of a call, or the two halves of a hermetic pair. Each
+/// subform contributes its primary value, except where
+/// @ref takes_all_values says it contributes every value.
 ///
 /// @tparam MaxArgs Maximum subforms this frame can collect.
 template <int MaxArgs>
@@ -79,6 +81,23 @@ struct k_arguments {
     foundation::static_vector<value, MaxArgs>
         collected{}; ///< Subform values so far, left to right.
 };
+
+// d790cbf4-a399-4c5f-97fd-11f8ca7d7cdf
+/// Returns true if the subform at @p index of a form tagged @p tag
+/// contributes all of its values rather than only its primary value: the
+/// result form of THROW, and every form after the function in
+/// MULTIPLE-VALUE-CALL. Every other frame that waits for a subform takes its
+/// primary value; a frame that does not wait for one passes on whatever
+/// completes the form, all its values included.
+[[nodiscard]] constexpr auto takes_all_values(core::core_tag const &tag,
+                                              int index) -> bool {
+    if (std::holds_alternative<core::core_throw>(tag)) {
+        return index == 1;
+    }
+    auto const *invoke = std::get_if<core::core_invoke>(&tag);
+    return invoke != nullptr && invoke->spread_values && index >= 1;
+}
+// d790cbf4-a399-4c5f-97fd-11f8ca7d7cdf end
 
 /// Waiting for a parameter initializer, or an already-supplied argument.
 /// Keeping binding in a frame lets defaults call Lisp functions or unwind.
@@ -310,10 +329,10 @@ class machine {
     [[nodiscard]] constexpr auto spread_arguments(arg_list const &args) const
         -> foundation::result<arg_list>;
     constexpr auto leave_block(symbol::symbol_id name, int activation,
-                               value payload) -> void;
+                               multiple_values payload) -> void;
 
     /// Exits to the innermost active catch whose tag is EQ to @p tag.
-    constexpr auto throw_to(value const &tag, value payload) -> void;
+    constexpr auto throw_to(value const &tag, multiple_values payload) -> void;
 
     /// Enters the closure @p ref with @p args bound to its parameters.
     constexpr auto enter_closure(closure_ref ref, arg_list const &args) -> void;
@@ -544,11 +563,14 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
     }
 
     constexpr auto operator()(core::core_throw) const -> void {
-        if (args.size() != 2) {
+        if (args.empty() || args.size() > multiple_values_limit + 1) {
             self->malformed();
             return;
         }
-        self->throw_to(args[0], args[1]);
+        multiple_values::list carried;
+        carried.append_range(args | std::views::drop(1));
+        self->throw_to(args[0],
+                       multiple_values{carried, nil_value(self->known_)});
     }
 
     constexpr auto operator()(core::core_catch) const -> void { unreachable(); }
@@ -630,14 +652,20 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
             self->konts_.pop_back();
             return;
         }
-        if (f.collected.size() >= f.collected.capacity()) {
+        auto const &branch = self->program_.branch(f.node);
+        auto const incoming =
+            detail::takes_all_values(branch.tag, f.next - 1)
+                ? self->pending_.as_values().all()
+                : std::span<value const>{&self->pending_.as_value(), 1};
+        if (f.collected.size() + static_cast<int>(incoming.size()) >
+            f.collected.capacity()) {
             self->konts_.pop_back();
             self->complete(outcome{
                 foundation::parse_error{{}, "too many arguments in one call"}});
             return;
         }
-        f.collected.push_back(self->pending_.as_value());
-        auto const &children = self->program_.branch(f.node).children;
+        f.collected.append_range(incoming);
+        auto const &children = branch.children;
         if (f.next < children.size()) {
             int const next = f.next;
             ++f.next;
@@ -733,7 +761,7 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         if (!self->pending_.is_value()) {
             return;
         }
-        self->leave_block(name, activation, self->pending_.as_value());
+        self->leave_block(name, activation, self->pending_.as_values());
     }
 
     constexpr auto operator()(detail::k_catch_tag const &f) const -> void {
@@ -763,8 +791,8 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         auto const &children = self->program_.branch(f.node).children;
         if (self->pending_.is_unwind() &&
             self->pending_.as_unwind().activation == f.activation) {
-            auto const *target =
-                std::get_if<value_fixnum>(&self->pending_.as_unwind().payload);
+            auto const *target = std::get_if<value_fixnum>(
+                &self->pending_.as_unwind().payload.primary());
             if (target == nullptr || target->value < 0) {
                 self->konts_.pop_back();
                 self->malformed();
@@ -1047,7 +1075,7 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::leave_block(
-    symbol::symbol_id name, int activation, value payload) -> void {
+    symbol::symbol_id name, int activation, multiple_values payload) -> void {
     if (activation >= 0 &&
         !std::ranges::any_of(konts_, [activation](frame const &f) {
             auto const *block = std::get_if<detail::k_block>(&f);
@@ -1063,9 +1091,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::leave_block(
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
-constexpr auto
-machine<Limits, CoreTree, SymbolTable>::throw_to(value const &tag,
-                                                 value payload) -> void {
+constexpr auto machine<Limits, CoreTree, SymbolTable>::throw_to(
+    value const &tag, multiple_values payload) -> void {
     auto const active = konts_ | std::views::reverse;
     auto const found = std::ranges::find_if(active, [&tag](frame const &f) {
         auto const *waiting = std::get_if<detail::k_catch>(&f);

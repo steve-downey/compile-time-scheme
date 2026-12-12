@@ -138,6 +138,14 @@ constexpr auto the_control_tags_are_comparable_values() -> bool {
            core_lambda{} == core_lambda{};
 }
 
+// MULTIPLE-VALUE-CALL is an indirect call with one flag set.
+constexpr auto spreading_values_is_part_of_the_call() -> bool {
+    using namespace smd::cl::core;
+    return core_invoke{} == core_invoke{false, false} &&
+           !(core_invoke{false, true} == core_invoke{}) &&
+           !(core_invoke{false, true} == core_invoke{true, false});
+}
+
 // A tagbody is named like a block but is not one: it continues after it
 // catches an exit.
 constexpr auto a_tagbody_is_not_a_block() -> bool {
@@ -262,6 +270,7 @@ static_assert(a_string_leaf_owns_its_characters());
 static_assert(quoted_data_composes());
 static_assert(the_control_tags_are_comparable_values());
 static_assert(a_tagbody_is_not_a_block());
+static_assert(spreading_values_is_part_of_the_call());
 static_assert(naming_a_block_is_not_leaving_it());
 static_assert(a_lambda_carries_its_parameters());
 static_assert(a_definition_nests_three_tags());
@@ -283,6 +292,7 @@ TEST_CASE("AstTest - QuotedDataComposes") { CHECK(quoted_data_composes()); }
 TEST_CASE("AstTest - ControlTags") {
     CHECK(the_control_tags_are_comparable_values());
     CHECK(a_tagbody_is_not_a_block());
+    CHECK(spreading_values_is_part_of_the_call());
     CHECK(naming_a_block_is_not_leaving_it());
     CHECK(a_lambda_carries_its_parameters());
     CHECK(a_definition_nests_three_tags());

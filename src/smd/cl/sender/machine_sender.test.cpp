@@ -311,3 +311,11 @@ TEST_CASE("MachineSenderTest - ThrowsAndTransfersUseTheSameMachine") {
     CHECK(std::string_view{error_done.as_error().message} ==
           "throw: no catch for tag");
 }
+
+TEST_CASE("MachineSenderTest - SeveralValuesSendThePrimaryValue") {
+    compiled several = compile_source("(values-list '(6 7))");
+    auto const done = run_sender(evaluate<standard_limits>(
+        several.program, several.symbols, several.known));
+    REQUIRE(done.is_value());
+    CHECK(done.as_value() == value{value_fixnum{6}});
+}

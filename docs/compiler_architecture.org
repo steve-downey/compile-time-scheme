@@ -363,7 +363,7 @@ Every corpus form that uses no macro, across every corpus table, expands to the 
 :CUSTOM_ID: dd565386-f761-44cf-b10e-a69011e9f874
 :END:
 
-CATCH, THROW, TAGBODY and GO all use the unwind a block uses: a target activation and one payload value.
+CATCH, THROW, TAGBODY and GO all use the unwind a block uses: a target activation and a payload.
 They differ in how the target is found.
 
 A catch tag is a value with dynamic extent, so CATCH's exit point is a frame and not a lexical binding.
@@ -391,6 +391,38 @@ Expansion runs before elaboration, so a statement whose expansion is an atom wou
 The expander gives statements their own role and wraps such an atom in PROGN.
 
 #+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::fd714faf-0d6c-43e8-9936-d15b035255fc]] :lines 2- :src cpp :end "fd714faf-0d6c-43e8-9936-d15b035255fc end"
+
+** Multiple values travel as one carrier
+:PROPERTIES:
+:CUSTOM_ID: 03ecba98-5ed6-4919-b7ce-20ba887df9ca
+:END:
+
+A form completes with any number of values, and an exit carries them all.
+Both use one carrier, =eval::multiple_values=: the primary value, plus a list when there are not exactly one.
+The value channel of =outcome= holds it, and so does an unwind's payload.
+=outcome::as_value= returns the primary value, which is =nil= when there are none, so every frame that wanted one value before still reads one.
+
+Multiple values are not an object: no variable, cons or closure holds them.
+The list's bound is therefore ANSI's least =multiple-values-limit=, 20, a language constant rather than storage a program configures, and =eval::value= stays free of capacity (decision D14).
+Copying a carrier copies the list only when it is present, so a completion with one value costs what it did.
+
+#+transclude: [[file:../src/smd/cl/eval/outcome.hpp::4d13956c-6d19-41bf-b7b2-041b1a4d9b19]] :lines 2- :src cpp :end "4d13956c-6d19-41bf-b7b2-041b1a4d9b19 end"
+
+No frame was taught to pass values on.
+A frame that does not wait for a subform passes on whatever completes the form, so the last form of a body, an IF arm, a function's result, a block or catch that is left normally or by an exit, and the form an UNWIND-PROTECT protects all keep every value.
+=k_protect= saves the whole outcome while its cleanups run.
+A frame that waits for a subform takes its primary value, with two exceptions: THROW's result form and the argument forms of MULTIPLE-VALUE-CALL.
+GO's payload is a statement ordinal; the tagbody reads its primary value.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::d790cbf4-a399-4c5f-97fd-11f8ca7d7cdf]] :lines 2- :src cpp :end "d790cbf4-a399-4c5f-97fd-11f8ca7d7cdf end"
+
+MULTIPLE-VALUE-CALL is an indirect call whose argument forms spread, so it is =core_invoke= with a flag rather than a new tag (decision D18).
+VALUES and VALUES-LIST are builtins, so =funcall= and =apply= reach them.
+MULTIPLE-VALUE-BIND, MULTIPLE-VALUE-LIST and MULTIPLE-VALUE-PROG1 are host macros that expand to MULTIPLE-VALUE-CALL.
+A binding becomes a lambda with =&optional= variables and a fresh =&rest= variable, so missing values are =nil= and extra ones are dropped.
+MULTIPLE-VALUE-PROG1 adds the later forms as one more argument that ends with =(values)= and so contributes nothing.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::31e62aa7-4da7-4c7b-9a99-1654be63728f]] :lines 2- :src cpp :end "31e62aa7-4da7-4c7b-9a99-1654be63728f end"
 
 ** The interned symbol table survives into the runtime program
 

@@ -465,6 +465,20 @@ constexpr auto unwind_protect_is_protected_form_then_cleanups() -> bool {
            fails("(unwind-protect)");
 }
 
+// MULTIPLE-VALUE-CALL is an indirect call whose argument forms spread.
+constexpr auto multiple_value_call_spreads_its_arguments() -> bool {
+    using smd::cl::core::core_invoke;
+    auto const r = elaborated("(multiple-value-call #'f (g) 1)");
+    if (!r.has_value()) {
+        return false;
+    }
+    auto const &root = r.value().branch(r.value().root());
+    return std::holds_alternative<core_invoke>(root.tag) &&
+           std::get<core_invoke>(root.tag) == core_invoke{false, true} &&
+           root.children.size() == 3 && fails("(multiple-value-call)") &&
+           elaborated("(multiple-value-call #'f)").has_value();
+}
+
 // GO is an exit to its TAGBODY carrying the ordinal of the statement after
 // the tag. Tags emit nothing, so a trailing tag's ordinal is one past the last.
 constexpr auto go_is_an_exit_to_its_tagbody() -> bool {
@@ -587,6 +601,7 @@ static_assert(return_from_takes_an_optional_value());
 static_assert(malformed_exits_are_diagnosed());
 static_assert(any_symbol_names_a_block());
 static_assert(go_is_an_exit_to_its_tagbody());
+static_assert(multiple_value_call_spreads_its_arguments());
 static_assert(a_go_needs_a_visible_tag());
 static_assert(unwind_protect_is_protected_form_then_cleanups());
 static_assert(an_unmentioned_operator_is_not_resolved());
@@ -641,6 +656,7 @@ TEST_CASE("ElaborateTest - NonLocalExit") {
     CHECK(malformed_exits_are_diagnosed());
     CHECK(any_symbol_names_a_block());
     CHECK(go_is_an_exit_to_its_tagbody());
+    CHECK(multiple_value_call_spreads_its_arguments());
     CHECK(a_go_needs_a_visible_tag());
     CHECK(unwind_protect_is_protected_form_then_cleanups());
 }

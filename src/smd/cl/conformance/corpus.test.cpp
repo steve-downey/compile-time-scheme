@@ -319,3 +319,17 @@ TEST_CASE("CorpusTest - NonlocalControl") {
                               CHECK(satisfies(c));
                           });
 }
+
+static_assert([]<std::size_t... I>(std::index_sequence<I...>) {
+    return (verified_base_case<smd::cl::conformance::multiple_values, I> &&
+            ...);
+}(std::make_index_sequence<smd::cl::conformance::multiple_values.size()>{}));
+
+TEST_CASE("CorpusTest - MultipleValues") {
+    std::ranges::for_each(smd::cl::conformance::multiple_values,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

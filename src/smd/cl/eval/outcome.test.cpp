@@ -13,6 +13,8 @@
 
 #include <string_view>
 
+using smd::cl::eval::multiple_values;
+using smd::cl::eval::multiple_values_limit;
 using smd::cl::eval::outcome;
 using smd::cl::eval::symbol_value;
 using smd::cl::eval::to_outcome;
@@ -82,6 +84,44 @@ constexpr auto an_unwind_may_carry_any_value() -> bool {
 }
 
 // ------------------------------------------------------------------
+// Multiple values
+// ------------------------------------------------------------------
+
+constexpr auto nil = symbol_value(here);
+
+// One value is one value however it was made, so a list of one compares
+// equal to the value itself, and a context that wants one value reads it.
+constexpr auto one_value_has_one_spelling() -> bool {
+    multiple_values::list one;
+    one.push_back(a_value);
+    return multiple_values{one, nil} == multiple_values{a_value} &&
+           multiple_values{one, nil}.all().size() == 1 &&
+           outcome{multiple_values{one, nil}} == outcome{a_value};
+}
+
+// With no values the primary value is nil; with several it is the first.
+constexpr auto the_primary_value_is_first_or_nil() -> bool {
+    multiple_values::list two;
+    two.push_back(a_value);
+    two.push_back(nil);
+    multiple_values const none{multiple_values::list{}, nil};
+    multiple_values const both{two, nil};
+    return none.all().empty() && none.primary() == nil &&
+           both.all().size() == 2 && both.primary() == a_value &&
+           both.all()[1] == nil && outcome{both}.as_value() == a_value &&
+           outcome{both}.as_values() == both && none != multiple_values{nil};
+}
+
+// An unwind carries values in the same carrier as a completion.
+constexpr auto an_unwind_carries_every_value() -> bool {
+    multiple_values::list two;
+    two.push_back(a_value);
+    two.push_back(a_value);
+    return unwind{here, multiple_values{two, nil}}.payload.all().size() == 2 &&
+           multiple_values_limit >= 20;
+}
+
+// ------------------------------------------------------------------
 // Widening from the two-alternative result
 // ------------------------------------------------------------------
 
@@ -108,6 +148,9 @@ static_assert(an_unwind_names_its_target());
 static_assert(an_unwind_may_carry_any_value());
 static_assert(widening_preserves_the_channel());
 static_assert(widening_keeps_the_message());
+static_assert(one_value_has_one_spelling());
+static_assert(the_primary_value_is_first_or_nil());
+static_assert(an_unwind_carries_every_value());
 
 TEST_CASE("OutcomeTest - HeaderIsIdempotent") { REQUIRE(true); }
 
@@ -125,4 +168,10 @@ TEST_CASE("OutcomeTest - UnwindNamesItsTarget") {
 TEST_CASE("OutcomeTest - Widening") {
     CHECK(widening_preserves_the_channel());
     CHECK(widening_keeps_the_message());
+}
+
+TEST_CASE("OutcomeTest - MultipleValues") {
+    CHECK(one_value_has_one_spelling());
+    CHECK(the_primary_value_is_first_or_nil());
+    CHECK(an_unwind_carries_every_value());
 }

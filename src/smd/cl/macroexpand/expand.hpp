@@ -114,7 +114,10 @@ enum class host_macro {
     disjunction,
     conditional,
     selection,
-    exit
+    exit,
+    value_binding, ///< MULTIPLE-VALUE-BIND.
+    value_list,    ///< MULTIPLE-VALUE-LIST.
+    value_prog1    ///< MULTIPLE-VALUE-PROG1.
 };
 enum class syntax {
     quote,
@@ -132,7 +135,8 @@ enum class syntax {
     cond,
     case_,
     tagbody,
-    go
+    go,
+    multiple_value_bind
 };
 
 enum class role {
@@ -184,6 +188,13 @@ struct builder {
     [[nodiscard]] constexpr auto selection(children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto key_test(symbol::symbol_id key, int keys)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto function_named(std::string_view name)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto value_binding(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto value_forms(host_macro op,
+                                             children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto rewrite(host_macro op, children const &values)
         -> foundation::result<int>;
@@ -245,11 +256,23 @@ template <class Tree, class Symbols>
 constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
                                                    Symbols const &symbols)
     -> foundation::static_vector<role, Tree{}.capacity()> {
-    constexpr std::array names{
-        "QUOTE",  "DECLARE",      "FUNCTION", "LAMBDA",
-        "DEFUN",  "LET",          "LET*",     "SETQ",
-        "DEFVAR", "DEFPARAMETER", "BLOCK",    "RETURN-FROM",
-        "COND",   "CASE",         "TAGBODY",  "GO"};
+    constexpr std::array names{"QUOTE",
+                               "DECLARE",
+                               "FUNCTION",
+                               "LAMBDA",
+                               "DEFUN",
+                               "LET",
+                               "LET*",
+                               "SETQ",
+                               "DEFVAR",
+                               "DEFPARAMETER",
+                               "BLOCK",
+                               "RETURN-FROM",
+                               "COND",
+                               "CASE",
+                               "TAGBODY",
+                               "GO",
+                               "MULTIPLE-VALUE-BIND"};
     std::array<symbol::symbol_id, names.size()> ids{};
     std::ranges::transform(names, ids.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);
@@ -326,6 +349,9 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         }
         if (named(p, syntax::go)) {
             return role::opaque;
+        }
+        if (named(p, syntax::multiple_value_bind)) {
+            return link.ordinal == 1 ? role::opaque : role::expression;
         }
         if (named(p, syntax::tagbody)) {
             return within.is_leaf(index) ? role::opaque : role::statement;
@@ -462,6 +488,12 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
     if (op == host_macro::selection) {
         return selection(values);
     }
+    if (op == host_macro::value_binding) {
+        return value_binding(values);
+    }
+    if (op == host_macro::value_list || op == host_macro::value_prog1) {
+        return value_forms(op, values);
+    }
     if (op == host_macro::exit) {
         if (values.size() > 2) {
             return foundation::parse_error{{},
@@ -506,6 +538,116 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
 }
 
 // b2207604-9847-458a-983e-c339953cf6de end
+
+// 31e62aa7-4da7-4c7b-9a99-1654be63728f
+/// `(function name)`, for a builtin the expansions below call.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::function_named(
+    std::string_view name) -> foundation::result<int> {
+    return foundation::and_then(named(name), [&](int callee) {
+        return form("FUNCTION", pack({callee}));
+    });
+}
+
+/// `(multiple-value-bind (var...) form body...)` becomes
+/// `(multiple-value-call (lambda (&optional var... &rest r) body...) form)`.
+/// Missing values default to `nil` and extra ones go to a fresh `&rest`
+/// variable, as CLHS MULTIPLE-VALUE-BIND requires. Declarations at the head
+/// of the body become the lambda's, where they still apply to the variables.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::value_binding(
+    children const &values) -> foundation::result<int> {
+    if (values.size() < 3) {
+        return foundation::parse_error{
+            {}, "multiple-value-bind takes variables and a form"};
+    }
+    int const variables = values[1];
+    auto const *name =
+        out.is_leaf(variables)
+            ? std::get_if<reader::datum_symbol>(&out.leaf(variables))
+            : nullptr;
+    auto const nil = symbols.find("NIL");
+    bool const none = name != nullptr && nil && name->id == *nil;
+    if (!none && (out.is_leaf(variables) ||
+                  out.branch(variables).tag != reader::datum_branch::list)) {
+        return foundation::parse_error{
+            {}, "multiple-value-bind takes a list of variables"};
+    }
+    auto const names =
+        none ? children{} : children{out.branch(variables).children};
+    if (names.size() + 3 > children{}.capacity() ||
+        values.size() > children{}.capacity()) {
+        return foundation::parse_error{{}, "macro expansion list too wide"};
+    }
+    auto const rest = fresh("REST");
+    if (!rest.has_value()) {
+        return rest.error();
+    }
+    return foundation::and_then(named("&OPTIONAL"), [&](int optional) {
+        return foundation::and_then(named("&REST"), [&](int tail) {
+            return foundation::and_then(
+                leaf(reader::datum_atom{reader::datum_symbol{rest.value()}}),
+                [&](int ignored) {
+                    auto parameters = pack({optional});
+                    parameters.append_range(names);
+                    parameters.push_back(tail);
+                    parameters.push_back(ignored);
+                    return foundation::and_then(
+                        branch(reader::datum_branch::list,
+                               std::move(parameters)),
+                        [&](int lambda_list) {
+                            auto lambda = pack({lambda_list});
+                            lambda.append_range(values | std::views::drop(3));
+                            return foundation::and_then(
+                                form("LAMBDA", std::move(lambda)),
+                                [&](int function) {
+                                    return form("MULTIPLE-VALUE-CALL",
+                                                pack({function, values[2]}));
+                                });
+                        });
+                });
+        });
+    });
+}
+
+/// `(multiple-value-list form)` becomes `(multiple-value-call #'list form)`.
+/// `(multiple-value-prog1 first form...)` becomes
+/// `(multiple-value-call #'values first (progn form... (values)))`: the
+/// later forms run after FIRST and contribute no values.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::value_forms(
+    host_macro op, children const &values) -> foundation::result<int> {
+    if (op == host_macro::value_list) {
+        if (values.size() != 2) {
+            return foundation::parse_error{
+                {}, "multiple-value-list takes one form"};
+        }
+        return foundation::and_then(function_named("LIST"), [&](int list) {
+            return form("MULTIPLE-VALUE-CALL", pack({list, values[1]}));
+        });
+    }
+    if (values.size() < 2) {
+        return foundation::parse_error{
+            {}, "multiple-value-prog1 takes a first form"};
+    }
+    return foundation::and_then(form("VALUES", {}), [&](int none) {
+        children later;
+        later.append_range(values | std::views::drop(2));
+        later.push_back(none);
+        return foundation::and_then(
+            form("PROGN", std::move(later)), [&](int sequence) {
+                return foundation::and_then(
+                    function_named("VALUES"), [&](int spread) {
+                        return form("MULTIPLE-VALUE-CALL",
+                                    pack({spread, values[1], sequence}));
+                    });
+            });
+    });
+}
+// 31e62aa7-4da7-4c7b-9a99-1654be63728f end
 
 namespace smd::cl::macroexpand::detail {
 
@@ -898,8 +1040,16 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
         return foundation::parse_error{{}, "macro expansion requires a root"};
     }
     auto const plans = detail::roles(source, symbols);
-    constexpr std::array names{"WHEN", "UNLESS", "AND",   "OR",
-                               "COND", "CASE",   "RETURN"};
+    constexpr std::array names{"WHEN",
+                               "UNLESS",
+                               "AND",
+                               "OR",
+                               "COND",
+                               "CASE",
+                               "RETURN",
+                               "MULTIPLE-VALUE-BIND",
+                               "MULTIPLE-VALUE-LIST",
+                               "MULTIPLE-VALUE-PROG1"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);

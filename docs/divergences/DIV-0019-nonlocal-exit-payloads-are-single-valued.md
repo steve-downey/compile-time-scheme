@@ -45,3 +45,10 @@ Appended, not edited in place, per the append-only rule for these docs.
 **Class: `defect`. The only silent wrong answer among the twenty.**
 This doc says so itself: `(multiple-value-bind (a b) (block b (return-from b (values 1 2))) ...)` binds `b` to `nil` with no diagnostic.
 The blocker it names — that widening the payload multiplies 256 records by `default_max_values` — is exactly what D14 removes by taking capacity out of type identity.
+
+## 2026-12-10 — multiple-values disposition
+
+In `cl` an unwind carries the same values carrier as a completion, so RETURN-FROM and THROW pass on every value of their result form, including none.
+`(multiple-value-bind (a b) (block b (return-from b (values 1 2))) ...)` binds `b` to 2.
+The witnesses are the `return-from.values`, `return-from.none`, `throw.values`, `throw.none` and `unwind-protect.*-values` cases of the multiple-values corpus.
+The record is closed for `cl`.

@@ -154,9 +154,14 @@ struct core_call {
 /// An indirect call: one callable child and its argument expressions.
 /// The callable is first by default; lowered bindings may put it last.
 /// A named core_call cannot express evaluating its callee as a subform.
+///
+/// MULTIPLE-VALUE-CALL is this call with every value of each argument form
+/// passed as arguments, so it needs a flag rather than a tag (decision D18).
 struct core_invoke {
     /// Lowered parallel bindings evaluate init forms before the callable.
     bool callee_last = false;
+    /// Each argument form contributes all its values, not only the first.
+    bool spread_values = false;
     // HIDDEN FRIEND
     friend constexpr auto operator==(core_invoke, core_invoke)
         -> bool = default;

@@ -260,7 +260,7 @@ The table, updated as later lanes land, records which now have an independently 
 | DEFMACRO, backquote | executable; DIV-0037 limits | C5b `backquote_gensym`; C5c `macro_functions` |
 | CATCH, THROW | executable, dynamic tags compared with EQ | `nonlocal_control` |
 | TAGBODY, GO | executable, lexical tags with activation identity | `nonlocal_control` |
-| MULTIPLE-VALUE-BIND | not implemented; one value per completion | multiple-values lane |
+| MULTIPLE-VALUE-BIND | host macro over MULTIPLE-VALUE-CALL; values survive exits | `multiple_values` |
 
 `cl` also has lambda-list keywords, `funcall`, `apply`, `gensym` and RETURN, which the pivot lacked.
 The pivot's sender backend has a successor that runs the same machine; it is not a second implementation.
@@ -298,7 +298,7 @@ A lane's brief names its files.
 `conformance/corpus.hpp` is shared by appending: each lane adds its own table and registers it in `corpus.test.cpp` and `sbcl_differential.test.cpp`.
 `docs/divergences/README.md` is shared by appending rows.
 
-The multiple-values brief is in `step-brief-language.md`.
+The conditions-and-restarts brief is in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

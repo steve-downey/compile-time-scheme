@@ -374,3 +374,35 @@ TEST_CASE("ExpandTest - TagbodyStatements") {
     CHECK(offered_calls("(tagbody m (m) (go (m)) (f (m)))") == 2);
     CHECK(a_user_macro_statement_stays_a_statement());
 }
+
+// The multiple-value macros expand to MULTIPLE-VALUE-CALL. A binding list is
+// names, never a form, and missing or extra values go to &OPTIONAL and a
+// fresh &REST variable.
+static_assert(expands_to(
+    "(multiple-value-bind (a b) (f) (declare (special a)) (g a b))",
+    "(MULTIPLE-VALUE-CALL (LAMBDA (&OPTIONAL A B &REST REST) (DECLARE "
+    "(SPECIAL A)) (G A B)) (F))"));
+static_assert(expands_to("(multiple-value-bind () (f))",
+                         "(MULTIPLE-VALUE-CALL (LAMBDA (&OPTIONAL &REST REST)) "
+                         "(F))"));
+static_assert(expands_to("(multiple-value-bind (when) (and) (or))",
+                         "(MULTIPLE-VALUE-CALL (LAMBDA (&OPTIONAL WHEN &REST "
+                         "REST) NIL) T)"));
+static_assert(expands_to("(multiple-value-list (f))",
+                         "(MULTIPLE-VALUE-CALL (FUNCTION LIST) (F))"));
+static_assert(expands_to("(multiple-value-prog1 (f) (g))",
+                         "(MULTIPLE-VALUE-CALL (FUNCTION VALUES) (F) (PROGN "
+                         "(G) (VALUES)))"));
+static_assert(expands_to("(multiple-value-bind a (f))", "error"));
+static_assert(expands_to("(multiple-value-bind (a))", "error"));
+static_assert(expands_to("(multiple-value-list)", "error"));
+static_assert(expands_to("(multiple-value-list 1 2)", "error"));
+static_assert(expands_to("(multiple-value-prog1)", "error"));
+static_assert(offered_calls("(multiple-value-bind (m) (m) (m))") == 2);
+
+TEST_CASE("ExpandTest - MultipleValueMacros") {
+    CHECK(expands_to("(multiple-value-list (f))",
+                     "(MULTIPLE-VALUE-CALL (FUNCTION LIST) (F))"));
+    CHECK(expands_to("(multiple-value-bind a (f))", "error"));
+    CHECK(offered_calls("(multiple-value-bind (m) (m) (m))") == 2);
+}

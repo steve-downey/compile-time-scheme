@@ -222,25 +222,26 @@ enum class node_role : unsigned char {
 
 /// Which form a compound datum in @ref node_role::evaluate denotes.
 enum class form_kind : unsigned char {
-    call,                ///< An ordinary function call.
-    conditional,         ///< `if`.
-    sequence,            ///< `progn`.
-    quotation,           ///< `quote`.
-    definition,          ///< `defun`.
-    named_block,         ///< `block`.
-    block_exit,          ///< `return-from`.
-    protection,          ///< `unwind-protect`.
-    lambda,              ///< Anonymous function.
-    function,            ///< FUNCTION special operator.
-    parallel_bindings,   ///< LET.
-    sequential_bindings, ///< LET*.
-    assignment,          ///< SETQ.
-    variable_definition, ///< DEFVAR or DEFPARAMETER.
-    dynamic_catch,       ///< CATCH.
-    dynamic_throw,       ///< THROW.
-    tagged_body,         ///< TAGBODY.
-    tag_transfer,        ///< GO.
-    declaration          ///< DECLARE, consumed by its enclosing body.
+    call,                 ///< An ordinary function call.
+    conditional,          ///< `if`.
+    sequence,             ///< `progn`.
+    quotation,            ///< `quote`.
+    definition,           ///< `defun`.
+    named_block,          ///< `block`.
+    block_exit,           ///< `return-from`.
+    protection,           ///< `unwind-protect`.
+    lambda,               ///< Anonymous function.
+    function,             ///< FUNCTION special operator.
+    parallel_bindings,    ///< LET.
+    sequential_bindings,  ///< LET*.
+    assignment,           ///< SETQ.
+    variable_definition,  ///< DEFVAR or DEFPARAMETER.
+    dynamic_catch,        ///< CATCH.
+    dynamic_throw,        ///< THROW.
+    tagged_body,          ///< TAGBODY.
+    tag_transfer,         ///< GO.
+    value_spreading_call, ///< MULTIPLE-VALUE-CALL.
+    declaration           ///< DECLARE, consumed by its enclosing body.
 };
 
 // 20b081ea-5806-495c-8476-d89fee98acdc
@@ -287,6 +288,7 @@ struct child_roles {
     case form_kind::dynamic_catch:
     case form_kind::dynamic_throw:
     case form_kind::tagged_body:
+    case form_kind::value_spreading_call:
     case form_kind::assignment:
     case form_kind::variable_definition:
     case form_kind::declaration:
@@ -315,19 +317,20 @@ struct operator_ids {
     symbol::symbol_id let{};
     symbol::symbol_id let_star{};
     symbol::symbol_id setq{};
-    symbol::symbol_id lambda{};        ///< `LAMBDA`.
-    symbol::symbol_id function{};      ///< `FUNCTION`.
-    symbol::symbol_id quote{};         ///< `QUOTE`.
-    symbol::symbol_id conditional{};   ///< `IF`.
-    symbol::symbol_id sequence{};      ///< `PROGN`.
-    symbol::symbol_id definition{};    ///< `DEFUN`.
-    symbol::symbol_id named_block{};   ///< `BLOCK`.
-    symbol::symbol_id block_exit{};    ///< `RETURN-FROM`.
-    symbol::symbol_id protection{};    ///< `UNWIND-PROTECT`.
-    symbol::symbol_id dynamic_catch{}; ///< `CATCH`.
-    symbol::symbol_id dynamic_throw{}; ///< `THROW`.
-    symbol::symbol_id tagged_body{};   ///< `TAGBODY`.
-    symbol::symbol_id tag_transfer{};  ///< `GO`.
+    symbol::symbol_id lambda{};               ///< `LAMBDA`.
+    symbol::symbol_id function{};             ///< `FUNCTION`.
+    symbol::symbol_id quote{};                ///< `QUOTE`.
+    symbol::symbol_id conditional{};          ///< `IF`.
+    symbol::symbol_id sequence{};             ///< `PROGN`.
+    symbol::symbol_id definition{};           ///< `DEFUN`.
+    symbol::symbol_id named_block{};          ///< `BLOCK`.
+    symbol::symbol_id block_exit{};           ///< `RETURN-FROM`.
+    symbol::symbol_id protection{};           ///< `UNWIND-PROTECT`.
+    symbol::symbol_id dynamic_catch{};        ///< `CATCH`.
+    symbol::symbol_id dynamic_throw{};        ///< `THROW`.
+    symbol::symbol_id tagged_body{};          ///< `TAGBODY`.
+    symbol::symbol_id tag_transfer{};         ///< `GO`.
+    symbol::symbol_id value_spreading_call{}; ///< `MULTIPLE-VALUE-CALL`.
 };
 
 /// Resolves the recognized special operators against @p symbols.
@@ -353,7 +356,8 @@ template <class SymbolTable>
                         find_or_invalid(symbols, "CATCH"),
                         find_or_invalid(symbols, "THROW"),
                         find_or_invalid(symbols, "TAGBODY"),
-                        find_or_invalid(symbols, "GO")};
+                        find_or_invalid(symbols, "GO"),
+                        find_or_invalid(symbols, "MULTIPLE-VALUE-CALL")};
 }
 
 /// Returns the symbol at the head of @p children, or the invalid id when
@@ -432,6 +436,9 @@ head_symbol(lowered_tree<MaxNodes, MaxList> const &tree,
     }
     if (head == operators.tag_transfer) {
         return form_kind::tag_transfer;
+    }
+    if (head == operators.value_spreading_call) {
+        return form_kind::value_spreading_call;
     }
     return form_kind::call;
 }
@@ -1804,6 +1811,26 @@ emit_throw(Ctx &ctx, typename Ctx::source_children const &children)
         });
 }
 
+/// Emits `(multiple-value-call function form...)` as an indirect call in
+/// which each form contributes all its values.
+template <class Ctx>
+[[nodiscard]] constexpr auto
+emit_value_spreading_call(Ctx &ctx,
+                          typename Ctx::source_children const &children)
+    -> foundation::result<int> {
+    if (children.size() < 2) {
+        return foundation::parse_error{
+            {}, "multiple-value-call takes a function form"};
+    }
+    return foundation::and_then(
+        collect_emitted<typename Ctx::out_children>(children, 1),
+        [&ctx](typename Ctx::out_children parts) {
+            return add_branch_checked(
+                ctx, core::core_tag{core::core_invoke{false, true}},
+                std::move(parts));
+        });
+}
+
 /// Emits `(unwind-protect protected cleanup...)`.
 template <class Ctx>
 [[nodiscard]] constexpr auto
@@ -1882,6 +1909,8 @@ emit_compound(Ctx &ctx, int index, node_plan const &plan,
         return emit_tagbody(ctx, index, source_children, children);
     case form_kind::tag_transfer:
         return emit_go(ctx, index, source_children);
+    case form_kind::value_spreading_call:
+        return emit_value_spreading_call(ctx, children);
     case form_kind::call:
         return emit_call(ctx, source_children, children);
     }

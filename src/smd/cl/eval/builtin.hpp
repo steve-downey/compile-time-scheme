@@ -56,7 +56,9 @@ enum class builtin_op : unsigned char {
     less,          ///< `(< number...)`
     greater,       ///< `(> number...)`
     funcall,       ///< Invoked by the machine, without C++ recursion.
-    apply          ///< Spreads a proper list and schedules another call.
+    apply,         ///< Spreads a proper list and schedules another call.
+    values,        ///< `(values object...)`: returns each argument.
+    values_list    ///< `(values-list list)`: returns each element.
 };
 
 /// One builtin's ANSI name, spelled as the reader's `:upcase` read case
@@ -73,7 +75,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 22> builtins{{
+inline constexpr std::array<builtin_entry, 24> builtins{{
     {"APPEND", builtin_op::append},   {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall}, {"APPLY", builtin_op::apply},
     {"CAR", builtin_op::car},         {"CDR", builtin_op::cdr},
@@ -85,6 +87,7 @@ inline constexpr std::array<builtin_entry, 22> builtins{{
     {"+", builtin_op::add},           {"-", builtin_op::subtract},
     {"*", builtin_op::multiply},      {"=", builtin_op::numeric_equal},
     {"<", builtin_op::less},          {">", builtin_op::greater},
+    {"VALUES", builtin_op::values},   {"VALUES-LIST", builtin_op::values_list},
 }};
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10 end
 
@@ -203,6 +206,40 @@ template <class Heap, class Args>
             return store.cons(element, std::move(tail));
         }));
 }
+
+// 93f44012-3178-4d0c-8269-b3717d4c1677
+/// Returns the elements of the proper list @p list as multiple values.
+template <class Heap>
+[[nodiscard]] constexpr auto spread_list(Heap const &store, value const &list,
+                                         standard_symbols known) -> outcome {
+    if (!is_false(list, known) && !is_cons(list)) {
+        return foundation::parse_error{{}, "argument must be a list"};
+    }
+    struct spread {
+        multiple_values::list elements;
+        value rest;
+    };
+    auto const walked = foundation::fold_left_short(
+        store.list(list), spread{{}, list},
+        [&store](spread state,
+                 value const &element) -> foundation::result<spread> {
+            if (state.elements.size() >= multiple_values_limit) {
+                return foundation::parse_error{{}, "too many values"};
+            }
+            state.elements.push_back(element);
+            state.rest = store.cell(as_cons(state.rest)).cdr;
+            return state;
+        });
+    if (!walked.has_value()) {
+        return outcome{walked.error()};
+    }
+    if (!is_false(walked.value().rest, known)) {
+        return foundation::parse_error{{},
+                                       "values-list requires a proper list"};
+    }
+    return outcome{multiple_values{walked.value().elements, nil_value(known)}};
+}
+// 93f44012-3178-4d0c-8269-b3717d4c1677 end
 
 /// Applies an arithmetic or comparison operation to @p args.
 ///
@@ -437,6 +474,19 @@ template <class Heap, class Args>
         }
         return outcome{boolean_value(
             std::holds_alternative<value_symbol>(args[0]), known)};
+    case builtin_op::values: {
+        if (args.size() > multiple_values_limit) {
+            return foundation::parse_error{{}, "too many values"};
+        }
+        multiple_values::list all;
+        all.append_range(args);
+        return outcome{multiple_values{all, nil_value(known)}};
+    }
+    case builtin_op::values_list:
+        if (!detail::arity_ok(args, 1, 1)) {
+            return wrong_arity;
+        }
+        return detail::spread_list(store, args[0], known);
     case builtin_op::length:
         if (!detail::arity_ok(args, 1, 1)) {
             return wrong_arity;
