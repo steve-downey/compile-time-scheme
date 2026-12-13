@@ -155,6 +155,25 @@ struct value_condition {
 };
 // cb0a8219-a6e9-457b-97fd-dd760ca4c481 end
 
+// 65e44d17-06c5-4265-868a-f18e1d59bb9e
+/// A restart object: a handle to the cons cell that holds its name and what
+/// invoking it does.
+///
+/// The car is the restart's name, a symbol or `nil` for an anonymous
+/// restart. The cdr is the function INVOKE-RESTART calls, or, for a restart
+/// the machine establishes itself, a fixnum naming the exit point that
+/// invoking it unwinds to. A restart is an object a handler finds, compares
+/// and passes on, so it is a value, and the cell's identity is the
+/// restart's.
+struct value_restart {
+    cons_ref cell{}; ///< The name and the action.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_restart, value_restart)
+        -> bool = default;
+};
+// 65e44d17-06c5-4265-868a-f18e1d59bb9e end
+
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38
 /// The same callable target is stored in a function slot and in a value.
 using function_binding = std::variant<builtin_op, closure_ref>;
@@ -172,7 +191,7 @@ struct value_function {
 /// One Common Lisp object. Capacities belong to the owning storage.
 using value =
     std::variant<value_fixnum, value_character, value_symbol, value_string,
-                 value_cons, value_function, value_condition>;
+                 value_cons, value_function, value_condition, value_restart>;
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38 end
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11 end
 

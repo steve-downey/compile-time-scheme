@@ -70,7 +70,18 @@ enum class builtin_op : unsigned char {
     format_arguments, ///< `(simple-condition-format-arguments condition)`
     datum,            ///< `(type-error-datum condition)`
     expected_type,    ///< `(type-error-expected-type condition)`
-    name              ///< `(cell-error-name condition)`
+    name,             ///< `(cell-error-name condition)`
+    restart_bind,     ///< Runs a thunk with a restart cluster established.
+    compute_restarts, ///< `(compute-restarts [condition])`
+    find_restart,     ///< `(find-restart identifier [condition])`
+    invoke_restart,   ///< `(invoke-restart restart argument...)`
+    restart_name,     ///< `(restart-name restart)`
+    abort,            ///< `(abort [condition])`
+    continue_,        ///< `(continue [condition])`
+    muffle_warning,   ///< `(muffle-warning [condition])`
+    store_value,      ///< `(store-value value [condition])`
+    use_value,        ///< `(use-value value [condition])`
+    cerror            ///< `(cerror continue-format-control datum argument...)`
 };
 
 /// Returns the slot a condition reader reads, if @p op is one.
@@ -104,11 +115,20 @@ struct builtin_arity {
     case builtin_op::eq:
     case builtin_op::eql:
     case builtin_op::handler_bind:
+    case builtin_op::restart_bind:
         return {2, 2};
     case builtin_op::typep:
         return {2, 3};
     case builtin_op::gensym:
+    case builtin_op::compute_restarts:
+    case builtin_op::abort:
+    case builtin_op::continue_:
+    case builtin_op::muffle_warning:
         return {0, 1};
+    case builtin_op::find_restart:
+    case builtin_op::store_value:
+    case builtin_op::use_value:
+        return {1, 2};
     case builtin_op::append:
     case builtin_op::list:
     case builtin_op::add:
@@ -124,8 +144,10 @@ struct builtin_arity {
     case builtin_op::error:
     case builtin_op::warn:
     case builtin_op::make_condition:
+    case builtin_op::invoke_restart:
         return {1, -1};
     case builtin_op::apply:
+    case builtin_op::cerror:
         return {2, -1};
     default:
         return {1, 1};
@@ -167,7 +189,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 35> builtins{{
+inline constexpr std::array<builtin_entry, 46> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -203,6 +225,17 @@ inline constexpr std::array<builtin_entry, 35> builtins{{
     {"TYPE-ERROR-DATUM", builtin_op::datum},
     {"TYPE-ERROR-EXPECTED-TYPE", builtin_op::expected_type},
     {"CELL-ERROR-NAME", builtin_op::name},
+    {"%RESTART-BIND", builtin_op::restart_bind},
+    {"COMPUTE-RESTARTS", builtin_op::compute_restarts},
+    {"FIND-RESTART", builtin_op::find_restart},
+    {"INVOKE-RESTART", builtin_op::invoke_restart},
+    {"RESTART-NAME", builtin_op::restart_name},
+    {"ABORT", builtin_op::abort},
+    {"CONTINUE", builtin_op::continue_},
+    {"MUFFLE-WARNING", builtin_op::muffle_warning},
+    {"STORE-VALUE", builtin_op::store_value},
+    {"USE-VALUE", builtin_op::use_value},
+    {"CERROR", builtin_op::cerror},
 }};
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10 end
 
@@ -514,9 +547,27 @@ template <class Heap, class Args>
     case builtin_op::handler_bind:
     case builtin_op::make_condition:
     case builtin_op::typep:
-        // Each of these reads a type name, which needs the symbol table.
+    case builtin_op::restart_bind:
+    case builtin_op::compute_restarts:
+    case builtin_op::find_restart:
+    case builtin_op::invoke_restart:
+    case builtin_op::abort:
+    case builtin_op::continue_:
+    case builtin_op::muffle_warning:
+    case builtin_op::store_value:
+    case builtin_op::use_value:
+    case builtin_op::cerror:
+        // Each of these reads a type name, which needs the symbol table, or
+        // the restarts established on the machine's control stack.
         return foundation::parse_error{{},
                                        "function requires machine invocation"};
+    case builtin_op::restart_name: {
+        auto const *restart = std::get_if<value_restart>(&args[0]);
+        if (restart == nullptr) {
+            return foundation::parse_error{{}, "argument must be a restart"};
+        }
+        return outcome{store.cell(restart->cell).car};
+    }
     case builtin_op::format_control:
     case builtin_op::format_arguments:
     case builtin_op::datum:
@@ -644,6 +695,11 @@ argument_type_failure(builtin_op op, Args const &args, standard_symbols known)
             return std::nullopt;
         }
         return type_failure{args[0], "LIST"};
+    case builtin_op::restart_name:
+        if (std::holds_alternative<value_restart>(args[0])) {
+            return std::nullopt;
+        }
+        return type_failure{args[0], "RESTART"};
     case builtin_op::add:
     case builtin_op::subtract:
     case builtin_op::multiply:

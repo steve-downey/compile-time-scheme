@@ -2456,6 +2456,426 @@ inline constexpr std::array<corpus_case, 107> conditions{{
      provenance_kind::spec_derived, "CLHS TYPE-ERROR-DATUM"},
 }};
 
+/// Restarts: RESTART-CASE, RESTART-BIND, WITH-SIMPLE-RESTART, FIND-RESTART,
+/// COMPUTE-RESTARTS, INVOKE-RESTART, the standard restart functions and
+/// CERROR. SBCL's top level has CONTINUE and ABORT restarts of its own, so no
+/// case depends on which restarts surround the program, only on the ones it
+/// establishes. Each case agrees with SBCL 2.6.0.
+inline constexpr std::array<corpus_case, 114> restarts{{
+    {"restart-case.no-restart-taken", "(restart-case (+ 1 2) (skip () 0))",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.invoked-from-body",
+     "(restart-case (invoke-restart 'skip) (skip () 7))", expect_fixnum{7},
+     provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.clause-receives-arguments",
+     "(restart-case (invoke-restart 'take 3 4) (take (a b) (* a b)))",
+     expect_fixnum{12}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.optional-argument",
+     "(restart-case (invoke-restart 'take) (take (&optional (a 5)) a))",
+     expect_fixnum{5}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.rest-arguments",
+     "(restart-case (invoke-restart 'take 1 2 3) (take (&rest xs) (length "
+     "xs)))",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.second-clause",
+     "(restart-case (invoke-restart 'b) (a () 1) (b () 2))", expect_fixnum{2},
+     provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.three-clauses",
+     "(restart-case (invoke-restart 'c) (a () 1) (b () 2) (c () 3))",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.clause-values",
+     "(multiple-value-call #'+ (restart-case (invoke-restart 'v) (v () (values "
+     "1 20 300))))",
+     expect_fixnum{321}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.body-values",
+     "(multiple-value-call #'+ (restart-case (values 4 5) (v () 0)))",
+     expect_fixnum{9}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.empty-clause-body",
+     "(null (restart-case (invoke-restart 'r) (r ())))", expect_boolean{true},
+     provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.clause-body-sequence",
+     "(restart-case (invoke-restart 'r) (r () 1 2 3))", expect_fixnum{3},
+     provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.unwinds-before-clause",
+     "(let ((n 0)) (restart-case (unwind-protect (invoke-restart 'r) (setq n "
+     "1)) (r () (+ n 10))))",
+     expect_fixnum{11}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.from-handler",
+     "(handler-bind ((error (lambda (c) c (invoke-restart 'recover 10)))) "
+     "(restart-case (error \"x\") (recover (v) (+ v 1))))",
+     expect_fixnum{11}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.from-handler-skips-rest",
+     "(let ((n 0)) (handler-bind ((error (lambda (c) c (invoke-restart "
+     "'recover)))) (restart-case (progn (error \"x\") (setq n 99)) (recover () "
+     "n))))",
+     expect_fixnum{0}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.inner-shadows-outer",
+     "(restart-case (restart-case (invoke-restart 'r) (r () 1)) (r () 2))",
+     expect_fixnum{1}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.outer-after-inner-exits",
+     "(restart-case (progn (restart-case 1 (r () 1)) (invoke-restart 'r)) (r "
+     "() 2))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.invoke-outer-from-inner",
+     "(restart-case (restart-case (invoke-restart 'o) (i () 1)) (o () 2))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.nested-in-function",
+     "(progn (defun risky () (invoke-restart 'bail 9)) (restart-case (risky) "
+     "(bail (v) v)))",
+     expect_fixnum{9}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.clause-not-in-own-scope",
+     "(restart-case (restart-case (invoke-restart 'r) (r () (invoke-restart "
+     "'r))) (r () 2))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.report-string-ignored",
+     "(restart-case (invoke-restart 'r) (r () :report \"Try again.\" 4))",
+     expect_fixnum{4}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.nil-name-anonymous",
+     "(restart-case (invoke-restart (car (compute-restarts))) (nil () 6))",
+     expect_fixnum{6}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.lexical-capture",
+     "(let ((x 3)) (restart-case (invoke-restart 'r) (r () (* x x))))",
+     expect_fixnum{9}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.result-in-arithmetic",
+     "(+ 1 (restart-case (invoke-restart 'r 5) (r (v) v)))", expect_fixnum{6},
+     provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.clause-sees-dynamic-binding",
+     "(progn (defvar *depth* 0) (restart-case (let ((*depth* 5)) "
+     "(invoke-restart 'r)) (r () *depth*)))",
+     expect_fixnum{0}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-case.clause-not-handled",
+     "(handler-case (restart-case (invoke-restart 'r) (r () (error \"in "
+     "clause\"))) (error () 8))",
+     expect_fixnum{8}, provenance_kind::spec_derived, "CLHS RESTART-CASE"},
+    {"restart-bind.no-unwind",
+     "(restart-bind ((r (lambda () 5))) (+ 1 (invoke-restart 'r)))",
+     expect_fixnum{6}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.passes-arguments",
+     "(restart-bind ((r (lambda (a b) (- a b)))) (invoke-restart 'r 10 3))",
+     expect_fixnum{7}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.returns-values",
+     "(restart-bind ((r (lambda () (values 1 2)))) (multiple-value-call #'+ "
+     "(invoke-restart 'r)))",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.body-value", "(restart-bind ((r (lambda () 0))) 1 2 3)",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.empty-bindings", "(restart-bind () 4)", expect_fixnum{4},
+     provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.two-restarts",
+     "(restart-bind ((a (lambda () 1)) (b (lambda () 2))) (+ (invoke-restart "
+     "'a) (invoke-restart 'b)))",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.function-name",
+     "(progn (defun twice (x) (* 2 x)) (restart-bind ((r #'twice)) "
+     "(invoke-restart 'r 21)))",
+     expect_fixnum{42}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.from-handler-returns",
+     "(let ((n 0)) (restart-bind ((note (lambda (v) (setq n (+ n v))))) "
+     "(handler-bind ((warning (lambda (c) c (invoke-restart 'note 1)))) (warn "
+     "\"w\") (warn \"w\")) n))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.handler-then-declines",
+     "(restart-bind ((r (lambda () 0))) (handler-case (handler-bind ((error "
+     "(lambda (c) c (invoke-restart 'r)))) (error \"x\")) (error () 4)))",
+     expect_fixnum{4}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.gone-after-body",
+     "(progn (restart-bind ((r (lambda () 1))) 0) (null (find-restart 'r)))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.function-evaluated-once",
+     "(let ((n 0)) (restart-bind ((r (progn (setq n (+ n 1)) (lambda () n)))) "
+     "(invoke-restart 'r) (invoke-restart 'r)))",
+     expect_fixnum{1}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.closure-state",
+     "(let ((n 0)) (restart-bind ((r (lambda () (setq n (+ n 1))))) "
+     "(invoke-restart 'r) (invoke-restart 'r) n))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.transfer-from-function",
+     "(block out (restart-bind ((r (lambda () (return-from out 1)))) "
+     "(invoke-restart 'r) 2))",
+     expect_fixnum{1}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"restart-bind.function-sees-later-restarts",
+     "(restart-bind ((r (lambda () (not (null (find-restart 'inner)))))) "
+     "(restart-bind ((inner (lambda () 0))) (invoke-restart 'r)))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS RESTART-BIND"},
+    {"find-restart.found",
+     "(restart-case (not (null (find-restart 'r))) (r () 0))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"find-restart.missing", "(null (find-restart 'no-such-restart-here))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"find-restart.after-exit",
+     "(progn (restart-case 1 (r () 0)) (null (find-restart 'r)))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"find-restart.innermost-name",
+     "(restart-case (restart-case (eq (restart-name (find-restart 'r)) 'r) (r "
+     "() 1)) (r () 2))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"find-restart.object-designator",
+     "(restart-case (let ((found (find-restart 'r))) (eq found (find-restart "
+     "found))) (r () 0))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"find-restart.innermost-is-inner",
+     "(restart-case (let ((outer (find-restart 'r))) (restart-case (eq outer "
+     "(find-restart 'r)) (r () 1))) (r () 2))",
+     expect_boolean{false}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"find-restart.nil-condition",
+     "(restart-case (not (null (find-restart 'r nil))) (r () 0))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"find-restart.distinct-objects",
+     "(restart-case (not (eq (find-restart 'a) (find-restart 'b))) (a () 0) (b "
+     "() 0))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"find-restart.same-object",
+     "(restart-case (eq (find-restart 'a) (find-restart 'a)) (a () 0))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS FIND-RESTART"},
+    {"restart-name.of-case",
+     "(restart-case (eq (restart-name (find-restart 'abc)) 'abc) (abc () 0))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS RESTART-NAME"},
+    {"restart-name.of-bind",
+     "(restart-bind ((xyz (lambda () 0))) (eq (restart-name (find-restart "
+     "'xyz)) 'xyz))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS RESTART-NAME"},
+    {"restart-name.anonymous",
+     "(restart-case (null (restart-name (car (compute-restarts)))) (nil () 0))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS RESTART-NAME"},
+    {"restart-name.not-a-restart", "(restart-name 'r)", expect_error{},
+     provenance_kind::spec_derived, "CLHS RESTART-NAME"},
+    {"compute-restarts.counts-new",
+     "(let ((outer (length (compute-restarts)))) (restart-case (- (length "
+     "(compute-restarts)) outer) (a () 0) (b () 0)))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.counts-bind",
+     "(let ((outer (length (compute-restarts)))) (restart-bind ((a (lambda () "
+     "0))) (- (length (compute-restarts)) outer)))",
+     expect_fixnum{1}, provenance_kind::spec_derived, "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.innermost-first",
+     "(restart-case (restart-case (let ((all (compute-restarts))) (and (eq "
+     "(restart-name (car all)) 'inner) (eq (restart-name (car (cdr all))) "
+     "'outer))) (inner () 0)) (outer () 0))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.clause-order",
+     "(restart-case (let ((all (compute-restarts))) (and (eq (restart-name "
+     "(car all)) 'a) (eq (restart-name (car (cdr all))) 'b))) (a () 0) (b () "
+     "0))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.bind-order",
+     "(restart-bind ((a (lambda () 0)) (b (lambda () 0))) (let ((all "
+     "(compute-restarts))) (and (eq (restart-name (car all)) 'a) (eq "
+     "(restart-name (car (cdr all))) 'b))))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.restored",
+     "(let ((outer (length (compute-restarts)))) (restart-case 0 (a () 0)) (- "
+     "(length (compute-restarts)) outer))",
+     expect_fixnum{0}, provenance_kind::spec_derived, "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.restored-after-transfer",
+     "(let ((outer (length (compute-restarts)))) (restart-case (invoke-restart "
+     "'a) (a () 0)) (- (length (compute-restarts)) outer))",
+     expect_fixnum{0}, provenance_kind::spec_derived, "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.restored-after-error",
+     "(let ((outer (length (compute-restarts)))) (handler-case (restart-case "
+     "(error \"x\") (a () 0)) (error () 0)) (- (length (compute-restarts)) "
+     "outer))",
+     expect_fixnum{0}, provenance_kind::spec_derived, "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.gone-in-handler-case",
+     "(let ((outer (length (compute-restarts)))) (handler-case (restart-case "
+     "(error \"x\") (a () 0) (b () 0)) (error () (- (length "
+     "(compute-restarts)) outer))))",
+     expect_fixnum{0}, provenance_kind::spec_derived, "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.seen-by-handler-bind",
+     "(let ((outer (length (compute-restarts)))) (block done (handler-bind "
+     "((error (lambda (c) c (return-from done (- (length (compute-restarts)) "
+     "outer))))) (restart-case (error \"x\") (a () 0) (b () 0)))))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS COMPUTE-RESTARTS"},
+    {"compute-restarts.list",
+     "(restart-case (consp (compute-restarts)) (a () 0))", expect_boolean{true},
+     provenance_kind::spec_derived, "CLHS COMPUTE-RESTARTS"},
+    {"invoke-restart.missing-name", "(invoke-restart 'no-such-restart-here)",
+     expect_error{}, provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"invoke-restart.missing-is-control-error",
+     "(handler-case (invoke-restart 'no-such-restart-here) (control-error () "
+     "1))",
+     expect_fixnum{1}, provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"invoke-restart.exited-object",
+     "(handler-case (let ((saved (restart-case (find-restart 'r) (r () 0)))) "
+     "(invoke-restart saved)) (control-error () 2))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"invoke-restart.object",
+     "(restart-case (invoke-restart (find-restart 'r) 8) (r (v) v))",
+     expect_fixnum{8}, provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"invoke-restart.funcall",
+     "(restart-case (funcall #'invoke-restart 'r 2) (r (v) (* v 10)))",
+     expect_fixnum{20}, provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"invoke-restart.apply",
+     "(restart-case (apply #'invoke-restart 'r '(1 2)) (r (a b) (+ a b)))",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"invoke-restart.wrong-argument-count",
+     "(restart-case (invoke-restart 'r 1 2) (r (v) v))", expect_error{},
+     provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"invoke-restart.bad-designator",
+     "(handler-case (invoke-restart 42) (error () 5))", expect_fixnum{5},
+     provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"invoke-restart.no-arguments", "(invoke-restart)", expect_error{},
+     provenance_kind::spec_derived, "CLHS INVOKE-RESTART"},
+    {"with-simple-restart.not-invoked",
+     "(with-simple-restart (skip \"Skip it.\") 5)", expect_fixnum{5},
+     provenance_kind::spec_derived, "CLHS WITH-SIMPLE-RESTART"},
+    {"with-simple-restart.invoked-primary",
+     "(null (with-simple-restart (skip \"Skip it.\") (invoke-restart 'skip) "
+     "5))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS WITH-SIMPLE-RESTART"},
+    {"with-simple-restart.invoked-secondary",
+     "(multiple-value-bind (a b) (with-simple-restart (skip \"Skip it.\") "
+     "(invoke-restart 'skip) 5) (and (null a) (eq b t)))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS WITH-SIMPLE-RESTART"},
+    {"with-simple-restart.body-values",
+     "(multiple-value-call #'+ (with-simple-restart (skip \"Skip it.\") "
+     "(values 1 2)))",
+     expect_fixnum{3}, provenance_kind::spec_derived,
+     "CLHS WITH-SIMPLE-RESTART"},
+    {"with-simple-restart.from-handler",
+     "(null (handler-bind ((error (lambda (c) c (invoke-restart 'skip)))) "
+     "(with-simple-restart (skip \"Skip ~A.\" 'it) (error \"x\"))))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS WITH-SIMPLE-RESTART"},
+    {"with-simple-restart.name-visible",
+     "(with-simple-restart (here \"Here.\") (eq (restart-name (find-restart "
+     "'here)) 'here))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS WITH-SIMPLE-RESTART"},
+    {"with-simple-restart.format-arguments-unevaluated",
+     "(let ((n 0)) (with-simple-restart (skip \"~A\" (setq n 1)) n))",
+     expect_fixnum{0}, provenance_kind::spec_derived,
+     "CLHS WITH-SIMPLE-RESTART"},
+    {"muffle-warning.muffles",
+     "(let ((n 0)) (handler-bind ((warning (lambda (c) c (setq n (+ n 1)) "
+     "(muffle-warning)))) (warn \"w\") (warn \"w\")) n)",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.warn-returns-nil",
+     "(null (handler-bind ((warning (lambda (c) c (muffle-warning)))) (warn "
+     "\"w\")))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.stops-outer-handlers",
+     "(let ((n 0)) (handler-bind ((warning (lambda (c) c (setq n 100)))) "
+     "(handler-bind ((warning (lambda (c) c (muffle-warning)))) (warn \"w\"))) "
+     "n)",
+     expect_fixnum{0}, provenance_kind::spec_derived, "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.with-condition",
+     "(handler-bind ((warning (lambda (c) (muffle-warning c)))) (warn \"w\") "
+     "3)",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.find-in-handler",
+     "(block done (handler-bind ((warning (lambda (c) c (return-from done (eq "
+     "(restart-name (find-restart 'muffle-warning)) 'muffle-warning))))) (warn "
+     "\"w\")))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.gone-after-warn",
+     "(progn (warn \"w\") (null (find-restart 'muffle-warning)))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.no-restart", "(muffle-warning)", expect_error{},
+     provenance_kind::spec_derived, "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.no-restart-control-error",
+     "(handler-case (muffle-warning) (control-error () 1))", expect_fixnum{1},
+     provenance_kind::spec_derived, "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.via-invoke-restart",
+     "(handler-bind ((warning (lambda (c) c (invoke-restart "
+     "'muffle-warning)))) (warn \"w\") 6)",
+     expect_fixnum{6}, provenance_kind::spec_derived, "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.cleanup-runs",
+     "(let ((n 0)) (handler-bind ((warning (lambda (c) c (muffle-warning)))) "
+     "(unwind-protect (warn \"w\") (setq n 7))) n)",
+     expect_fixnum{7}, provenance_kind::spec_derived, "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.signal-has-none",
+     "(block done (handler-bind ((condition (lambda (c) c (return-from done "
+     "(null (find-restart 'muffle-warning)))))) (signal \"s\")))",
+     expect_boolean{true}, provenance_kind::spec_derived,
+     "CLHS MUFFLE-WARNING"},
+    {"muffle-warning.warning-condition",
+     "(handler-bind ((warning (lambda (c) (muffle-warning)))) (warn "
+     "(make-condition 'simple-warning :format-control \"w\")) 2)",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS MUFFLE-WARNING"},
+    {"continue.cerror-continues",
+     "(handler-bind ((error (lambda (c) c (continue)))) (cerror \"Go on.\" "
+     "\"Bad ~A.\" 1) 5)",
+     expect_fixnum{5}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.cerror-returns-nil",
+     "(null (handler-bind ((error (lambda (c) c (continue)))) (cerror \"Go "
+     "on.\" \"Bad.\")))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.cerror-unhandled", "(cerror \"Go on.\" \"Bad.\")",
+     expect_error{}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.cerror-signals-error",
+     "(handler-case (cerror \"Go on.\" \"Bad.\") (error () 1))",
+     expect_fixnum{1}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.cerror-simple-error",
+     "(handler-case (cerror \"Go on.\" \"Bad.\") (simple-error () 2))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.cerror-condition",
+     "(handler-case (cerror \"Go on.\" (make-condition 'type-error :datum 1 "
+     ":expected-type 'symbol)) (type-error (c) (type-error-datum c)))",
+     expect_fixnum{1}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.cerror-format-arguments",
+     "(handler-case (cerror \"Go on.\" \"Bad ~A.\" 1 2) (simple-error (c) "
+     "(length (simple-condition-format-arguments c))))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.restart-name",
+     "(block done (handler-bind ((error (lambda (c) c (return-from done (eq "
+     "(restart-name (car (compute-restarts))) 'continue))))) (cerror \"Go "
+     "on.\" \"Bad.\")))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.local-restart", "(restart-case (continue) (continue () 4))",
+     expect_fixnum{4}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.with-condition",
+     "(handler-bind ((error (lambda (c) (continue c)))) (cerror \"Go on.\" "
+     "\"Bad.\") 4)",
+     expect_fixnum{4}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.counts-calls",
+     "(let ((n 0)) (handler-bind ((error (lambda (c) c (setq n (+ n 1)) "
+     "(continue)))) (cerror \"a\" \"b\") (cerror \"a\" \"b\")) n)",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.innermost",
+     "(null (handler-bind ((error (lambda (c) c (continue)))) (restart-case "
+     "(cerror \"Go on.\" \"Bad.\") (continue () 1))))",
+     expect_boolean{true}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.cerror-cleanup",
+     "(let ((n 0)) (handler-bind ((error (lambda (c) c (continue)))) "
+     "(unwind-protect (cerror \"a\" \"b\") (setq n 3))) n)",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"continue.cerror-not-a-warning",
+     "(handler-case (cerror \"a\" \"b\") (warning () 1) (error () 2))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS CONTINUE"},
+    {"abort.local-restart", "(restart-case (abort) (abort () 1))",
+     expect_fixnum{1}, provenance_kind::spec_derived, "CLHS ABORT"},
+    {"abort.with-condition", "(restart-case (abort nil) (abort () 2))",
+     expect_fixnum{2}, provenance_kind::spec_derived, "CLHS ABORT"},
+    {"abort.from-handler",
+     "(restart-case (handler-bind ((error (lambda (c) (abort c)))) (error "
+     "\"x\")) (abort () 3))",
+     expect_fixnum{3}, provenance_kind::spec_derived, "CLHS ABORT"},
+    {"use-value.no-restart", "(null (use-value 1))", expect_boolean{true},
+     provenance_kind::spec_derived, "CLHS USE-VALUE"},
+    {"use-value.local", "(restart-case (use-value 5) (use-value (v) (* v 2)))",
+     expect_fixnum{10}, provenance_kind::spec_derived, "CLHS USE-VALUE"},
+    {"use-value.from-handler",
+     "(handler-bind ((error (lambda (c) c (use-value 3)))) (restart-case "
+     "(error \"x\") (use-value (v) (+ v 1))))",
+     expect_fixnum{4}, provenance_kind::spec_derived, "CLHS USE-VALUE"},
+    {"use-value.with-condition",
+     "(restart-case (use-value 5 nil) (use-value (v) v))", expect_fixnum{5},
+     provenance_kind::spec_derived, "CLHS USE-VALUE"},
+    {"store-value.no-restart", "(null (store-value 1))", expect_boolean{true},
+     provenance_kind::spec_derived, "CLHS STORE-VALUE"},
+    {"store-value.local",
+     "(restart-case (store-value 5) (store-value (v) (+ v 100)))",
+     expect_fixnum{105}, provenance_kind::spec_derived, "CLHS STORE-VALUE"},
+}};
+
 } // namespace smd::cl::conformance
 
 #endif

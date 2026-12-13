@@ -1,60 +1,62 @@
-# Language lane: conditions-and-restarts, step two: restarts
+# Language lane: sequence library, step one: lists
 
-Start from `main` in a new worktree, branch `cl-restarts`, after the signaling-and-handlers step merges.
+Start from `main` in a new worktree, branch `cl-list-sequences`, after the restarts step merges.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-The first step of this lane signals conditions and runs handlers; this step adds restarts.
+The conditions-and-restarts lane is complete; the sequence library begins with the carrier `cl` already has, the list.
+Strings and vectors wait for their own lanes, so this step's operations accept lists and diagnose any other sequence.
 
-Add restart objects and RESTART-BIND, RESTART-CASE, WITH-SIMPLE-RESTART, FIND-RESTART, COMPUTE-RESTARTS, RESTART-NAME and INVOKE-RESTART.
-Add the standard restart functions ABORT, CONTINUE, MUFFLE-WARNING, STORE-VALUE and USE-VALUE, and CERROR.
-WARN establishes a MUFFLE-WARNING restart around its signal, so a handler can muffle a warning.
-A restart's extent is dynamic, like a handler cluster's.
-RESTART-BIND's restart runs its function where it is invoked, without unwinding; RESTART-CASE's transfers to the RESTART-CASE form, unwinding, and returns the values of its clause.
-INVOKE-RESTART passes its arguments on and returns the values of a RESTART-BIND function.
-An error that no handler takes still leaves the program on the error channel, with any restarts unused.
+Add, on lists:
 
-INVOKE-RESTART-INTERACTIVELY, restart reports, the debugger and DEFINE-CONDITION remain out of scope.
-Record each as a note on DIV-0040 or as later work.
+- EQUAL;
+- FIRST through TENTH, REST, NTH, NTHCDR, LAST, LIST*, COPY-LIST and REVERSE;
+- MEMBER, ASSOC and RASSOC, with `:test`, `:test-not` and `:key`;
+- MAPCAR, MAPC, MAPCAN, MAPLIST and MAPL, over one or more lists, stopping at the shortest;
+- REDUCE, with `:key`, `:from-end`, `:initial-value`, `:start` and `:end`;
+- FIND, FIND-IF, POSITION, POSITION-IF, COUNT, COUNT-IF, REMOVE, REMOVE-IF, REMOVE-IF-NOT, with `:test`, `:key`, `:start`, `:end` and `:from-end` as each one's CLHS entry gives them.
+
+An operation that calls a function the program passes it calls that function through the machine, without C++ recursion, so a function argument may signal, invoke a restart or exit nonlocally, and a long list costs machine steps, not C++ stack.
+An argument that is not a proper list where one is required signals a `type-error`.
 
 Demonstrate red before implementation; check semantic results against SBCL.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- `src/smd/cl/eval/value.hpp`, `condition.hpp`, `heap.hpp`, `outcome.hpp`, `machine.hpp`, `builtin.hpp` and their tests
-- `src/smd/cl/core/ast.hpp` and `src/smd/cl/elaborator/elaborate.hpp`, with tests, for operators no lowering expresses
-- `src/smd/cl/macroexpand/expand.hpp` and its tests, for RESTART-CASE, WITH-SIMPLE-RESTART and any other host macro
-- `src/smd/cl/conformance/` corpus, corpus test, differential, driver and driver test
-- `src/smd/cl/sender/` where a completion changes
-- `docs/compiler_architecture.org`, `docs/divergences/` for DIV-0040, `checklist.md`, `docs/cl-language-plan.md`, this brief
+- `src/smd/cl/eval/builtin.hpp`, `machine.hpp`, `heap.hpp`, `condition.hpp` and their tests
+- `src/smd/cl/macroexpand/expand.hpp` and its tests, only if an operation is better a host macro
+- `src/smd/cl/conformance/` corpus, corpus test, corpus slices in `CMakeLists.txt`, differential, driver and driver test
+- `docs/compiler_architecture.org`, `docs/divergences/`, `checklist.md`, `docs/cl-language-plan.md`, this brief
 
-This lane owns `eval/value.hpp`, `eval/machine.hpp` and `core/ast.hpp` until it merges.
+This lane owns `eval/machine.hpp` until it merges; `eval/value.hpp` should not need to change.
 Make additional required file scope concrete before editing it.
 
 ## Satisfied dependencies
 
-Signaling and handlers: architecture custom ID `0ae7207b-08ef-4d69-900a-795d4eab0839`.
+Restarts: architecture custom ID `2d47b774-93c0-4518-a237-a851b001014c`.
 Source anchors for that step's eventual post:
 
-- The condition value: `eval/value.hpp`, `cb0a8219-a6e9-457b-97fd-dd760ca4c481`.
-- The standard types and slots: `eval/condition.hpp`, `ec82520e-1eee-4ee4-90d2-10aafb11e37b`.
-- Making a condition from SIGNAL's, ERROR's or WARN's arguments: `eval/condition.hpp`, `0407b927-76f0-4afd-8b72-7b25b5118f44`.
-- The handler and signal frames: `eval/machine.hpp`, `c0b1f326-cf8c-4f5a-a5fe-ce852045996b`.
-- Signaling, the handler search and the machine's own errors: `eval/machine.hpp`, `0d661282-8d5b-413d-83c1-97334c0f29fa`.
-- One arity table for the machine and direct calls: `eval/builtin.hpp`, `17133e21-d839-407d-ae6e-5d4c824ff450`.
-- Which argument a builtin rejected by type: `eval/builtin.hpp`, `9e322aed-e59f-4c25-9c43-3412585a32df`.
-- HANDLER-BIND, HANDLER-CASE and IGNORE-ERRORS: `macroexpand/expand.hpp`, `cd7b70a2-57dd-4fcf-904f-16484da00b12`.
+- The restart value: `eval/value.hpp`, `65e44d17-06c5-4265-868a-f18e1d59bb9e`.
+- The restart cluster frame: `eval/machine.hpp`, `cbb73754-a56b-4e20-941d-dbba1510e674`.
+- Establishing, finding and invoking restarts, and CERROR: `eval/machine.hpp`, `2c79e906-b77e-4848-961f-1bbcb3e51faa`.
+- RESTART-CASE and WITH-SIMPLE-RESTART: `macroexpand/expand.hpp`, `d6224306-79ce-4336-9790-cff4d33be2b5`.
+
+Signaling and handlers, the first step of the same lane, merged as PR #97; its anchors are listed in that step's architecture section, `0ae7207b-08ef-4d69-900a-795d4eab0839`.
 
 ## Design obligations
 
-Say how a restart is represented as a value, and keep capacity out of the value's type (decision D14).
-Say whether restart clusters are frames on a chain with their own register, as handler clusters are, and how COMPUTE-RESTARTS walks them in order, innermost first.
-RESTART-CASE transfers before its clause runs; say whether it reuses HANDLER-CASE's BLOCK and TAGBODY expansion, and how the clause receives INVOKE-RESTART's arguments, which may be several.
-Say whether a restart is associated with a condition (CLHS 9.1.4.2.4) and, if not, record that a restart is visible to every condition.
-Say which errors the machine signals now establish restarts, if any, such as USE-VALUE for an unbound variable; SBCL establishes several, and the corpus must not depend on ones `cl` does not.
-State what the corpus can observe; restart names and which restart ran are portable answers, report text is not.
+Say how an operation that calls a Lisp function iterates: a machine frame per operation, one shared frame that steps a list, or Lisp source the expander or an installed prelude supplies.
+Whichever it is, the iteration is a sequence of machine states, as the handler search is.
+
+Every builtin's name is interned when the builtins are installed, and the tests run with 64-symbol tables that already hold 49 names after restarts.
+Say how this step's forty or so names fit: installing a name only when a program mentions it, as condition type names are looked up, or enlarging the tables the tests use, with the constant-evaluation cost that brings.
+Measure it: the corpus is checked at compile time a slice at a time because GCC keeps a whole translation unit's constant-evaluation memory, and a new table needs slice sizes that keep every slice under about 4 GB.
+
+Say how keyword arguments to a builtin are parsed, and diagnose an unknown keyword or an odd count as `program-error`, as closures do.
+Say whether EQUAL compares strings by content now, since strings are already values, and record what it does with conditions and restarts.
+Record each deliberate limit, such as an operation left out or a keyword not supported, as a divergence that a test may pin.
 
 Preserve I1/I2 when synthesizing source.
 Do not draft the blog post as the implementing agent.

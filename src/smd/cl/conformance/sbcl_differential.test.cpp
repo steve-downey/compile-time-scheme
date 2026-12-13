@@ -251,3 +251,12 @@ TEST_CASE("SbclDifferentialTest - ConditionsAgreeWithSbcl") {
     INFO("oracle: " << *version);
     check_against_sbcl(smd::cl::conformance::conditions);
 }
+
+TEST_CASE("SbclDifferentialTest - RestartsAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::restarts);
+}

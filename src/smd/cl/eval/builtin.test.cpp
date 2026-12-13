@@ -434,12 +434,39 @@ constexpr auto each_reader_reads_its_slot() -> bool {
            slot_read_by(builtin_op::name) == condition_slot::name &&
            !slot_read_by(builtin_op::typep) && !slot_read_by(builtin_op::car);
 }
+
+// The restart operators follow the readers and read no condition slot.
+constexpr auto a_restart_operator_reads_a_slot() -> bool {
+    using smd::cl::eval::slot_read_by;
+    return slot_read_by(builtin_op::restart_bind) ||
+           slot_read_by(builtin_op::restart_name) ||
+           slot_read_by(builtin_op::cerror);
+}
+// RESTART-NAME reads only a restart; anything else is a type error naming
+// RESTART, and the restart operators that read the control stack refuse a
+// direct call.
+constexpr auto restart_name_reads_only_a_restart() -> bool {
+    store_type store;
+    auto const refused = apply_builtin(builtin_op::restart_name,
+                                       args_of({number(3)}), store, known);
+    auto const failure = smd::cl::eval::argument_type_failure(
+        builtin_op::restart_name, args_of({number(3)}), known);
+    auto const stacked = apply_builtin(builtin_op::invoke_restart,
+                                       args_of({nil()}), store, known);
+    return refused.is_error() && failure && failure->expected == "RESTART" &&
+           stacked.is_error() &&
+           std::string_view{stacked.as_error().message} ==
+               "function requires machine invocation" &&
+           !a_restart_operator_reads_a_slot();
+}
 } // namespace
 static_assert(arity_is_stated_once());
 static_assert(a_type_failure_names_its_argument());
 static_assert(each_reader_reads_its_slot());
+static_assert(restart_name_reads_only_a_restart());
 TEST_CASE("BuiltinTest - ArityAndTypeFailures") {
     CHECK(arity_is_stated_once());
     CHECK(a_type_failure_names_its_argument());
     CHECK(each_reader_reads_its_slot());
+    CHECK(restart_name_reads_only_a_restart());
 }

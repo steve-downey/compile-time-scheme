@@ -566,6 +566,71 @@ TEST_CASE("MachineTest - Conditions") {
     CHECK(a_malformed_cluster_is_diagnosed());
 }
 
+namespace {
+// A bound restart's function runs where INVOKE-RESTART calls it, and its
+// value is INVOKE-RESTART's.
+constexpr auto a_bound_restart_runs_where_invoked() -> bool {
+    return yields("(%restart-bind (list 'r (lambda (x) (+ x 1))) (lambda () "
+                  "(* 10 (invoke-restart 'r 4))))",
+                  50);
+}
+
+// Leaving a cluster's extent hides its restarts.
+constexpr auto leaving_a_restart_cluster_hides_it() -> bool {
+    return yields("(progn (%restart-bind (list 'r #'car) (lambda () 0)) (if "
+                  "(find-restart 'r) 1 2))",
+                  2);
+}
+
+// COMPUTE-RESTARTS lists the innermost cluster first.
+constexpr auto restarts_are_listed_innermost_first() -> bool {
+    return yields("(%restart-bind (list 'a #'car) (lambda () (%restart-bind "
+                  "(list 'b #'car) (lambda () (if (eq (restart-name (car "
+                  "(compute-restarts))) 'b) 1 0)))))",
+                  1);
+}
+
+// MUFFLE-WARNING and CERROR's CONTINUE exit to the operator that established
+// them, which returns nil.
+constexpr auto an_exit_restart_returns_nil() -> bool {
+    return yields("(%handler-bind (list 'warning (lambda (c) (muffle-warning "
+                  "c))) (lambda () (if (warn \"w\") 1 2)))",
+                  2) &&
+           yields("(%handler-bind (list 'error (lambda (c) (continue c))) "
+                  "(lambda () (if (cerror \"a\" \"b\") 1 2)))",
+                  2);
+}
+
+// Invoking a restart that is not visible signals a control-error.
+constexpr auto a_missing_restart_signals() -> bool {
+    return yields("(catch 'k (%handler-bind (list 'control-error (lambda (c) "
+                  "(throw 'k 3))) (lambda () (invoke-restart 'nope))))",
+                  3);
+}
+
+// A restart cluster must alternate symbols and functions.
+constexpr auto a_malformed_restart_cluster_is_diagnosed() -> bool {
+    return is_error("(%restart-bind (list 5 #'car) (lambda () 1))") &&
+           is_error("(%restart-bind (list 'r) (lambda () 1))");
+}
+} // namespace
+
+static_assert(a_bound_restart_runs_where_invoked());
+static_assert(leaving_a_restart_cluster_hides_it());
+static_assert(restarts_are_listed_innermost_first());
+static_assert(an_exit_restart_returns_nil());
+static_assert(a_missing_restart_signals());
+static_assert(a_malformed_restart_cluster_is_diagnosed());
+
+TEST_CASE("MachineTest - Restarts") {
+    CHECK(a_bound_restart_runs_where_invoked());
+    CHECK(leaving_a_restart_cluster_hides_it());
+    CHECK(restarts_are_listed_innermost_first());
+    CHECK(an_exit_restart_returns_nil());
+    CHECK(a_missing_restart_signals());
+    CHECK(a_malformed_restart_cluster_is_diagnosed());
+}
+
 TEST_CASE("MachineTest - UnwindProtectOnAllThreeChannels") {
     CHECK(cleanup_runs_on_the_value_channel());
     CHECK(cleanup_runs_on_the_error_channel());

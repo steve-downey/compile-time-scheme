@@ -264,6 +264,7 @@ The table, updated as later lanes land, records which now have an independently 
 
 `cl` also has lambda-list keywords, `funcall`, `apply`, `gensym` and RETURN, which the pivot lacked.
 It also has conditions, which the pivot lacked entirely: SIGNAL, ERROR, WARN, HANDLER-BIND, HANDLER-CASE and IGNORE-ERRORS over thirteen standard types, witnessed by `conditions`, with the limits DIV-0040 records.
+Restarts complete that lane: RESTART-BIND, RESTART-CASE, WITH-SIMPLE-RESTART, INVOKE-RESTART, CERROR and the standard restart functions, witnessed by `restarts`.
 The pivot's sender backend has a successor that runs the same machine; it is not a second implementation.
 
 **Shared representation.**
@@ -299,7 +300,8 @@ A lane's brief names its files.
 `conformance/corpus.hpp` is shared by appending: each lane adds its own table and registers it in `corpus.test.cpp` and `sbcl_differential.test.cpp`.
 `docs/divergences/README.md` is shared by appending rows.
 
-The brief for restarts, the second step of conditions-and-restarts, is in `step-brief-language.md`.
+Conditions and restarts are complete.
+The sequence library comes next, on lists, and its first brief is in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification
