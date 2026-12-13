@@ -105,6 +105,56 @@ struct value_cons {
     friend constexpr auto operator==(value_cons, value_cons) -> bool = default;
 };
 
+// cb0a8219-a6e9-457b-97fd-dd760ca4c481
+/// The standard condition types a program can make, signal and handle.
+/// Their names and supertypes are in <smd/cl/eval/condition.hpp>.
+enum class condition_type : unsigned char {
+    condition,
+    serious_condition,
+    error,
+    warning,
+    simple_condition,
+    simple_error,
+    simple_warning,
+    type_error,
+    control_error,
+    program_error,
+    cell_error,
+    unbound_variable,
+    undefined_function
+};
+
+/// How many standard condition types there are.
+inline constexpr int condition_type_count = 13;
+
+/// The standard condition slots, each named for its reader.
+enum class condition_slot : unsigned char {
+    format_control,
+    format_arguments,
+    datum,
+    expected_type,
+    name
+};
+
+/// How many standard condition slots there are.
+inline constexpr int condition_slot_count = 5;
+
+/// A condition object: its type, and a handle to the cons cell that holds
+/// its slots.
+///
+/// A condition is an object a handler receives, binds and compares, so it is
+/// a value. Its slots live in the heap like any other structure, and the
+/// cell's identity is the condition's, which is what EQ compares.
+struct value_condition {
+    condition_type type{}; ///< The condition's type.
+    cons_ref slots{};      ///< Its slots: the car and the cdr.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_condition, value_condition)
+        -> bool = default;
+};
+// cb0a8219-a6e9-457b-97fd-dd760ca4c481 end
+
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38
 /// The same callable target is stored in a function slot and in a value.
 using function_binding = std::variant<builtin_op, closure_ref>;
@@ -120,8 +170,9 @@ struct value_function {
 };
 
 /// One Common Lisp object. Capacities belong to the owning storage.
-using value = std::variant<value_fixnum, value_character, value_symbol,
-                           value_string, value_cons, value_function>;
+using value =
+    std::variant<value_fixnum, value_character, value_symbol, value_string,
+                 value_cons, value_function, value_condition>;
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38 end
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11 end
 

@@ -3,6 +3,7 @@
 #ifndef SRC_SMD_CL_EVAL_BUILTIN_HPP
 #define SRC_SMD_CL_EVAL_BUILTIN_HPP
 
+#include <smd/cl/eval/condition.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/value.hpp>
@@ -52,14 +53,105 @@ enum class builtin_op : unsigned char {
     add,      ///< `(+ number...)`
     subtract, ///< `(- number number...)`
     multiply, ///< `(* number...)`
-    numeric_equal, ///< `(= number...)`
-    less,          ///< `(< number...)`
-    greater,       ///< `(> number...)`
-    funcall,       ///< Invoked by the machine, without C++ recursion.
-    apply,         ///< Spreads a proper list and schedules another call.
-    values,        ///< `(values object...)`: returns each argument.
-    values_list    ///< `(values-list list)`: returns each element.
+    numeric_equal,    ///< `(= number...)`
+    less,             ///< `(< number...)`
+    greater,          ///< `(> number...)`
+    funcall,          ///< Invoked by the machine, without C++ recursion.
+    apply,            ///< Spreads a proper list and schedules another call.
+    values,           ///< `(values object...)`: returns each argument.
+    values_list,      ///< `(values-list list)`: returns each element.
+    signal,           ///< Signals a condition; invoked by the machine.
+    error,            ///< Signals an error; invoked by the machine.
+    warn,             ///< Signals a warning; invoked by the machine.
+    handler_bind,     ///< Runs a thunk with a handler cluster established.
+    make_condition,   ///< `(make-condition type initarg...)`
+    typep,            ///< `(typep object type)`, for condition types.
+    format_control,   ///< `(simple-condition-format-control condition)`
+    format_arguments, ///< `(simple-condition-format-arguments condition)`
+    datum,            ///< `(type-error-datum condition)`
+    expected_type,    ///< `(type-error-expected-type condition)`
+    name              ///< `(cell-error-name condition)`
 };
+
+/// Returns the slot a condition reader reads, if @p op is one.
+[[nodiscard]] constexpr auto slot_read_by(builtin_op op)
+    -> std::optional<condition_slot> {
+    int const offset =
+        static_cast<int>(op) - static_cast<int>(builtin_op::format_control);
+    if (offset < 0 || offset >= condition_slot_count) {
+        return std::nullopt;
+    }
+    return static_cast<condition_slot>(offset);
+}
+
+/// How many arguments a builtin takes: at least @c least and at most
+/// @c most, where a @c most of -1 means any number more.
+struct builtin_arity {
+    int least = 0;
+    int most = -1;
+};
+
+// 17133e21-d839-407d-ae6e-5d4c824ff450
+/// Returns how many arguments @p op takes.
+///
+/// Both @ref apply_builtin and the machine check a call against this one
+/// table, so a builtin's arity is stated once: the machine signals a
+/// `program-error` from it, and a direct call to @ref apply_builtin reports
+/// the same failure as a diagnosed error.
+[[nodiscard]] constexpr auto arity_of(builtin_op op) -> builtin_arity {
+    switch (op) {
+    case builtin_op::cons:
+    case builtin_op::eq:
+    case builtin_op::eql:
+    case builtin_op::handler_bind:
+        return {2, 2};
+    case builtin_op::typep:
+        return {2, 3};
+    case builtin_op::gensym:
+        return {0, 1};
+    case builtin_op::append:
+    case builtin_op::list:
+    case builtin_op::add:
+    case builtin_op::multiply:
+    case builtin_op::values:
+        return {0, -1};
+    case builtin_op::subtract:
+    case builtin_op::numeric_equal:
+    case builtin_op::less:
+    case builtin_op::greater:
+    case builtin_op::funcall:
+    case builtin_op::signal:
+    case builtin_op::error:
+    case builtin_op::warn:
+    case builtin_op::make_condition:
+        return {1, -1};
+    case builtin_op::apply:
+        return {2, -1};
+    default:
+        return {1, 1};
+    }
+}
+
+/// Returns the diagnostic for a call to @p op with the wrong number of
+/// arguments.
+[[nodiscard]] constexpr auto arity_message(builtin_op op) -> char const * {
+    switch (op) {
+    case builtin_op::gensym:
+        return "wrong number of arguments to gensym";
+    case builtin_op::subtract:
+        return "- needs at least one argument";
+    case builtin_op::numeric_equal:
+    case builtin_op::less:
+    case builtin_op::greater:
+        return "a numeric comparison needs at least one argument";
+    case builtin_op::funcall:
+    case builtin_op::apply:
+        return "wrong number of arguments";
+    default:
+        return "wrong number of arguments to a builtin function";
+    }
+}
+// 17133e21-d839-407d-ae6e-5d4c824ff450 end
 
 /// One builtin's ANSI name, spelled as the reader's `:upcase` read case
 /// leaves it, and the operation it names.
@@ -75,19 +167,42 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 24> builtins{{
-    {"APPEND", builtin_op::append},   {"GENSYM", builtin_op::gensym},
-    {"FUNCALL", builtin_op::funcall}, {"APPLY", builtin_op::apply},
-    {"CAR", builtin_op::car},         {"CDR", builtin_op::cdr},
-    {"CONS", builtin_op::cons},       {"LIST", builtin_op::list},
-    {"NULL", builtin_op::null},       {"NOT", builtin_op::not_},
-    {"EQ", builtin_op::eq},           {"EQL", builtin_op::eql},
-    {"ATOM", builtin_op::atom},       {"CONSP", builtin_op::consp},
-    {"SYMBOLP", builtin_op::symbolp}, {"LENGTH", builtin_op::length},
-    {"+", builtin_op::add},           {"-", builtin_op::subtract},
-    {"*", builtin_op::multiply},      {"=", builtin_op::numeric_equal},
-    {"<", builtin_op::less},          {">", builtin_op::greater},
-    {"VALUES", builtin_op::values},   {"VALUES-LIST", builtin_op::values_list},
+inline constexpr std::array<builtin_entry, 35> builtins{{
+    {"APPEND", builtin_op::append},
+    {"GENSYM", builtin_op::gensym},
+    {"FUNCALL", builtin_op::funcall},
+    {"APPLY", builtin_op::apply},
+    {"CAR", builtin_op::car},
+    {"CDR", builtin_op::cdr},
+    {"CONS", builtin_op::cons},
+    {"LIST", builtin_op::list},
+    {"NULL", builtin_op::null},
+    {"NOT", builtin_op::not_},
+    {"EQ", builtin_op::eq},
+    {"EQL", builtin_op::eql},
+    {"ATOM", builtin_op::atom},
+    {"CONSP", builtin_op::consp},
+    {"SYMBOLP", builtin_op::symbolp},
+    {"LENGTH", builtin_op::length},
+    {"+", builtin_op::add},
+    {"-", builtin_op::subtract},
+    {"*", builtin_op::multiply},
+    {"=", builtin_op::numeric_equal},
+    {"<", builtin_op::less},
+    {">", builtin_op::greater},
+    {"VALUES", builtin_op::values},
+    {"VALUES-LIST", builtin_op::values_list},
+    {"SIGNAL", builtin_op::signal},
+    {"ERROR", builtin_op::error},
+    {"WARN", builtin_op::warn},
+    {"%HANDLER-BIND", builtin_op::handler_bind},
+    {"MAKE-CONDITION", builtin_op::make_condition},
+    {"TYPEP", builtin_op::typep},
+    {"SIMPLE-CONDITION-FORMAT-CONTROL", builtin_op::format_control},
+    {"SIMPLE-CONDITION-FORMAT-ARGUMENTS", builtin_op::format_arguments},
+    {"TYPE-ERROR-DATUM", builtin_op::datum},
+    {"TYPE-ERROR-EXPECTED-TYPE", builtin_op::expected_type},
+    {"CELL-ERROR-NAME", builtin_op::name},
 }};
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10 end
 
@@ -268,9 +383,6 @@ template <class Args>
         return outcome{value{value_fixnum{
             std::ranges::fold_left(numbers, 1, std::multiplies<int>{})}}};
     case builtin_op::subtract:
-        if (!arity_ok(args, 1, -1)) {
-            return foundation::parse_error{{}, "- needs at least one argument"};
-        }
         if (args.size() == 1) {
             return outcome{value{value_fixnum{-numbers.front()}}};
         }
@@ -280,10 +392,6 @@ template <class Args>
     case builtin_op::numeric_equal:
     case builtin_op::less:
     case builtin_op::greater:
-        if (!arity_ok(args, 1, -1)) {
-            return foundation::parse_error{
-                {}, "a numeric comparison needs at least one argument"};
-        }
         if (op == builtin_op::numeric_equal) {
             return outcome{
                 boolean_value(ordered(std::ranges::not_equal_to{}), known)};
@@ -384,24 +492,41 @@ template <class Heap, class Args>
 [[nodiscard]] constexpr auto apply_builtin(builtin_op op, Args const &args,
                                            Heap &store, standard_symbols known)
     -> outcome {
-    auto const wrong_arity = foundation::parse_error{
-        {}, "wrong number of arguments to a builtin function"};
+    if (auto const arity = arity_of(op);
+        !detail::arity_ok(args, arity.least, arity.most)) {
+        return foundation::parse_error{{}, arity_message(op)};
+    }
+    if (auto const slot = slot_read_by(op)) {
+        auto const read = read_condition_slot(store, args[0], *slot);
+        if (!read) {
+            return foundation::parse_error{
+                {}, "argument must be a condition with that slot"};
+        }
+        return outcome{*read};
+    }
     switch (op) {
     case builtin_op::gensym:
     case builtin_op::funcall:
     case builtin_op::apply:
+    case builtin_op::signal:
+    case builtin_op::error:
+    case builtin_op::warn:
+    case builtin_op::handler_bind:
+    case builtin_op::make_condition:
+    case builtin_op::typep:
+        // Each of these reads a type name, which needs the symbol table.
         return foundation::parse_error{{},
                                        "function requires machine invocation"};
+    case builtin_op::format_control:
+    case builtin_op::format_arguments:
+    case builtin_op::datum:
+    case builtin_op::expected_type:
+    case builtin_op::name:
+        break;
     case builtin_op::car:
-        if (!detail::arity_ok(args, 1, 1)) {
-            return wrong_arity;
-        }
         return detail::cons_half(store, args[0], known,
                                  [](cons_cell const &c) { return c.car; });
     case builtin_op::cdr:
-        if (!detail::arity_ok(args, 1, 1)) {
-            return wrong_arity;
-        }
         return detail::cons_half(store, args[0], known,
                                  [](cons_cell const &c) { return c.cdr; });
     case builtin_op::append: {
@@ -434,17 +559,11 @@ template <class Heap, class Args>
             }));
     }
     case builtin_op::cons:
-        if (!detail::arity_ok(args, 2, 2)) {
-            return wrong_arity;
-        }
         return to_outcome(store.cons(args[0], args[1]));
     case builtin_op::list:
         return detail::make_list(store, args, known);
     case builtin_op::null:
     case builtin_op::not_:
-        if (!detail::arity_ok(args, 1, 1)) {
-            return wrong_arity;
-        }
         return outcome{boolean_value(is_false(args[0], known), known)};
     case builtin_op::eq:
     case builtin_op::eql:
@@ -454,24 +573,12 @@ template <class Heap, class Args>
         // and every number that exists is an immediate, so there is nothing
         // yet for which `eql` is the weaker test. Boxed numbers are what
         // separates them, and boxed numbers are D19's later lanes.
-        if (!detail::arity_ok(args, 2, 2)) {
-            return wrong_arity;
-        }
         return outcome{boolean_value(args[0] == args[1], known)};
     case builtin_op::atom:
-        if (!detail::arity_ok(args, 1, 1)) {
-            return wrong_arity;
-        }
         return outcome{boolean_value(!detail::is_cons(args[0]), known)};
     case builtin_op::consp:
-        if (!detail::arity_ok(args, 1, 1)) {
-            return wrong_arity;
-        }
         return outcome{boolean_value(detail::is_cons(args[0]), known)};
     case builtin_op::symbolp:
-        if (!detail::arity_ok(args, 1, 1)) {
-            return wrong_arity;
-        }
         return outcome{boolean_value(
             std::holds_alternative<value_symbol>(args[0]), known)};
     case builtin_op::values: {
@@ -483,14 +590,8 @@ template <class Heap, class Args>
         return outcome{multiple_values{all, nil_value(known)}};
     }
     case builtin_op::values_list:
-        if (!detail::arity_ok(args, 1, 1)) {
-            return wrong_arity;
-        }
         return detail::spread_list(store, args[0], known);
     case builtin_op::length:
-        if (!detail::arity_ok(args, 1, 1)) {
-            return wrong_arity;
-        }
         if (!is_false(args[0], known) && !detail::is_cons(args[0])) {
             return foundation::parse_error{{}, "argument must be a list"};
         }
@@ -507,6 +608,59 @@ template <class Heap, class Args>
     return foundation::parse_error{{}, "unknown builtin function"};
 }
 // 1f9a4b57-2c1d-4a75-9a17-6b8b4b0f2a63 end
+
+// 9e322aed-e59f-4c25-9c43-3412585a32df
+/// An argument a builtin rejected for its type, and the name of the type it
+/// should have had.
+struct type_failure {
+    value datum{};               ///< The rejected argument.
+    std::string_view expected{}; ///< The type's symbol name.
+};
+
+/// Returns the argument whose type made @p op fail on @p args, if a type is
+/// why it failed.
+///
+/// The machine asks this after @ref apply_builtin has reported an error, to
+/// signal a `type-error` that names the offending argument. It reads the
+/// arguments again rather than the diagnostic, because a diagnostic is
+/// text for a person. A failure that is not about one argument's type, such
+/// as a list that does not end in `nil`, yields nothing and stays a plain
+/// error.
+template <class Args>
+[[nodiscard]] constexpr auto
+argument_type_failure(builtin_op op, Args const &args, standard_symbols known)
+    -> std::optional<type_failure> {
+    if (auto const slot = slot_read_by(op)) {
+        auto const owner = condition_slots[static_cast<int>(*slot)].owner;
+        return type_failure{args[0],
+                            condition_types[static_cast<int>(owner)].name};
+    }
+    switch (op) {
+    case builtin_op::car:
+    case builtin_op::cdr:
+    case builtin_op::length:
+    case builtin_op::values_list:
+        if (is_false(args[0], known) || detail::is_cons(args[0])) {
+            return std::nullopt;
+        }
+        return type_failure{args[0], "LIST"};
+    case builtin_op::add:
+    case builtin_op::subtract:
+    case builtin_op::multiply:
+    case builtin_op::numeric_equal:
+    case builtin_op::less:
+    case builtin_op::greater: {
+        auto const bad = std::ranges::find_if_not(args, detail::is_fixnum);
+        if (bad == std::ranges::end(args)) {
+            return std::nullopt;
+        }
+        return type_failure{*bad, "NUMBER"};
+    }
+    default:
+        return std::nullopt;
+    }
+}
+// 9e322aed-e59f-4c25-9c43-3412585a32df end
 
 } // namespace smd::cl::eval
 

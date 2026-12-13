@@ -51,7 +51,7 @@ Five classes:
 | DIV-0008 | nested backquote has no depth tracking | `defect` | Closed for live list templates at C5b; vectors remain diagnosed under DIV-0036 |
 | DIV-0009 | recursive `defun` unsupported | `defect` | **the headline defect**; closes under D12, witnessed in R5 |
 | DIV-0010 | `defmacro` scope and lambda list | mixed | per-form scope `defect` closed for `cl` at C5c; remaining macro limits are DIV-0037 |
-| DIV-0011 | uncaught `throw` runs cleanups | `scope-decision` | kept in `cl`; needs a condition system; diagnosed, never silent |
+| DIV-0011 | uncaught `throw` runs cleanups | `scope-decision` | closed for `cl` by the conditions lane: the throw signals `control-error` before unwinding; archived iterations unchanged |
 | DIV-0012 | `source_literal` copied not shared | `artifact-of-D1` | closes under D11 |
 | DIV-0013 | constexpr null compare under `-fsanitize=null` | `toolchain` | GCC defect; re-verify against the current trunk in R1 |
 | DIV-0014 | binding an unbound special is an error | `defect` | Closed for live `cl` at C4; archived iterations unchanged |
@@ -76,6 +76,7 @@ Five classes:
 | DIV-0037 | top-level DEFMACRO, source-data expansions, no keyword destructuring | `scope-decision` | diagnosed per C5c; may be pinned |
 | DIV-0038 | SBCL compiles a top-level `progn` as one unit | `toolchain` | the SBCL differential runs every form under SBCL's interpreter |
 | DIV-0039 | malformed COND and CASE clauses are diagnosed | `scope-decision` | SBCL warns for some; revisit if a program needs that reading |
+| DIV-0040 | condition system is a fixed set of standard types, without restarts | `scope-decision` | no DEFINE-CONDITION, compound type specifiers, restarts or debugger; some machine errors stay unsignaled; may be pinned |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.

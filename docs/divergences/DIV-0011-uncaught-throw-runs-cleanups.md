@@ -76,3 +76,11 @@ SBCL 2.6.0 signals the error in place.
 A `handler-bind` handler there sees that cleanups have not yet run, and a `handler-case` that takes the error runs them on the way out.
 `cl` has no handlers, so a program in it cannot observe the state between the two.
 The record stays open for the conditions lane.
+
+## 2026-12-12 — closed for `cl` by the conditions lane
+
+A throw with no matching catch now signals `control-error` where the throw is, before anything unwinds.
+A HANDLER-BIND handler runs with the cleanups between the throw and the top still pending, and one that transfers control runs them on the way out; a HANDLER-CASE clause runs after them.
+With no handler, the error leaves on the error channel and the cleanups run as it passes, which is the behaviour this record described.
+The corpus case `machine.throw-signals-before-unwind` returns `0` from a handler that reads a variable an intervening cleanup would set to `1`, and SBCL 2.6.0 agrees.
+The archived iterations are unchanged.

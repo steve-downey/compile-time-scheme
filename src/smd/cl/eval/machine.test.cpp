@@ -519,6 +519,53 @@ TEST_CASE("MachineTest - MultipleValues") {
     CHECK(a_go_ordinal_is_not_a_values_bundle());
 }
 
+namespace {
+// A handler runs above the signal, before anything unwinds, and leaves by an
+// ordinary transfer; the type-error it receives names the rejected argument.
+constexpr auto a_handler_runs_at_the_point_of_signaling() -> bool {
+    return yields("(catch 'k (%handler-bind (list 'type-error (lambda (c) "
+                  "(throw 'k (type-error-datum c)))) (lambda () (car 5))))",
+                  5);
+}
+
+// Leaving a cluster's extent restores the handler chain: a later signal with
+// no cluster around it returns nil rather than reaching the old handler.
+constexpr auto leaving_a_cluster_restores_the_chain() -> bool {
+    return yields("(progn (%handler-bind (list 'condition (lambda (c) (throw "
+                  "'k 1))) (lambda () 0)) (if (signal \"x\") 1 2))",
+                  2);
+}
+
+// An error every handler declines leaves with the diagnostic the machine
+// gave before conditions existed.
+constexpr auto a_declined_error_keeps_its_diagnostic() -> bool {
+    auto const done =
+        evaluate("(%handler-bind (list 'error (lambda (c) c)) (lambda () "
+                 "nowhere))")
+            .how;
+    return done.is_error() &&
+           std::string_view{done.as_error().message} == "unbound variable";
+}
+
+// A cluster must alternate condition type names and handlers.
+constexpr auto a_malformed_cluster_is_diagnosed() -> bool {
+    return is_error("(%handler-bind (list 'car #'car) (lambda () 1))") &&
+           is_error("(%handler-bind (list 'error) (lambda () 1))");
+}
+} // namespace
+
+static_assert(a_handler_runs_at_the_point_of_signaling());
+static_assert(leaving_a_cluster_restores_the_chain());
+static_assert(a_declined_error_keeps_its_diagnostic());
+static_assert(a_malformed_cluster_is_diagnosed());
+
+TEST_CASE("MachineTest - Conditions") {
+    CHECK(a_handler_runs_at_the_point_of_signaling());
+    CHECK(leaving_a_cluster_restores_the_chain());
+    CHECK(a_declined_error_keeps_its_diagnostic());
+    CHECK(a_malformed_cluster_is_diagnosed());
+}
+
 TEST_CASE("MachineTest - UnwindProtectOnAllThreeChannels") {
     CHECK(cleanup_runs_on_the_value_channel());
     CHECK(cleanup_runs_on_the_error_channel());

@@ -117,7 +117,10 @@ enum class host_macro {
     exit,
     value_binding, ///< MULTIPLE-VALUE-BIND.
     value_list,    ///< MULTIPLE-VALUE-LIST.
-    value_prog1    ///< MULTIPLE-VALUE-PROG1.
+    value_prog1,   ///< MULTIPLE-VALUE-PROG1.
+    handler_bind,  ///< HANDLER-BIND.
+    handler_case,  ///< HANDLER-CASE.
+    ignore_errors  ///< IGNORE-ERRORS.
 };
 enum class syntax {
     quote,
@@ -136,7 +139,9 @@ enum class syntax {
     case_,
     tagbody,
     go,
-    multiple_value_bind
+    multiple_value_bind,
+    handler_bind,
+    handler_case
 };
 
 enum class role {
@@ -149,8 +154,9 @@ enum class role {
     function_operand,
     clause,
     case_clause,
-    statement ///< An expression that must not become an atom: see
-              ///< @ref guard_statement.
+    statement,     ///< An expression that must not become an atom: see
+                   ///< @ref guard_statement.
+    handler_clause ///< `(type lambda-list form...)` of HANDLER-CASE.
 };
 
 template <class Tree>
@@ -197,6 +203,27 @@ struct builder {
                                              children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto rewrite(host_macro op, children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto symbol_node(symbol::symbol_id id)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto bind_handlers(children items, children body)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto handler_bind(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto handler_lambda(symbol::symbol_id condition,
+                                                symbol::symbol_id tag)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto clause_exit(symbol::symbol_id block,
+                                             symbol::symbol_id condition,
+                                             int clause)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto handler_case(int protected_form,
+                                              children const &clauses)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto handler_case_core(int protected_form,
+                                                   children const &clauses)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto ignore_errors(children const &values)
         -> foundation::result<int>;
 };
 
@@ -272,7 +299,9 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
                                "CASE",
                                "TAGBODY",
                                "GO",
-                               "MULTIPLE-VALUE-BIND"};
+                               "MULTIPLE-VALUE-BIND",
+                               "HANDLER-BIND",
+                               "HANDLER-CASE"};
     std::array<symbol::symbol_id, names.size()> ids{};
     std::ranges::transform(names, ids.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);
@@ -306,6 +335,9 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         }
         if (*parent == role::case_clause) {
             return link.ordinal == 0 ? role::opaque : role::expression;
+        }
+        if (*parent == role::handler_clause) {
+            return link.ordinal < 2 ? role::opaque : role::expression;
         }
         if (*parent == role::function_operand && !named(p, syntax::lambda)) {
             return role::opaque;
@@ -352,6 +384,12 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         }
         if (named(p, syntax::multiple_value_bind)) {
             return link.ordinal == 1 ? role::opaque : role::expression;
+        }
+        if (named(p, syntax::handler_bind)) {
+            return link.ordinal == 1 ? role::binding_list : role::expression;
+        }
+        if (named(p, syntax::handler_case)) {
+            return link.ordinal == 1 ? role::expression : role::handler_clause;
         }
         if (named(p, syntax::tagbody)) {
             return within.is_leaf(index) ? role::opaque : role::statement;
@@ -493,6 +531,20 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
     }
     if (op == host_macro::value_list || op == host_macro::value_prog1) {
         return value_forms(op, values);
+    }
+    if (op == host_macro::handler_bind) {
+        return handler_bind(values);
+    }
+    if (op == host_macro::handler_case) {
+        if (values.size() < 2) {
+            return foundation::parse_error{{}, "handler-case takes a form"};
+        }
+        children clauses;
+        clauses.append_range(values | std::views::drop(2));
+        return handler_case(values[1], clauses);
+    }
+    if (op == host_macro::ignore_errors) {
+        return ignore_errors(values);
     }
     if (op == host_macro::exit) {
         if (values.size() > 2) {
@@ -1016,6 +1068,412 @@ constexpr auto smd::cl::macroexpand::detail::source_order(Tree const &tree)
 
 // 054fa156-1b86-4415-9fd3-bd406d7e7bf8 end
 
+// cd7b70a2-57dd-4fcf-904f-16484da00b12
+/// A leaf naming @p id, which may be uninterned.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::symbol_node(
+    symbol::symbol_id id) -> foundation::result<int> {
+    return leaf(reader::datum_atom{reader::datum_symbol{id}});
+}
+
+/// `(%handler-bind (list item...) (lambda () . body))`: @p items alternate
+/// quoted type names and handler forms, and @p body is the thunk's body.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::bind_handlers(
+    children items, children body) -> foundation::result<int> {
+    return foundation::and_then(
+        form("LIST", std::move(items)), [&](int cluster) {
+            return foundation::and_then(named("NIL"), [&](int none) {
+                auto lambda = pack({none});
+                lambda.append_range(body);
+                return foundation::and_then(
+                    form("LAMBDA", std::move(lambda)), [&](int thunk) {
+                        return form("%HANDLER-BIND", pack({cluster, thunk}));
+                    });
+            });
+        });
+}
+
+/// `(handler-bind ((type handler)...) form...)` becomes
+/// `(%handler-bind (list 'type handler ...) (lambda () form...))`.
+/// The handler forms are evaluated in order, and the cluster is established
+/// around the body by the builtin, which owns the frame that delimits it.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::handler_bind(
+    children const &values) -> foundation::result<int> {
+    if (values.size() < 2) {
+        return foundation::parse_error{{}, "handler-bind takes bindings"};
+    }
+    int const bindings = values[1];
+    auto const nil = symbols.find("NIL");
+    bool const none = nil && symbol_at(out, bindings) == *nil;
+    if (!none && (out.is_leaf(bindings) ||
+                  out.branch(bindings).tag != reader::datum_branch::list)) {
+        return foundation::parse_error{{},
+                                       "handler-bind takes a list of bindings"};
+    }
+    auto const each =
+        none ? children{} : children{out.branch(bindings).children};
+    auto const items = foundation::fold_left_short(
+        each, children{},
+        [&](children made, int binding) -> foundation::result<children> {
+            if (!nonempty_list(out, binding) ||
+                out.branch(binding).children.size() != 2 ||
+                !symbol_at(out, out.branch(binding).children[0]).valid()) {
+                return foundation::parse_error{
+                    {}, "a handler binding is (type handler)"};
+            }
+            if (made.size() + 2 >= made.capacity()) {
+                return foundation::parse_error{{},
+                                               "macro expansion list too wide"};
+            }
+            auto const &pair = out.branch(binding).children;
+            int const handler = pair[1];
+            return foundation::fmap(
+                [&made, handler](int type) {
+                    made.push_back(type);
+                    made.push_back(handler);
+                    return made;
+                },
+                form("QUOTE", pack({pair[0]})));
+        });
+    if (values.size() > children{}.capacity() - 1) {
+        return foundation::parse_error{{}, "macro expansion list too wide"};
+    }
+    return foundation::and_then(items, [&](children const &cluster) {
+        children body;
+        body.append_range(values | std::views::drop(2));
+        return bind_handlers(cluster, std::move(body));
+    });
+}
+
+/// `(lambda (#:c) (setq condition #:c) (go tag))`: a HANDLER-CASE clause's
+/// handler, which records the condition and transfers to the clause.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::handler_lambda(
+    symbol::symbol_id condition, symbol::symbol_id tag)
+    -> foundation::result<int> {
+    auto const argument = fresh("SIGNALED");
+    if (!argument.has_value()) {
+        return argument.error();
+    }
+    auto const assigned =
+        foundation::and_then(symbol_node(condition), [&](int target) {
+            return foundation::and_then(
+                symbol_node(argument.value()),
+                [&](int from) { return form("SETQ", pack({target, from})); });
+        });
+    return foundation::and_then(assigned, [&](int setq) {
+        return foundation::and_then(
+            symbol_node(argument.value()), [&](int parameter) {
+                return foundation::and_then(
+                    branch(reader::datum_branch::list, pack({parameter})),
+                    [&](int parameters) {
+                        return foundation::and_then(
+                            foundation::and_then(symbol_node(tag),
+                                                 [&](int label) {
+                                                     return form("GO",
+                                                                 pack({label}));
+                                                 }),
+                            [&](int transfer) {
+                                return form("LAMBDA",
+                                            pack({parameters, setq, transfer}));
+                            });
+                    });
+            });
+    });
+}
+
+/// `(return-from block (let ((var condition)) form...))`, or with no
+/// variable `(return-from block (let () form...))`: a clause's body, run
+/// after the transfer, with its variable bound to the condition.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::clause_exit(
+    symbol::symbol_id block, symbol::symbol_id condition, int clause)
+    -> foundation::result<int> {
+    auto const &parts = out.branch(clause).children;
+    int const lambda_list = parts[1];
+    auto const variables = out.is_leaf(lambda_list)
+                               ? children{}
+                               : children{out.branch(lambda_list).children};
+    auto const bindings = [&]() -> foundation::result<int> {
+        if (variables.empty()) {
+            return named("NIL");
+        }
+        return foundation::and_then(symbol_node(condition), [&](int from) {
+            return foundation::and_then(
+                branch(reader::datum_branch::list, pack({variables[0], from})),
+                [&](int binding) {
+                    return branch(reader::datum_branch::list, pack({binding}));
+                });
+        });
+    }();
+    return foundation::and_then(bindings, [&](int binding_list) {
+        auto let = pack({binding_list});
+        let.append_range(parts | std::views::drop(2));
+        return foundation::and_then(form("LET", std::move(let)), [&](int body) {
+            return foundation::and_then(symbol_node(block), [&](int name) {
+                return form("RETURN-FROM", pack({name, body}));
+            });
+        });
+    });
+}
+
+/// `(handler-case form clause...)` without a `:no-error` clause becomes
+///
+///     (block #:b
+///       (let ((#:c nil))
+///         (tagbody
+///           (return-from #:b (%handler-bind (list 'type handler ...)
+///                                           (lambda () form)))
+///           #:tag (return-from #:b (let ((var #:c)) clause-form...))
+///           ...)))
+///
+/// Each handler stores the condition and transfers to its clause's tag, so
+/// the stack unwinds before the clause runs, as CLHS HANDLER-CASE requires.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::handler_case_core(
+    int protected_form, children const &clauses) -> foundation::result<int> {
+    auto const block = fresh("HANDLER-CASE");
+    auto const condition = fresh("CONDITION");
+    if (!block.has_value()) {
+        return block.error();
+    }
+    if (!condition.has_value()) {
+        return condition.error();
+    }
+    struct arms {
+        children items;
+        children statements;
+    };
+    auto const built = foundation::fold_left_short(
+        clauses, arms{},
+        [&](arms made, int clause) -> foundation::result<arms> {
+            if (made.items.size() + 3 >= made.items.capacity() ||
+                made.statements.size() + 4 >= made.statements.capacity()) {
+                return foundation::parse_error{{},
+                                               "macro expansion list too wide"};
+            }
+            auto const tag = fresh("CLAUSE");
+            if (!tag.has_value()) {
+                return tag.error();
+            }
+            int const type = out.branch(clause).children[0];
+            return foundation::and_then(
+                form("QUOTE", pack({type})), [&](int quoted) {
+                    return foundation::and_then(
+                        handler_lambda(condition.value(), tag.value()),
+                        [&](int handler) {
+                            return foundation::and_then(
+                                symbol_node(tag.value()), [&](int label) {
+                                    return foundation::fmap(
+                                        [&](int exit) {
+                                            made.items.push_back(quoted);
+                                            made.items.push_back(handler);
+                                            made.statements.push_back(label);
+                                            made.statements.push_back(exit);
+                                            return made;
+                                        },
+                                        clause_exit(block.value(),
+                                                    condition.value(), clause));
+                                });
+                        });
+                });
+        });
+    return foundation::and_then(built, [&](arms const &made) {
+        auto const established = foundation::and_then(
+            bind_handlers(made.items, pack({protected_form})), [&](int bound) {
+                return foundation::and_then(
+                    symbol_node(block.value()), [&](int name) {
+                        return form("RETURN-FROM", pack({name, bound}));
+                    });
+            });
+        return foundation::and_then(established, [&](int first) {
+            auto statements = pack({first});
+            statements.append_range(made.statements);
+            return foundation::and_then(
+                form("TAGBODY", std::move(statements)), [&](int body) {
+                    return foundation::and_then(
+                        foundation::and_then(
+                            symbol_node(condition.value()),
+                            [&](int variable) {
+                                return foundation::and_then(
+                                    named("NIL"), [&](int none) {
+                                        return branch(
+                                            reader::datum_branch::list,
+                                            pack({variable, none}));
+                                    });
+                            }),
+                        [&](int binding) {
+                            return foundation::and_then(
+                                branch(reader::datum_branch::list,
+                                       pack({binding})),
+                                [&](int bindings) {
+                                    return foundation::and_then(
+                                        form("LET", pack({bindings, body})),
+                                        [&](int scope) {
+                                            return foundation::and_then(
+                                                symbol_node(block.value()),
+                                                [&](int name) {
+                                                    return form(
+                                                        "BLOCK",
+                                                        pack({name, scope}));
+                                                });
+                                        });
+                                });
+                        });
+                });
+        });
+    });
+}
+
+/// `(handler-case form clause...)`. Each clause is
+/// `(type ([var]) form...)`; a last clause `(:no-error lambda-list form...)`
+/// makes the expansion
+///
+///     (block #:e
+///       (multiple-value-call (lambda lambda-list form...)
+///         (block #:n
+///           (return-from #:e (handler-case (return-from #:n form)
+///                              clause...)))))
+///
+/// so the no-error clause receives every value of a form that returns.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::handler_case(
+    int protected_form, children const &clauses) -> foundation::result<int> {
+    auto const no_error = symbols.find(":NO-ERROR");
+    auto const is_no_error = [&](int clause) {
+        int const head = out.branch(clause).children[0];
+        auto const *keyword =
+            out.is_leaf(head)
+                ? std::get_if<reader::datum_keyword>(&out.leaf(head))
+                : nullptr;
+        return keyword != nullptr && no_error && keyword->id == *no_error;
+    };
+    auto const nil = symbols.find("NIL");
+    bool const well_formed = std::ranges::all_of(clauses, [&](int clause) {
+        if (!nonempty_list(out, clause) ||
+            out.branch(clause).children.size() < 2) {
+            return false;
+        }
+        int const lambda_list = out.branch(clause).children[1];
+        // `()` reads as an empty list, and `nil` as the symbol.
+        bool const empty =
+            (nil && symbol_at(out, lambda_list) == *nil) ||
+            (!out.is_leaf(lambda_list) &&
+             out.branch(lambda_list).tag == reader::datum_branch::list &&
+             out.branch(lambda_list).children.empty());
+        if (is_no_error(clause)) {
+            return empty || nonempty_list(out, lambda_list);
+        }
+        return symbol_at(out, out.branch(clause).children[0]).valid() &&
+               (empty ||
+                (nonempty_list(out, lambda_list) &&
+                 out.branch(lambda_list).children.size() == 1 &&
+                 symbol_at(out, out.branch(lambda_list).children[0]).valid()));
+    });
+    auto const misplaced = std::ranges::find_if(clauses, is_no_error);
+    if (!well_formed ||
+        (misplaced != clauses.end() && misplaced + 1 != clauses.end())) {
+        return foundation::parse_error{
+            {}, "handler-case clauses are (type ([var]) form...)"};
+    }
+    if (misplaced == clauses.end()) {
+        return handler_case_core(protected_form, clauses);
+    }
+    auto const outer = fresh("HANDLER-CASE");
+    auto const normal = fresh("NO-ERROR");
+    if (!outer.has_value()) {
+        return outer.error();
+    }
+    if (!normal.has_value()) {
+        return normal.error();
+    }
+    children others;
+    others.append_range(clauses | std::views::take(clauses.size() - 1));
+    int const last = clauses[clauses.size() - 1];
+    auto const leave = [&](symbol::symbol_id target, int result) {
+        return foundation::and_then(symbol_node(target), [&](int name) {
+            return form("RETURN-FROM", pack({name, result}));
+        });
+    };
+    auto const guarded = foundation::and_then(
+        leave(normal.value(), protected_form),
+        [&](int exiting) { return handler_case_core(exiting, others); });
+    auto const inner = foundation::and_then(guarded, [&](int handled) {
+        return foundation::and_then(
+            leave(outer.value(), handled), [&](int returned) {
+                return foundation::and_then(
+                    symbol_node(normal.value()), [&](int name) {
+                        return form("BLOCK", pack({name, returned}));
+                    });
+            });
+    });
+    return foundation::and_then(inner, [&](int values) {
+        children lambda;
+        lambda.append_range(out.branch(last).children | std::views::drop(1));
+        return foundation::and_then(
+            form("LAMBDA", std::move(lambda)), [&](int function) {
+                return foundation::and_then(
+                    form("MULTIPLE-VALUE-CALL", pack({function, values})),
+                    [&](int call) {
+                        return foundation::and_then(
+                            symbol_node(outer.value()), [&](int name) {
+                                return form("BLOCK", pack({name, call}));
+                            });
+                    });
+            });
+    });
+}
+
+/// `(ignore-errors form...)` becomes
+/// `(handler-case (progn form...) (error (#:c) (values nil #:c)))`.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::ignore_errors(
+    children const &values) -> foundation::result<int> {
+    auto const condition = fresh("CONDITION");
+    if (!condition.has_value()) {
+        return condition.error();
+    }
+    children body;
+    body.append_range(values | std::views::drop(1));
+    auto const returned = foundation::and_then(named("NIL"), [&](int none) {
+        return foundation::and_then(
+            symbol_node(condition.value()),
+            [&](int found) { return form("VALUES", pack({none, found})); });
+    });
+    auto const clause = foundation::and_then(returned, [&](int result) {
+        return foundation::and_then(
+            symbol_node(condition.value()), [&](int variable) {
+                return foundation::and_then(
+                    branch(reader::datum_branch::list, pack({variable})),
+                    [&](int lambda_list) {
+                        return foundation::and_then(
+                            named("ERROR"), [&](int type) {
+                                return branch(
+                                    reader::datum_branch::list,
+                                    pack({type, lambda_list, result}));
+                            });
+                    });
+            });
+    });
+    return foundation::and_then(clause, [&](int handled) {
+        return foundation::and_then(
+            form("PROGN", std::move(body)), [&](int sequence) {
+                return handler_case(sequence, pack({handled}));
+            });
+    });
+}
+// cd7b70a2-57dd-4fcf-904f-16484da00b12 end
+
 // fd714faf-0d6c-43e8-9936-d15b035255fc
 template <class Tree, class Symbols>
 constexpr auto smd::cl::macroexpand::detail::guard_statement(
@@ -1049,7 +1507,10 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
                                "RETURN",
                                "MULTIPLE-VALUE-BIND",
                                "MULTIPLE-VALUE-LIST",
-                               "MULTIPLE-VALUE-PROG1"};
+                               "MULTIPLE-VALUE-PROG1",
+                               "HANDLER-BIND",
+                               "HANDLER-CASE",
+                               "IGNORE-ERRORS"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);

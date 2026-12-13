@@ -400,6 +400,59 @@ static_assert(expands_to("(multiple-value-list 1 2)", "error"));
 static_assert(expands_to("(multiple-value-prog1)", "error"));
 static_assert(offered_calls("(multiple-value-bind (m) (m) (m))") == 2);
 
+// HANDLER-BIND evaluates its handler forms into a cluster and runs its body
+// as a thunk with the cluster established. A binding is (type handler).
+static_assert(expands_to("(handler-bind ((error #'f) (warning g)) (declare "
+                         "(special x)) (h))",
+                         "(%HANDLER-BIND (LIST (QUOTE ERROR) (FUNCTION F) "
+                         "(QUOTE WARNING) G) (LAMBDA NIL (DECLARE (SPECIAL X)) "
+                         "(H)))"));
+static_assert(expands_to("(handler-bind () 1)",
+                         "(%HANDLER-BIND (LIST) (LAMBDA NIL 1))"));
+static_assert(expands_to("(handler-bind ((error)) 1)", "error"));
+static_assert(expands_to("(handler-bind (error) 1)", "error"));
+static_assert(offered_calls("(handler-bind ((m (m))) (m))") == 2);
+
+// HANDLER-CASE transfers to a clause's tag before running the clause, and a
+// :NO-ERROR clause receives every value of a form that returns.
+static_assert(expands_to(
+    "(handler-case (f) (error (c) (g c)) (warning () 2))",
+    "(BLOCK HANDLER-CASE (LET ((CONDITION NIL)) (TAGBODY (RETURN-FROM "
+    "HANDLER-CASE (%HANDLER-BIND (LIST (QUOTE ERROR) (LAMBDA (SIGNALED) (SETQ "
+    "CONDITION SIGNALED) (GO CLAUSE)) (QUOTE WARNING) (LAMBDA (SIGNALED) "
+    "(SETQ CONDITION SIGNALED) (GO CLAUSE))) (LAMBDA NIL (F)))) CLAUSE "
+    "(RETURN-FROM HANDLER-CASE (LET ((C CONDITION)) (G C))) CLAUSE "
+    "(RETURN-FROM HANDLER-CASE (LET NIL 2)))))"));
+static_assert(expands_to(
+    "(handler-case (f) (:no-error (a b) (+ a b)))",
+    "(BLOCK HANDLER-CASE (MULTIPLE-VALUE-CALL (LAMBDA (A B) (+ A B)) (BLOCK "
+    "NO-ERROR (RETURN-FROM HANDLER-CASE (BLOCK HANDLER-CASE (LET ((CONDITION "
+    "NIL)) (TAGBODY (RETURN-FROM HANDLER-CASE (%HANDLER-BIND (LIST) (LAMBDA "
+    "NIL (RETURN-FROM NO-ERROR (F))))))))))))"));
+static_assert(expands_to("(handler-case)", "error"));
+static_assert(expands_to("(handler-case 1 (error (a b) 2))", "error"));
+static_assert(expands_to("(handler-case 1 (:no-error () 1) (error () 2))",
+                         "error"));
+static_assert(expands_to("(handler-case 1 ((or error) () 2))", "error"));
+static_assert(offered_calls("(handler-case (m) (m (m) (m)))") == 2);
+
+// IGNORE-ERRORS is HANDLER-CASE with one ERROR clause returning two values.
+static_assert(expands_to(
+    "(ignore-errors (f) (g))",
+    "(BLOCK HANDLER-CASE (LET ((CONDITION NIL)) (TAGBODY (RETURN-FROM "
+    "HANDLER-CASE (%HANDLER-BIND (LIST (QUOTE ERROR) (LAMBDA (SIGNALED) (SETQ "
+    "CONDITION SIGNALED) (GO CLAUSE))) (LAMBDA NIL (PROGN (F) (G))))) CLAUSE "
+    "(RETURN-FROM HANDLER-CASE (LET ((CONDITION CONDITION)) (VALUES NIL "
+    "CONDITION))))))"));
+
+TEST_CASE("ExpandTest - ConditionMacros") {
+    CHECK(expands_to("(handler-bind () 1)",
+                     "(%HANDLER-BIND (LIST) (LAMBDA NIL 1))"));
+    CHECK(expands_to("(handler-case 1 (error (a b) 2))", "error"));
+    CHECK(offered_calls("(handler-case (m) (m (m) (m)))") == 2);
+    CHECK(offered_calls("(handler-bind ((m (m))) (m))") == 2);
+}
+
 TEST_CASE("ExpandTest - MultipleValueMacros") {
     CHECK(expands_to("(multiple-value-list (f))",
                      "(MULTIPLE-VALUE-CALL (FUNCTION LIST) (F))"));

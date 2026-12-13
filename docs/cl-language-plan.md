@@ -263,6 +263,7 @@ The table, updated as later lanes land, records which now have an independently 
 | MULTIPLE-VALUE-BIND | host macro over MULTIPLE-VALUE-CALL; values survive exits | `multiple_values` |
 
 `cl` also has lambda-list keywords, `funcall`, `apply`, `gensym` and RETURN, which the pivot lacked.
+It also has conditions, which the pivot lacked entirely: SIGNAL, ERROR, WARN, HANDLER-BIND, HANDLER-CASE and IGNORE-ERRORS over thirteen standard types, witnessed by `conditions`, with the limits DIV-0040 records.
 The pivot's sender backend has a successor that runs the same machine; it is not a second implementation.
 
 **Shared representation.**
@@ -298,7 +299,7 @@ A lane's brief names its files.
 `conformance/corpus.hpp` is shared by appending: each lane adds its own table and registers it in `corpus.test.cpp` and `sbcl_differential.test.cpp`.
 `docs/divergences/README.md` is shared by appending rows.
 
-The conditions-and-restarts brief is in `step-brief-language.md`.
+The brief for restarts, the second step of conditions-and-restarts, is in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification
@@ -346,7 +347,7 @@ The sender adapter gets representative completion tests when an outcome changes;
 | DIV-0022, dotted syntax | C5b where required by the backquote surface |
 | DIV-0023, block named `nil` | C5d |
 | DIV-0021, exit scope | C1 tests captured block activation identity; later nonlocal control covers tag scope |
-| DIV-0011, uncaught throw; DIV-0019/0020, multiple values | Later control, condition and multiple-value steps |
+| DIV-0011, uncaught throw; DIV-0019/0020, multiple values | Closed for `cl` except NTH-VALUE and MULTIPLE-VALUE-SETQ: DIV-0011 by the conditions lane, DIV-0019 and the cap half of DIV-0020 by multiple values |
 | DIV-0027, diagnostic positions | Still open; a separate cross-pipeline change requiring a span design |
 
 Historical records describe the iteration in which they arose.
