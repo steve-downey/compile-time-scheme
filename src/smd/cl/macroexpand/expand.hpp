@@ -120,7 +120,10 @@ enum class host_macro {
     value_prog1,   ///< MULTIPLE-VALUE-PROG1.
     handler_bind,  ///< HANDLER-BIND.
     handler_case,  ///< HANDLER-CASE.
-    ignore_errors  ///< IGNORE-ERRORS.
+    ignore_errors, ///< IGNORE-ERRORS.
+    restart_bind,  ///< RESTART-BIND.
+    restart_case,  ///< RESTART-CASE.
+    simple_restart ///< WITH-SIMPLE-RESTART.
 };
 enum class syntax {
     quote,
@@ -141,7 +144,10 @@ enum class syntax {
     go,
     multiple_value_bind,
     handler_bind,
-    handler_case
+    handler_case,
+    restart_bind,
+    restart_case,
+    with_simple_restart
 };
 
 enum class role {
@@ -156,7 +162,8 @@ enum class role {
     case_clause,
     statement,     ///< An expression that must not become an atom: see
                    ///< @ref guard_statement.
-    handler_clause ///< `(type lambda-list form...)` of HANDLER-CASE.
+    handler_clause ///< `(type lambda-list form...)` of HANDLER-CASE, or
+                   ///< `(name lambda-list option... form...)` of RESTART-CASE.
 };
 
 template <class Tree>
@@ -206,9 +213,11 @@ struct builder {
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto symbol_node(symbol::symbol_id id)
         -> foundation::result<int>;
-    [[nodiscard]] constexpr auto bind_handlers(children items, children body)
+    [[nodiscard]] constexpr auto bind_cluster(std::string_view builtin,
+                                              children items, children body)
         -> foundation::result<int>;
-    [[nodiscard]] constexpr auto handler_bind(children const &values)
+    [[nodiscard]] constexpr auto cluster_bind(std::string_view builtin,
+                                              children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto handler_lambda(symbol::symbol_id condition,
                                                 symbol::symbol_id tag)
@@ -224,6 +233,18 @@ struct builder {
                                                    children const &clauses)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto ignore_errors(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto restart_lambda(symbol::symbol_id arguments,
+                                                symbol::symbol_id tag)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto restart_exit(symbol::symbol_id block,
+                                              symbol::symbol_id arguments,
+                                              int clause)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto restart_case(int protected_form,
+                                              children const &clauses)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto with_simple_restart(children const &values)
         -> foundation::result<int>;
 };
 
@@ -301,7 +322,10 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
                                "GO",
                                "MULTIPLE-VALUE-BIND",
                                "HANDLER-BIND",
-                               "HANDLER-CASE"};
+                               "HANDLER-CASE",
+                               "RESTART-BIND",
+                               "RESTART-CASE",
+                               "WITH-SIMPLE-RESTART"};
     std::array<symbol::symbol_id, names.size()> ids{};
     std::ranges::transform(names, ids.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);
@@ -385,11 +409,14 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         if (named(p, syntax::multiple_value_bind)) {
             return link.ordinal == 1 ? role::opaque : role::expression;
         }
-        if (named(p, syntax::handler_bind)) {
+        if (named(p, syntax::handler_bind) || named(p, syntax::restart_bind)) {
             return link.ordinal == 1 ? role::binding_list : role::expression;
         }
-        if (named(p, syntax::handler_case)) {
+        if (named(p, syntax::handler_case) || named(p, syntax::restart_case)) {
             return link.ordinal == 1 ? role::expression : role::handler_clause;
+        }
+        if (named(p, syntax::with_simple_restart)) {
+            return link.ordinal == 1 ? role::opaque : role::expression;
         }
         if (named(p, syntax::tagbody)) {
             return within.is_leaf(index) ? role::opaque : role::statement;
@@ -533,7 +560,21 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
         return value_forms(op, values);
     }
     if (op == host_macro::handler_bind) {
-        return handler_bind(values);
+        return cluster_bind("%HANDLER-BIND", values);
+    }
+    if (op == host_macro::restart_bind) {
+        return cluster_bind("%RESTART-BIND", values);
+    }
+    if (op == host_macro::restart_case) {
+        if (values.size() < 2) {
+            return foundation::parse_error{{}, "restart-case takes a form"};
+        }
+        children clauses;
+        clauses.append_range(values | std::views::drop(2));
+        return restart_case(values[1], clauses);
+    }
+    if (op == host_macro::simple_restart) {
+        return with_simple_restart(values);
     }
     if (op == host_macro::handler_case) {
         if (values.size() < 2) {
@@ -1077,12 +1118,14 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::symbol_node(
     return leaf(reader::datum_atom{reader::datum_symbol{id}});
 }
 
-/// `(%handler-bind (list item...) (lambda () . body))`: @p items alternate
-/// quoted type names and handler forms, and @p body is the thunk's body.
+/// `(builtin (list item...) (lambda () . body))`: @p items alternate
+/// quoted names and function forms, and @p body is the thunk's body. The
+/// builtin is `%handler-bind` or `%restart-bind`.
 template <class Tree, class Symbols>
 constexpr auto
-smd::cl::macroexpand::detail::builder<Tree, Symbols>::bind_handlers(
-    children items, children body) -> foundation::result<int> {
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::bind_cluster(
+    std::string_view builtin, children items, children body)
+    -> foundation::result<int> {
     return foundation::and_then(
         form("LIST", std::move(items)), [&](int cluster) {
             return foundation::and_then(named("NIL"), [&](int none) {
@@ -1090,30 +1133,33 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::bind_handlers(
                 lambda.append_range(body);
                 return foundation::and_then(
                     form("LAMBDA", std::move(lambda)), [&](int thunk) {
-                        return form("%HANDLER-BIND", pack({cluster, thunk}));
+                        return form(builtin, pack({cluster, thunk}));
                     });
             });
         });
 }
 
 /// `(handler-bind ((type handler)...) form...)` becomes
-/// `(%handler-bind (list 'type handler ...) (lambda () form...))`.
-/// The handler forms are evaluated in order, and the cluster is established
+/// `(%handler-bind (list 'type handler ...) (lambda () form...))`, and
+/// `(restart-bind ((name function)...) form...)` becomes the same with
+/// `%restart-bind`, as @p builtin says.
+/// The function forms are evaluated in order, and the cluster is established
 /// around the body by the builtin, which owns the frame that delimits it.
 template <class Tree, class Symbols>
 constexpr auto
-smd::cl::macroexpand::detail::builder<Tree, Symbols>::handler_bind(
-    children const &values) -> foundation::result<int> {
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::cluster_bind(
+    std::string_view builtin, children const &values)
+    -> foundation::result<int> {
     if (values.size() < 2) {
-        return foundation::parse_error{{}, "handler-bind takes bindings"};
+        return foundation::parse_error{{}, "a binding form takes bindings"};
     }
     int const bindings = values[1];
     auto const nil = symbols.find("NIL");
     bool const none = nil && symbol_at(out, bindings) == *nil;
     if (!none && (out.is_leaf(bindings) ||
                   out.branch(bindings).tag != reader::datum_branch::list)) {
-        return foundation::parse_error{{},
-                                       "handler-bind takes a list of bindings"};
+        return foundation::parse_error{
+            {}, "a binding form takes a list of bindings"};
     }
     auto const each =
         none ? children{} : children{out.branch(bindings).children};
@@ -1123,8 +1169,8 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::handler_bind(
             if (!nonempty_list(out, binding) ||
                 out.branch(binding).children.size() != 2 ||
                 !symbol_at(out, out.branch(binding).children[0]).valid()) {
-                return foundation::parse_error{
-                    {}, "a handler binding is (type handler)"};
+                return foundation::parse_error{{},
+                                               "a binding is (name function)"};
             }
             if (made.size() + 2 >= made.capacity()) {
                 return foundation::parse_error{{},
@@ -1146,7 +1192,7 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::handler_bind(
     return foundation::and_then(items, [&](children const &cluster) {
         children body;
         body.append_range(values | std::views::drop(2));
-        return bind_handlers(cluster, std::move(body));
+        return bind_cluster(builtin, cluster, std::move(body));
     });
 }
 
@@ -1288,7 +1334,8 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::handler_case_core(
         });
     return foundation::and_then(built, [&](arms const &made) {
         auto const established = foundation::and_then(
-            bind_handlers(made.items, pack({protected_form})), [&](int bound) {
+            bind_cluster("%HANDLER-BIND", made.items, pack({protected_form})),
+            [&](int bound) {
                 return foundation::and_then(
                     symbol_node(block.value()), [&](int name) {
                         return form("RETURN-FROM", pack({name, bound}));
@@ -1474,6 +1521,254 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::ignore_errors(
 }
 // cd7b70a2-57dd-4fcf-904f-16484da00b12 end
 
+// d6224306-79ce-4336-9790-cff4d33be2b5
+/// `(lambda (&rest #:a) (setq arguments #:a) (go tag))`: a RESTART-CASE
+/// clause's restart function, which records its arguments and transfers to
+/// the clause.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::restart_lambda(
+    symbol::symbol_id arguments, symbol::symbol_id tag)
+    -> foundation::result<int> {
+    auto const received = fresh("ARGUMENTS");
+    if (!received.has_value()) {
+        return received.error();
+    }
+    auto const assigned =
+        foundation::and_then(symbol_node(arguments), [&](int target) {
+            return foundation::and_then(
+                symbol_node(received.value()),
+                [&](int from) { return form("SETQ", pack({target, from})); });
+        });
+    auto const parameters = foundation::and_then(named("&REST"), [&](int rest) {
+        return foundation::and_then(
+            symbol_node(received.value()), [&](int parameter) {
+                return branch(reader::datum_branch::list,
+                              pack({rest, parameter}));
+            });
+    });
+    auto const transfer = foundation::and_then(
+        symbol_node(tag), [&](int label) { return form("GO", pack({label})); });
+    return foundation::and_then(parameters, [&](int lambda_list) {
+        return foundation::and_then(assigned, [&](int setq) {
+            return foundation::and_then(transfer, [&](int go) {
+                return form("LAMBDA", pack({lambda_list, setq, go}));
+            });
+        });
+    });
+}
+
+/// `(return-from block (apply (lambda lambda-list form...) arguments))`: a
+/// RESTART-CASE clause's body, run after the transfer with the restart's
+/// arguments. The clause's leading options, such as `:report`, are skipped.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::restart_exit(
+    symbol::symbol_id block, symbol::symbol_id arguments, int clause)
+    -> foundation::result<int> {
+    auto const &parts = out.branch(clause).children;
+    int const count = static_cast<int>(parts.size());
+    // Options come in keyword-value pairs before the first form.
+    auto const is_option = [&](int at) {
+        return at + 1 < count && out.is_leaf(parts[at]) &&
+               std::holds_alternative<reader::datum_keyword>(
+                   out.leaf(parts[at]));
+    };
+    auto const starts = std::views::iota(2, count) | std::views::stride(2);
+    auto const first_form = std::ranges::find_if_not(starts, is_option);
+    int const body =
+        first_form == std::ranges::end(starts) ? count : *first_form;
+    children lambda = pack({parts[1]});
+    lambda.append_range(parts | std::views::drop(body));
+    return foundation::and_then(
+        form("LAMBDA", std::move(lambda)), [&](int function) {
+            return foundation::and_then(
+                symbol_node(arguments), [&](int received) {
+                    return foundation::and_then(
+                        form("APPLY", pack({function, received})),
+                        [&](int applied) {
+                            return foundation::and_then(
+                                symbol_node(block), [&](int name) {
+                                    return form("RETURN-FROM",
+                                                pack({name, applied}));
+                                });
+                        });
+                });
+        });
+}
+
+/// `(restart-case form clause...)`, each clause
+/// `(name lambda-list [:report r] [:interactive i] form...)`, becomes
+///
+///     (block #:b
+///       (let ((#:a nil))
+///         (tagbody
+///           (return-from #:b (%restart-bind (list 'name restart ...)
+///                                           (lambda () form)))
+///           #:tag (return-from #:b (apply (lambda lambda-list form...) #:a))
+///           ...)))
+///
+/// Each restart records its arguments and transfers to its clause's tag, so
+/// the stack unwinds before the clause runs, as CLHS RESTART-CASE requires.
+/// A `:test` option is diagnosed: every restart is visible to every
+/// condition.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::restart_case(
+    int protected_form, children const &clauses) -> foundation::result<int> {
+    auto const nil = symbols.find("NIL");
+    auto const test = symbols.find(":TEST");
+    bool const well_formed = std::ranges::all_of(clauses, [&](int clause) {
+        if (!nonempty_list(out, clause) ||
+            out.branch(clause).children.size() < 2) {
+            return false;
+        }
+        auto const &parts = out.branch(clause).children;
+        int const lambda_list = parts[1];
+        bool const listed =
+            (nil && symbol_at(out, lambda_list) == *nil) ||
+            (!out.is_leaf(lambda_list) &&
+             out.branch(lambda_list).tag == reader::datum_branch::list);
+        bool const tested = std::ranges::any_of(parts, [&](int part) {
+            auto const *keyword =
+                out.is_leaf(part)
+                    ? std::get_if<reader::datum_keyword>(&out.leaf(part))
+                    : nullptr;
+            return keyword != nullptr && test && keyword->id == *test;
+        });
+        return symbol_at(out, parts[0]).valid() && listed && !tested;
+    });
+    if (!well_formed) {
+        return foundation::parse_error{
+            {}, "restart-case clauses are (name lambda-list form...)"};
+    }
+    auto const block = fresh("RESTART-CASE");
+    auto const arguments = fresh("ARGUMENTS");
+    if (!block.has_value()) {
+        return block.error();
+    }
+    if (!arguments.has_value()) {
+        return arguments.error();
+    }
+    struct arms {
+        children items;
+        children statements;
+    };
+    auto const built = foundation::fold_left_short(
+        clauses, arms{},
+        [&](arms made, int clause) -> foundation::result<arms> {
+            if (made.items.size() + 3 >= made.items.capacity() ||
+                made.statements.size() + 4 >= made.statements.capacity()) {
+                return foundation::parse_error{{},
+                                               "macro expansion list too wide"};
+            }
+            auto const tag = fresh("CLAUSE");
+            if (!tag.has_value()) {
+                return tag.error();
+            }
+            int const name = out.branch(clause).children[0];
+            return foundation::and_then(
+                form("QUOTE", pack({name})), [&](int quoted) {
+                    return foundation::and_then(
+                        restart_lambda(arguments.value(), tag.value()),
+                        [&](int restart) {
+                            return foundation::and_then(
+                                symbol_node(tag.value()), [&](int label) {
+                                    return foundation::fmap(
+                                        [&](int exit) {
+                                            made.items.push_back(quoted);
+                                            made.items.push_back(restart);
+                                            made.statements.push_back(label);
+                                            made.statements.push_back(exit);
+                                            return made;
+                                        },
+                                        restart_exit(block.value(),
+                                                     arguments.value(),
+                                                     clause));
+                                });
+                        });
+                });
+        });
+    return foundation::and_then(built, [&](arms const &made) {
+        auto const established = foundation::and_then(
+            bind_cluster("%RESTART-BIND", made.items, pack({protected_form})),
+            [&](int bound) {
+                return foundation::and_then(
+                    symbol_node(block.value()), [&](int name) {
+                        return form("RETURN-FROM", pack({name, bound}));
+                    });
+            });
+        auto const binding = foundation::and_then(
+            symbol_node(arguments.value()), [&](int variable) {
+                return foundation::and_then(named("NIL"), [&](int none) {
+                    return foundation::and_then(
+                        branch(reader::datum_branch::list,
+                               pack({variable, none})),
+                        [&](int pair) {
+                            return branch(reader::datum_branch::list,
+                                          pack({pair}));
+                        });
+                });
+            });
+        return foundation::and_then(established, [&](int first) {
+            auto statements = pack({first});
+            statements.append_range(made.statements);
+            return foundation::and_then(
+                form("TAGBODY", std::move(statements)), [&](int body) {
+                    return foundation::and_then(binding, [&](int bindings) {
+                        return foundation::and_then(
+                            form("LET", pack({bindings, body})),
+                            [&](int scope) {
+                                return foundation::and_then(
+                                    symbol_node(block.value()), [&](int name) {
+                                        return form("BLOCK",
+                                                    pack({name, scope}));
+                                    });
+                            });
+                    });
+                });
+        });
+    });
+}
+
+/// `(with-simple-restart (name format-control argument...) form...)`
+/// becomes `(restart-case (progn form...) (name () (values nil t)))`.
+/// The format control and its arguments only report the restart, and no
+/// report is printed, so they are never evaluated; SBCL too evaluates them
+/// only when a report is asked for.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::with_simple_restart(
+    children const &values) -> foundation::result<int> {
+    if (values.size() < 2 || !nonempty_list(out, values[1]) ||
+        out.branch(values[1]).children.size() < 2 ||
+        !symbol_at(out, out.branch(values[1]).children[0]).valid()) {
+        return foundation::parse_error{
+            {}, "with-simple-restart takes (name format-control argument...)"};
+    }
+    int const name = out.branch(values[1]).children[0];
+    auto const result = foundation::and_then(named("NIL"), [&](int none) {
+        return foundation::and_then(named("T"), [&](int truth) {
+            return form("VALUES", pack({none, truth}));
+        });
+    });
+    auto const clause = foundation::and_then(result, [&](int returned) {
+        return foundation::and_then(named("NIL"), [&](int lambda_list) {
+            return branch(reader::datum_branch::list,
+                          pack({name, lambda_list, returned}));
+        });
+    });
+    children body;
+    body.append_range(values | std::views::drop(2));
+    return foundation::and_then(clause, [&](int restart) {
+        return foundation::and_then(
+            form("PROGN", std::move(body)), [&](int sequence) {
+                return restart_case(sequence, pack({restart}));
+            });
+    });
+}
+// d6224306-79ce-4336-9790-cff4d33be2b5 end
+
 // fd714faf-0d6c-43e8-9936-d15b035255fc
 template <class Tree, class Symbols>
 constexpr auto smd::cl::macroexpand::detail::guard_statement(
@@ -1510,7 +1805,10 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
                                "MULTIPLE-VALUE-PROG1",
                                "HANDLER-BIND",
                                "HANDLER-CASE",
-                               "IGNORE-ERRORS"};
+                               "IGNORE-ERRORS",
+                               "RESTART-BIND",
+                               "RESTART-CASE",
+                               "WITH-SIMPLE-RESTART"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);

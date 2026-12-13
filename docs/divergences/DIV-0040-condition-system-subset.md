@@ -50,3 +50,27 @@ The plain errors in item 6 either have no Lisp-visible object to report (a capac
 Items 1 to 5 close as later lanes add DEFINE-CONDITION, restarts, the type system and streams.
 Item 6 closes per error when a builtin reports why it failed in a form the machine can signal.
 Item 7 closes if the driver's core width grows or HANDLER-CASE gains a narrower expansion.
+
+## 2026-12-13 — restarts
+
+The restarts step closes item 3's restarts and leaves its debugger.
+RESTART-BIND, RESTART-CASE, WITH-SIMPLE-RESTART, FIND-RESTART, COMPUTE-RESTARTS, RESTART-NAME, INVOKE-RESTART, CERROR, and the standard restart functions ABORT, CONTINUE, MUFFLE-WARNING, STORE-VALUE and USE-VALUE are implemented, and WARN establishes MUFFLE-WARNING around its signal.
+An error no handler takes still leaves on the error channel, with any restarts unused: there is no debugger to offer them.
+
+These limits are new, and each may be pinned:
+
+9. **A restart is not associated with a condition** (CLHS 9.1.4.2.4).
+   Every restart is visible to every condition; the condition argument of FIND-RESTART, COMPUTE-RESTARTS and the restart functions is accepted and ignored, and RESTART-CASE does not associate its restarts with a condition its form signals.
+   A RESTART-CASE clause's `:test` option is diagnosed rather than ignored, since ignoring it would show a restart the program meant to hide.
+10. **No restart has a report or an interactive function.**
+    RESTART-CASE skips `:report` and `:interactive`, WITH-SIMPLE-RESTART never evaluates its format control's arguments, and INVOKE-RESTART-INTERACTIVELY does not exist.
+    SBCL evaluates those arguments only when a report is printed, so no program that does not print a report can tell.
+11. **RESTART-BIND takes no options.**
+    A binding is `(name function)`; `:report-function`, `:interactive-function` and `:test-function` are diagnosed.
+12. **The errors the machine signals establish no restarts.**
+    SBCL establishes USE-VALUE, STORE-VALUE and CONTINUE around an unbound variable, among others; in `cl`, only the restarts a program establishes, WARN's MUFFLE-WARNING and CERROR's CONTINUE exist.
+    A program that runs with no restarts around it finds none, where SBCL's top level always has ABORT and CONTINUE, so ABORT with no restart of the program's own signals a `control-error` in `cl`.
+13. **A RESTART-CASE has at most three clauses** under the conformance driver's default limit of eight children per core node, for the reason item 7 gives for HANDLER-CASE.
+14. **`%restart-bind` is an ordinary function name,** as item 8 says of `%handler-bind`.
+
+Item 3 now revisits with the debugger, and items 9 to 12 close as later lanes add condition association, reports with streams, and machine-established restarts.

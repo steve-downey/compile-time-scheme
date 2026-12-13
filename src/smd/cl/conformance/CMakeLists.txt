@@ -92,6 +92,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     cl_corpus_slices(nonlocal_control 32 3)
     cl_corpus_slices(multiple_values 32 3)
     cl_corpus_slices(conditions 8 14)
+    cl_corpus_slices(restarts 6 19)
 
     include(Catch)
     catch_discover_tests(cl_conformance_test)

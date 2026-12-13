@@ -453,6 +453,17 @@ TEST_CASE("ExpandTest - ConditionMacros") {
     CHECK(offered_calls("(handler-bind ((m (m))) (m))") == 2);
 }
 
+TEST_CASE("ExpandTest - RestartMacros") {
+    CHECK(expands_to("(restart-bind () 1)",
+                     "(%RESTART-BIND (LIST) (LAMBDA NIL 1))"));
+    CHECK(expands_to("(restart-case 1 (r))", "error"));
+    CHECK(expands_to("(restart-case 1 (r () :test f 2))", "error"));
+    CHECK(expands_to("(with-simple-restart r 1)", "error"));
+    CHECK(offered_calls("(restart-case (m) (m (m) (m)))") == 2);
+    CHECK(offered_calls("(restart-bind ((m (m))) (m))") == 2);
+    CHECK(offered_calls("(with-simple-restart (m (m)) (m))") == 1);
+}
+
 TEST_CASE("ExpandTest - MultipleValueMacros") {
     CHECK(expands_to("(multiple-value-list (f))",
                      "(MULTIPLE-VALUE-CALL (FUNCTION LIST) (F))"));

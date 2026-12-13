@@ -238,3 +238,11 @@ TEST_CASE("CorpusTest - Conditions") {
         CHECK(satisfies(c));
     });
 }
+
+TEST_CASE("CorpusTest - Restarts") {
+    std::ranges::for_each(smd::cl::conformance::restarts, [](auto const &c) {
+        INFO(c.name);
+        INFO(c.source);
+        CHECK(satisfies(c));
+    });
+}

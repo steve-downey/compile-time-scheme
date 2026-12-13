@@ -221,6 +221,21 @@ struct k_signal {
 };
 // c0b1f326-cf8c-4f5a-a5fe-ce852045996b end
 
+// cbb73754-a56b-4e20-941d-dbba1510e674
+/// The extent of one restart cluster: the restarts are visible while this
+/// frame is on the stack.
+///
+/// Nothing hides a restart the way a running handler hides its own cluster,
+/// so the visible restarts are exactly the clusters on the stack, innermost
+/// first, and they need no register of their own. A restart the machine
+/// establishes itself, such as WARN's MUFFLE-WARNING, is an exit to this
+/// frame, which makes the operator that established it return `nil`.
+struct k_restarts {
+    value cluster{};     ///< Its restarts, in the order they were made.
+    int activation = -1; ///< The exit point its own restarts name, or none.
+};
+// cbb73754-a56b-4e20-941d-dbba1510e674 end
+
 } // namespace detail
 
 // 0b7a5e42-9d3c-4b19-83f4-6e5c2a1b7d04
@@ -295,7 +310,7 @@ class machine {
                      detail::k_return_from, detail::k_protect, k_params,
                      detail::k_assign, detail::k_dynamic, detail::k_defvar,
                      detail::k_catch_tag, detail::k_catch, detail::k_tagbody,
-                     detail::k_handlers, detail::k_signal>;
+                     detail::k_handlers, detail::k_signal, detail::k_restarts>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -406,6 +421,37 @@ class machine {
     /// Tries the next handler of the signal @p f, moves to the next cluster,
     /// or finishes the signal.
     constexpr auto next_handler(detail::k_signal &f) -> void;
+
+    /// Establishes the restarts @p args[0] names, alternating names and
+    /// functions, and calls the thunk @p args[1] with them visible.
+    constexpr auto establish_restarts(arg_list const &args) -> void;
+
+    /// Establishes a restart named @p name whose invocation returns `nil`
+    /// from the operator that established it. Returns false, having
+    /// completed with an error, if there is no room for it.
+    constexpr auto establish_exit_restart(std::string_view name) -> bool;
+
+    /// Returns the innermost visible restart @p identifier designates: the
+    /// restart itself if it is visible, or the innermost one so named.
+    [[nodiscard]] constexpr auto find_restart(value const &identifier) const
+        -> std::optional<value>;
+
+    /// Returns a list of every visible restart, innermost first.
+    [[nodiscard]] constexpr auto compute_restarts()
+        -> foundation::result<value>;
+
+    /// INVOKE-RESTART: calls the restart @p args[0] designates with the rest
+    /// of @p args, or exits to the frame that established it.
+    constexpr auto invoke_restart(arg_list const &args) -> void;
+
+    /// ABORT, CONTINUE, MUFFLE-WARNING, STORE-VALUE or USE-VALUE, as @p op
+    /// says: invokes the restart of that name with @p args' value, if any.
+    constexpr auto standard_restart(builtin_op op, arg_list const &args)
+        -> void;
+
+    /// CERROR: signals the error @p args designate after the first, with a
+    /// CONTINUE restart that makes CERROR return `nil`.
+    constexpr auto continuable_error(arg_list const &args) -> void;
 
     /// Enters the closure @p ref with @p args bound to its parameters.
     constexpr auto enter_closure(closure_ref ref, arg_list const &args) -> void;
@@ -909,6 +955,16 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         self->next_handler(f);
     }
 
+    constexpr auto operator()(detail::k_restarts const &f) const -> void {
+        int const activation = f.activation;
+        self->konts_.pop_back();
+        if (activation >= 0 && self->pending_.is_unwind() &&
+            self->pending_.as_unwind().activation == activation) {
+            // One of this frame's own restarts was invoked.
+            self->complete(outcome{nil_value(self->known_)});
+        }
+    }
+
     constexpr auto operator()(detail::k_protect &f) const -> void {
         auto const &children = self->program_.branch(f.node).children;
         if (f.stage == 0) {
@@ -1161,6 +1217,28 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         return;
     case builtin_op::handler_bind:
         establish_handlers(args);
+        return;
+    case builtin_op::restart_bind:
+        establish_restarts(args);
+        return;
+    case builtin_op::compute_restarts:
+        complete(to_outcome(compute_restarts()));
+        return;
+    case builtin_op::find_restart:
+        complete(outcome{find_restart(args[0]).value_or(nil_value(known_))});
+        return;
+    case builtin_op::invoke_restart:
+        invoke_restart(args);
+        return;
+    case builtin_op::abort:
+    case builtin_op::continue_:
+    case builtin_op::muffle_warning:
+    case builtin_op::store_value:
+    case builtin_op::use_value:
+        standard_restart(*op, args);
+        return;
+    case builtin_op::cerror:
+        continuable_error(args);
         return;
     case builtin_op::make_condition:
         complete(to_outcome(make_condition(store_, args, known_, symbols_)));
@@ -1686,6 +1764,9 @@ machine<Limits, CoreTree, SymbolTable>::raise(builtin_op op,
         op == builtin_op::signal ? detail::signal_kind::signal
         : op == builtin_op::warn ? detail::signal_kind::warn
                                  : detail::signal_kind::error;
+    if (op == builtin_op::warn && !establish_exit_restart("MUFFLE-WARNING")) {
+        return;
+    }
     auto const type = std::get<value_condition>(made.value()).type;
     begin_signal(made.value(), kind,
                  condition_types[static_cast<int>(type)].unhandled);
@@ -1728,6 +1809,227 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::fail_designator(
     signal_type_error(designator, "FUNCTION", why.message);
 }
 // 0d661282-8d5b-413d-83c1-97334c0f29fa end
+
+// 2c79e906-b77e-4848-961f-1bbcb3e51faa
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::establish_restarts(arg_list const &args)
+    -> void {
+    // Each name must be a symbol. Each restart is one cell holding its name
+    // and function, so the cluster is a list of restarts in binding order.
+    struct building {
+        int count;
+        value name;
+        value head;
+        cons_ref tail;
+    };
+    auto const add = [this](building state, value const &function) {
+        return foundation::and_then(
+            store_.cons(state.name, function), [&](value const &restart) {
+                return foundation::fmap(
+                    [&](value const &link) {
+                        if (state.tail.valid()) {
+                            store_.set_cdr(state.tail, link);
+                        } else {
+                            state.head = link;
+                        }
+                        state.tail = as_cons(link);
+                        return state;
+                    },
+                    store_.cons(value{value_restart{as_cons(restart)}},
+                                nil_value(known_)));
+            });
+    };
+    auto const built = foundation::fold_left_short(
+        store_.list(args[0]),
+        building{0, nil_value(known_), nil_value(known_), cons_ref{}},
+        [&](building state,
+            value const &element) -> foundation::result<building> {
+            bool const is_name = state.count % 2 == 0;
+            ++state.count;
+            if (!is_name) {
+                return add(state, element);
+            }
+            if (!std::holds_alternative<value_symbol>(element)) {
+                return foundation::parse_error{
+                    {}, "restart-bind: a restart name is a symbol"};
+            }
+            state.name = element;
+            return state;
+        });
+    if (!built.has_value()) {
+        complete(outcome{built.error()});
+        return;
+    }
+    if (built.value().count % 2 != 0) {
+        complete(outcome{foundation::parse_error{
+            {}, "restart-bind: malformed restart cluster"}});
+        return;
+    }
+    if (push(frame{detail::k_restarts{built.value().head, -1}})) {
+        call_designator(args[1], arg_list{});
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::establish_exit_restart(
+    std::string_view name) -> bool {
+    int const activation = next_activation_++;
+    auto const named = symbol::intern_checked(symbols_, name);
+    auto const cluster = foundation::and_then(named, [&](symbol::symbol_id id) {
+        return foundation::and_then(
+            store_.cons(symbol_value(id), value{value_fixnum{activation}}),
+            [&](value const &cell) {
+                return store_.cons(value{value_restart{as_cons(cell)}},
+                                   nil_value(known_));
+            });
+    });
+    if (!cluster.has_value()) {
+        complete(outcome{cluster.error()});
+        return false;
+    }
+    return push(frame{detail::k_restarts{cluster.value(), activation}});
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::find_restart(
+    value const &identifier) const -> std::optional<value> {
+    auto const *wanted = std::get_if<value_restart>(&identifier);
+    bool const by_name = std::holds_alternative<value_symbol>(identifier) &&
+                         !is_false(identifier, known_);
+    auto const matches = [&](value const &restart) {
+        if (wanted != nullptr) {
+            return restart == identifier;
+        }
+        return by_name &&
+               store_.cell(std::get<value_restart>(restart).cell).car ==
+                   identifier;
+    };
+    return std::ranges::fold_left(
+        konts_ | std::views::reverse, std::optional<value>{},
+        [&](std::optional<value> found, frame const &f) {
+            auto const *cluster = std::get_if<detail::k_restarts>(&f);
+            if (found || cluster == nullptr) {
+                return found;
+            }
+            auto const restarts = store_.list(cluster->cluster);
+            auto const at = std::ranges::find_if(restarts, matches);
+            return at == restarts.end() ? std::nullopt
+                                        : std::optional<value>{*at};
+        });
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::compute_restarts()
+    -> foundation::result<value> {
+    struct building {
+        value head;
+        cons_ref tail;
+    };
+    auto const append =
+        [this](building state,
+               value const &restart) -> foundation::result<building> {
+        return foundation::fmap(
+            [this, state](value const &link) mutable {
+                if (state.tail.valid()) {
+                    store_.set_cdr(state.tail, link);
+                } else {
+                    state.head = link;
+                }
+                state.tail = as_cons(link);
+                return state;
+            },
+            store_.cons(restart, nil_value(known_)));
+    };
+    auto const built = foundation::fold_left_short(
+        konts_ | std::views::reverse, building{nil_value(known_), cons_ref{}},
+        [&](building state, frame const &f) -> foundation::result<building> {
+            auto const *cluster = std::get_if<detail::k_restarts>(&f);
+            if (cluster == nullptr) {
+                return state;
+            }
+            return foundation::fold_left_short(store_.list(cluster->cluster),
+                                               state, append);
+        });
+    return foundation::fmap([](building const &state) { return state.head; },
+                            built);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::invoke_restart(arg_list const &args)
+    -> void {
+    auto const found = find_restart(args[0]);
+    if (!found) {
+        signal_error(condition_type::control_error, nil_value(known_),
+                     nil_value(known_), "invoke-restart: no such restart");
+        return;
+    }
+    value const action = store_.cell(std::get<value_restart>(*found).cell).cdr;
+    if (auto const *exit = std::get_if<value_fixnum>(&action)) {
+        complete(outcome{unwind{{},
+                                multiple_values{nil_value(known_)},
+                                static_cast<int>(exit->value)}});
+        return;
+    }
+    arg_list rest;
+    rest.append_range(args | std::views::drop(1));
+    call_designator(action, std::move(rest));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::standard_restart(
+    builtin_op op, arg_list const &args) -> void {
+    std::string_view const name =
+        op == builtin_op::abort            ? "ABORT"
+        : op == builtin_op::continue_      ? "CONTINUE"
+        : op == builtin_op::muffle_warning ? "MUFFLE-WARNING"
+        : op == builtin_op::store_value    ? "STORE-VALUE"
+                                           : "USE-VALUE";
+    bool const required =
+        op == builtin_op::abort || op == builtin_op::muffle_warning;
+    bool const takes_value =
+        op == builtin_op::store_value || op == builtin_op::use_value;
+    auto const id = symbols_.find(name);
+    auto const found =
+        id ? find_restart(symbol_value(*id)) : std::optional<value>{};
+    if (!found) {
+        if (required) {
+            signal_error(condition_type::control_error, nil_value(known_),
+                         nil_value(known_), "no such restart is active");
+            return;
+        }
+        complete(outcome{nil_value(known_)});
+        return;
+    }
+    arg_list invocation;
+    invocation.push_back(*found);
+    if (takes_value) {
+        invocation.push_back(args[0]);
+    }
+    invoke_restart(invocation);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::continuable_error(arg_list const &args)
+    -> void {
+    arg_list designator;
+    designator.append_range(args | std::views::drop(1));
+    auto const made = coerce_condition(
+        store_, designator, condition_type::simple_error, known_, symbols_);
+    if (!made.has_value()) {
+        complete(outcome{made.error()});
+        return;
+    }
+    if (!establish_exit_restart("CONTINUE")) {
+        return;
+    }
+    auto const type = std::get<value_condition>(made.value()).type;
+    begin_signal(made.value(), detail::signal_kind::error,
+                 condition_types[static_cast<int>(type)].unhandled);
+}
+// 2c79e906-b77e-4848-961f-1bbcb3e51faa end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::run(int root)

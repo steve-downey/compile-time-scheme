@@ -470,6 +470,41 @@ IGNORE-ERRORS is HANDLER-CASE with one ERROR clause that returns =nil= and the c
 
 #+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::cd7b70a2-57dd-4fcf-904f-16484da00b12]] :lines 2- :src cpp :end "cd7b70a2-57dd-4fcf-904f-16484da00b12 end"
 
+** A restart is found where it was established
+:PROPERTIES:
+:CUSTOM_ID: 2d47b774-93c0-4518-a237-a851b001014c
+:END:
+
+A restart is an object a handler finds, compares and passes to INVOKE-RESTART, so it is a value, as a condition is: =eval::value_restart=, a handle to one cons cell that holds the restart's name and what invoking it does.
+The cell's identity is the restart's, which is what EQ and FIND-RESTART given a restart compare, and =eval::value= gains no capacity (decision D14).
+
+#+transclude: [[file:../src/smd/cl/eval/value.hpp::65e44d17-06c5-4265-868a-f18e1d59bb9e]] :lines 2- :src cpp :end "65e44d17-06c5-4265-868a-f18e1d59bb9e end"
+
+Restart clusters are frames, as handler clusters are, but they need no register.
+A running handler hides its own cluster and every cluster inside it, which is why =handlers_= exists; nothing hides a restart.
+The visible restarts are therefore exactly the =k_restarts= frames on the stack, and COMPUTE-RESTARTS and FIND-RESTART walk the stack from the top, a cluster's restarts in the order they were bound.
+=%restart-bind=, the builtin RESTART-BIND expands to, pushes the frame and calls the body as a thunk above it, as =%handler-bind= does.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::cbb73754-a56b-4e20-941d-dbba1510e674]] :lines 2- :src cpp :end "cbb73754-a56b-4e20-941d-dbba1510e674 end"
+
+INVOKE-RESTART calls a restart's function where it is invoked, with nothing unwound, and returns what the function returns.
+The restarts the machine establishes itself have no function to call.
+WARN establishes MUFFLE-WARNING around its signal and CERROR establishes CONTINUE, and invoking either must make the operator return =nil=.
+Such a restart's cell holds, in place of a function, the activation of its own frame, so invoking it is an unwind to that frame, through every cleanup on the way, by the channel BLOCK and CATCH already use.
+The standard restart functions are lookups by name followed by INVOKE-RESTART: ABORT and MUFFLE-WARNING signal a =control-error= when there is no such restart, and CONTINUE, STORE-VALUE and USE-VALUE return =nil=.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::2c79e906-b77e-4848-961f-1bbcb3e51faa]] :lines 2- :src cpp :end "2c79e906-b77e-4848-961f-1bbcb3e51faa end"
+
+RESTART-CASE transfers before its clause runs, so it is a host macro of the same shape as HANDLER-CASE.
+Each clause's restart function takes any arguments, stores them in a fresh variable, and does a GO to the clause's tag; the clause is a LAMBDA with the clause's own lambda list, applied to the stored arguments, and its values are returned from a fresh block.
+WITH-SIMPLE-RESTART is RESTART-CASE with one clause that returns =nil= and =t=.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::d6224306-79ce-4336-9790-cff4d33be2b5]] :lines 2- :src cpp :end "d6224306-79ce-4336-9790-cff4d33be2b5 end"
+
+A restart is not associated with a condition (CLHS 9.1.4.2.4): every restart is visible to every condition, and the condition argument FIND-RESTART and COMPUTE-RESTARTS accept is ignored.
+The errors the machine signals itself establish no restarts, where SBCL establishes USE-VALUE and others for an unbound variable.
+Restart reports are never printed, so a =:report= option is skipped, and WITH-SIMPLE-RESTART's format arguments are never evaluated; DIV-0040 records these and the rest.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
