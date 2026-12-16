@@ -465,7 +465,7 @@ constexpr auto top_level_expansions_are_processed_in_order() -> bool {
 }
 
 constexpr auto elaboration_alone_runs_no_macro_definition() -> bool {
-    using table = smd::cl::eval::symbol_table<96, 768>;
+    using table = smd::cl::eval::symbol_table<128, 1024>;
     table symbols;
     smd::cl::core::core_tree<192, 8> program;
     return smd::cl::eval::install_builtins(symbols).has_value() &&

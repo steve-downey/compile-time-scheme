@@ -47,7 +47,7 @@ constexpr int datum_list = 12;
 constexpr int core_nodes = 128;
 constexpr int core_children = 8;
 
-using table_type = symbol_table<64, 512>;
+using table_type = symbol_table<128, 1024>;
 using form_type = datum_tree<datum_nodes, datum_list>;
 using program_type = core_tree<core_nodes, core_children>;
 
@@ -629,6 +629,48 @@ TEST_CASE("MachineTest - Restarts") {
     CHECK(an_exit_restart_returns_nil());
     CHECK(a_missing_restart_signals());
     CHECK(a_malformed_restart_cluster_is_diagnosed());
+}
+
+namespace {
+// EQUAL compares structure and string contents, and a long cdr chain reuses
+// one frame: this list is longer than the control stack is deep.
+constexpr auto equal_descends_without_recursion() -> bool {
+    return yields("(if (equal (list 1 (list 2 \"s\") 3) (list 1 (list 2 "
+                  "\"s\") 3)) 1 0)",
+                  1) &&
+           yields("(if (equal '(1 (2)) '(1 (3))) 1 0)", 0) &&
+           yields("(let ((a '(1 2 3 4 5 6 7 8 9 10 11 12))) (let ((l (append "
+                  "a a a a a a))) (if (equal l (copy-list l)) (length l) 0)))",
+                  72);
+}
+
+// A walk's function runs on the machine: a throw out of it leaves the walk,
+// and REDUCE of nothing calls its function with no arguments.
+constexpr auto a_walk_calls_through_the_machine() -> bool {
+    return yields("(catch 'k (mapc (lambda (x) (if (= x 2) (throw 'k 9) x)) "
+                  "'(1 2 3)))",
+                  9) &&
+           yields("(reduce (lambda () 4) nil)", 4) &&
+           yields("(length (mapcan (lambda (x) (list x x)) '(1 2 3)))", 6);
+}
+
+// A keyword a list operation does not take signals a program-error.
+constexpr auto a_walk_checks_its_keywords() -> bool {
+    return yields("(catch 'k (%handler-bind (list 'program-error (lambda (c) "
+                  "(throw 'k 3))) (lambda () (member 1 '(1) :start 0))))",
+                  3) &&
+           yields("(position 1 '(1 1 1) :from-end t)", 2);
+}
+} // namespace
+
+static_assert(equal_descends_without_recursion());
+static_assert(a_walk_calls_through_the_machine());
+static_assert(a_walk_checks_its_keywords());
+
+TEST_CASE("MachineTest - ListWalks") {
+    CHECK(equal_descends_without_recursion());
+    CHECK(a_walk_calls_through_the_machine());
+    CHECK(a_walk_checks_its_keywords());
 }
 
 TEST_CASE("MachineTest - UnwindProtectOnAllThreeChannels") {

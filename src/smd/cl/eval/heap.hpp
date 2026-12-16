@@ -79,6 +79,10 @@ class heap {
     /// @pre ref.valid() and ref names a cell of this heap
     constexpr auto set_cdr(cons_ref ref, value bound) -> void;
 
+    /// Replaces the car of a cell, such as a list walk's cursor.
+    /// @pre ref.valid() and ref names a cell of this heap
+    constexpr auto set_car(cons_ref ref, value bound) -> void;
+
     /// Copies @p text into the string pool, or diagnoses a full pool.
     [[nodiscard]] constexpr auto make_string(std::string_view text)
         -> foundation::result<value>;
@@ -215,6 +219,14 @@ heap<MaxCells, MaxStringChars, MaxClosures>::set_cdr(cons_ref ref, value bound)
     -> void {
     assert(ref.valid() && ref.index < cells_.size());
     cells_[ref.index].cdr = std::move(bound);
+}
+
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures>::set_car(cons_ref ref, value bound)
+    -> void {
+    assert(ref.valid() && ref.index < cells_.size());
+    cells_[ref.index].car = std::move(bound);
 }
 
 template <int MaxCells, int MaxStringChars, int MaxClosures>

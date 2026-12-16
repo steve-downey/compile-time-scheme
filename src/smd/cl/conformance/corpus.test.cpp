@@ -246,3 +246,12 @@ TEST_CASE("CorpusTest - Restarts") {
         CHECK(satisfies(c));
     });
 }
+
+TEST_CASE("CorpusTest - ListSequences") {
+    std::ranges::for_each(smd::cl::conformance::list_sequences,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

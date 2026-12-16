@@ -35,7 +35,7 @@ namespace {
 
 using store_type = heap<64, 16, 2>;
 using args_type = static_vector<value, 8>;
-using table_type = symbol_table<64, 512>;
+using table_type = symbol_table<128, 1024>;
 
 constexpr standard_symbols known{symbol_id{0}, symbol_id{1}};
 
@@ -469,4 +469,83 @@ TEST_CASE("BuiltinTest - ArityAndTypeFailures") {
     CHECK(a_type_failure_names_its_argument());
     CHECK(each_reader_reads_its_slot());
     CHECK(restart_name_reads_only_a_restart());
+}
+
+namespace {
+// Builds the proper list of @p vs in @p store.
+constexpr auto list_of(store_type &store, std::initializer_list<value> vs)
+    -> value {
+    return apply_builtin(builtin_op::list, args_of(vs), store, known)
+        .as_value();
+}
+
+// The accessors walk cdrs and stop at the end of a list: FIRST through
+// TENTH are NTH, NTHCDR past the end is nil, and LAST counts back.
+constexpr auto accessors_walk_the_list() -> bool {
+    store_type store;
+    value const xs = list_of(store, {number(1), number(2), number(3)});
+    auto const at = [&](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known);
+    };
+    auto const last_two = at(builtin_op::last, {xs, number(2)});
+    return at(builtin_op::first, {xs}).as_value() == number(1) &&
+           at(builtin_op::third, {xs}).as_value() == number(3) &&
+           at(builtin_op::fourth, {xs}).as_value() == nil() &&
+           at(builtin_op::nth, {number(1), xs}).as_value() == number(2) &&
+           at(builtin_op::nthcdr, {number(9), xs}).as_value() == nil() &&
+           store.cell(smd::cl::eval::as_cons(last_two.as_value())).car ==
+               number(2) &&
+           at(builtin_op::last, {xs, number(0)}).as_value() == nil() &&
+           at(builtin_op::nth, {number(-1), xs}).is_error() &&
+           at(builtin_op::first, {number(5)}).is_error();
+}
+
+// REVERSE and COPY-LIST make fresh cells; COPY-LIST keeps a dotted tail,
+// REVERSE refuses one, and LIST* ends in its last argument.
+constexpr auto copies_are_fresh() -> bool {
+    store_type store;
+    value const xs = list_of(store, {number(1), number(2)});
+    auto const reversed =
+        apply_builtin(builtin_op::reverse, args_of({xs}), store, known);
+    auto const copied =
+        apply_builtin(builtin_op::copy_list, args_of({xs}), store, known);
+    auto const dotted = apply_builtin(
+        builtin_op::list_star, args_of({number(1), number(2)}), store, known);
+    auto const copied_dotted = apply_builtin(
+        builtin_op::copy_list, args_of({dotted.as_value()}), store, known);
+    auto const head = [&store](value const &v) {
+        return store.cell(smd::cl::eval::as_cons(v));
+    };
+    return head(reversed.as_value()).car == number(2) &&
+           copied.as_value() != xs &&
+           head(copied.as_value()).car == number(1) &&
+           head(dotted.as_value()).cdr == number(2) &&
+           head(copied_dotted.as_value()).cdr == number(2) &&
+           apply_builtin(builtin_op::reverse, args_of({dotted.as_value()}),
+                         store, known)
+               .is_error();
+}
+
+// The operations that call a function, and EQUAL, refuse a direct call; the
+// list accessors name the argument whose type they rejected.
+constexpr auto walks_need_the_machine() -> bool {
+    auto const refused = applied(builtin_op::mapcar, {nil(), nil()});
+    auto const equal = applied(builtin_op::equal, {nil(), nil()});
+    auto const index = smd::cl::eval::argument_type_failure(
+        builtin_op::nth, args_of({number(-1), nil()}), known);
+    return refused.is_error() && equal.is_error() &&
+           smd::cl::eval::walks_list(builtin_op::remove_if_not) &&
+           !smd::cl::eval::walks_list(builtin_op::reverse) &&
+           smd::cl::eval::maps_lists(builtin_op::mapl) &&
+           !smd::cl::eval::maps_lists(builtin_op::reduce) && index &&
+           index->expected == "UNSIGNED-BYTE";
+}
+} // namespace
+static_assert(accessors_walk_the_list());
+static_assert(copies_are_fresh());
+static_assert(walks_need_the_machine());
+TEST_CASE("BuiltinTest - ListOperations") {
+    CHECK(accessors_walk_the_list());
+    CHECK(copies_are_fresh());
+    CHECK(walks_need_the_machine());
 }

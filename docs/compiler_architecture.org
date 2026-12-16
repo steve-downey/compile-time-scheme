@@ -505,6 +505,49 @@ A restart is not associated with a condition (CLHS 9.1.4.2.4): every restart is 
 The errors the machine signals itself establish no restarts, where SBCL establishes USE-VALUE and others for an unbound variable.
 Restart reports are never printed, so a =:report= option is skipped, and WITH-SIMPLE-RESTART's format arguments are never evaluated; DIV-0040 records these and the rest.
 
+** A list operation that calls a function is a frame
+:PROPERTIES:
+:CUSTOM_ID: c87c6e63-b6b8-45a0-9357-ecb72507ed2b
+:END:
+
+The list library's first step adds thirty-six functions on lists, and they fall into two kinds.
+The accessors and copiers -- FIRST through TENTH, REST, NTH, NTHCDR, LAST, LIST*, COPY-LIST and REVERSE -- call nothing of the program's, so they are ordinary builtins: each walks its argument once with the heap's list view, and a fresh list is built front to back, each cell linked to the next as it is made.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::bf37e5a5-9c27-4beb-90e2-d56317f2754e]] :lines 2- :src cpp :end "bf37e5a5-9c27-4beb-90e2-d56317f2754e end"
+
+The others call a function the program passes them: MAPCAR and its four relatives, REDUCE, MEMBER, ASSOC, RASSOC, and FIND, POSITION, COUNT and REMOVE with their -IF forms.
+Such a call cannot be a C++ call from inside a builtin, because the function may signal, invoke a restart or exit nonlocally, and every one of those is a machine transition that needs the frames above the call to be machine frames.
+So these operations share one frame, =detail::k_walk=, which visits one element at a time.
+For each element it makes the call the element needs -- the key, then the test, or the function itself -- and waits for the answer above itself on the stack, as a signal waits for each handler.
+When the answer arrives the frame acts on it and either makes the next call or pops with its result.
+A long list costs machine steps, not C++ stack, and a throw from the function leaves the walk by the frame's ordinary pass-through.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::5acd5a4f-00b4-4dc8-aaad-487611696802]] :lines 2- :src cpp :end "5acd5a4f-00b4-4dc8-aaad-487611696802 end"
+
+Two alternatives were considered and set aside.
+A frame per operation would repeat the same visit, key and test logic nine times over.
+Lisp source supplied by the expander or an installed prelude would make every program pay for evaluating the prelude, at compile time as at run time, and would put each definition's parameters into the symbol table.
+
+The walk checks its lists before it starts: an argument that is not a proper list signals a =type-error= naming =LIST= before any function is called.
+Keyword arguments are read by spelling: each keyword argument's name is compared against the seven the operation might accept, so the walk needs no interned keyword of its own, and an odd count or a keyword the operation does not accept signals a =program-error=, as it does for a closure, unless =:allow-other-keys= is true.
+The default test is the EQL builtin, called through the machine like any other test.
+=:from-end= on FIND, POSITION and REDUCE walks a reversed copy of the bounded elements, with positions counting down; COUNT and REMOVE give the same answer either way, so they ignore it.
+MAPCAR and its relatives keep their cursors in a list of their own, one cell per list argument, which they advance in place, so a step allocates nothing beyond what it gathers.
+
+EQUAL calls nothing, but it descends conses, and a descent is a stack.
+Its stack is the machine's: each =detail::k_equal= frame holds a pair still to compare, a cdr chain reuses its frame, and only a car that is itself a cons pushes another, so the depth of a comparison is the diagnosed frame capacity.
+Strings compare by content, which strings as values already allowed; functions, conditions and restarts compare by identity, as EQL does.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::6cd3e3bf-e634-40d2-9abf-d774e9da0719]] :lines 2- :src cpp :end "6cd3e3bf-e634-40d2-9abf-d774e9da0719 end"
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::58150ba5-295f-4242-88c5-40eab9ac3fa4]] :lines 2- :src cpp :end "58150ba5-295f-4242-88c5-40eab9ac3fa4 end"
+
+Every builtin's name is still interned before a program is read, so the step raised the symbol tables the driver and the unit tests use from 96 and 64 entries to 128, and their name pools to 1,024 characters.
+Capacity alone cost nothing measurable: every heavy test file compiled within 0.01 GB of its previous peak.
+The names themselves do cost something, because interning one scans every name already held, so installing them all grows with the square of their number: about 0.94M compile-time operations for the 46 names before this step and 2.9M for its 82.
+Every compile-time test program installs them again, and five existing checks passed GCC's default budget of 33554432 operations, so =src/smd/cl/CMakeLists.txt= raises =-fconstexpr-ops-limit= to four times that rather than move them to run time.
+Lists are the only sequences: a string given to these operations is a =type-error=, and DIV-0041 records that and the operations left for later.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

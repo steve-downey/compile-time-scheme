@@ -77,6 +77,7 @@ Five classes:
 | DIV-0038 | SBCL compiles a top-level `progn` as one unit | `toolchain` | the SBCL differential runs every form under SBCL's interpreter |
 | DIV-0039 | malformed COND and CASE clauses are diagnosed | `scope-decision` | SBCL warns for some; revisit if a program needs that reading |
 | DIV-0040 | condition system is a fixed set of standard types, without restarts | `scope-decision` | no DEFINE-CONDITION, compound type specifiers or debugger; restarts since 2026-12-13, without condition association, reports or machine-established restarts; some machine errors stay unsignaled; may be pinned |
+| DIV-0041 | list operations take lists only, and a subset of the library | `scope-decision` | no strings or vectors as sequences, no `:count`, many list functions absent; improper lists rejected before a walk; may be pinned |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.

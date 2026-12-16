@@ -59,11 +59,11 @@ inline constexpr int default_core_nodes = 192;
 inline constexpr int default_core_children = 8;
 
 /// Default symbol-table entry capacity for the convenience entry points.
-inline constexpr int default_max_symbols = 96;
+inline constexpr int default_max_symbols = 128;
 
 /// Default symbol-table name-character capacity for the convenience entry
 /// points.
-inline constexpr int default_max_name_chars = 768;
+inline constexpr int default_max_name_chars = 1024;
 
 /// Default machine limits for the convenience entry points: generous enough
 /// for a corpus case, never load-bearing for what a case is testing.
