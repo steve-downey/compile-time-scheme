@@ -1,6 +1,13 @@
 # src/smd/cl/CMakeLists.txt                                        -*-CMake-*-
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+# Every builtin's name is interned before a program is read. Interning one
+# name scans every name already held, so installing them all grows with the
+# square of their number, and each compile-time program pays it again. GCC's default budget for one
+# constant evaluation is 33554432 operations; four times that leaves the
+# test programs room without moving any check to run time.
+add_compile_options($<$<CXX_COMPILER_ID:GNU>:-fconstexpr-ops-limit=134217728>)
+
 add_subdirectory(foundation)
 add_subdirectory(symbol)
 add_subdirectory(reader)

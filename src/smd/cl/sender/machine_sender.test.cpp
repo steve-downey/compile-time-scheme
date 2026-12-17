@@ -41,7 +41,7 @@ constexpr int datum_list = 12;
 constexpr int core_nodes = 128;
 constexpr int core_children = 8;
 
-using table_type = symbol_table<64, 512>;
+using table_type = symbol_table<128, 1024>;
 using form_type = datum_tree<datum_nodes, datum_list>;
 using program_type = core_tree<core_nodes, core_children>;
 

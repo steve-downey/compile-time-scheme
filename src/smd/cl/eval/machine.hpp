@@ -18,6 +18,7 @@
 #include <smd/cl/symbol/symbol_id.hpp>
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <optional>
 #include <ranges>
@@ -236,6 +237,58 @@ struct k_restarts {
 };
 // cbb73754-a56b-4e20-941d-dbba1510e674 end
 
+// 6cd3e3bf-e634-40d2-9abf-d774e9da0719
+/// One pair of objects EQUAL has still to compare.
+///
+/// EQUAL descends conses, and a descent is a stack. This frame is that
+/// stack's entry, so the depth of a comparison is the machine's diagnosed
+/// frame capacity rather than C++ recursion. A cdr chain reuses its frame;
+/// only a car that is itself a cons pushes another.
+struct k_equal {
+    value left{};  ///< What remains of the first object.
+    value right{}; ///< What remains of the second.
+};
+// 6cd3e3bf-e634-40d2-9abf-d774e9da0719 end
+
+// 5acd5a4f-00b4-4dc8-aaad-487611696802
+/// What a list walk is waiting for from the call it made.
+enum class walk_stage : unsigned char {
+    advance, ///< Nothing: go on to the next element.
+    key,     ///< The key of the current element.
+    test,    ///< Whether the current element satisfies the test.
+    call,    ///< What the function made of the current element.
+    empty    ///< REDUCE's function called with no arguments.
+};
+
+/// A list operation that calls a function of the program's, in progress.
+///
+/// MAPCAR, REDUCE, FIND and their relatives share this one frame. It
+/// visits one element at a time: it makes the call the element needs, the
+/// key and then the test, or the function, and waits for the answer above
+/// itself on the stack, as a signal waits for each handler. So the function
+/// can signal, invoke a restart or exit nonlocally, and a long list costs
+/// machine steps and not C++ stack.
+struct k_walk {
+    builtin_op op{};       ///< Which operation.
+    walk_stage stage{};    ///< What the pending call answers.
+    bool negate = false;   ///< `:test-not`, or REMOVE-IF-NOT.
+    bool backward = false; ///< Visiting a reversed copy, for `:from-end`.
+    bool seeded = false;   ///< REDUCE: @c result holds a value.
+    value function{};      ///< The test, predicate, or function applied.
+    value key{};           ///< The key function, or `nil` for none.
+    value item{};          ///< The item sought; MAPC and MAPL's answer.
+    value rest{};          ///< The tail not yet visited; MAP: the cursors.
+    value current{};       ///< The tail whose car is being visited.
+    value element{};       ///< The element being visited.
+    value result{};        ///< What has been gathered so far.
+    cons_ref last{};       ///< The last cell of a gathered list.
+    int index = 0;         ///< The position of the next element.
+    int position = 0;      ///< The position of the element being visited.
+    int start = 0;         ///< The first position tested.
+    int end = 0;           ///< One past the last position tested.
+};
+// 5acd5a4f-00b4-4dc8-aaad-487611696802 end
+
 } // namespace detail
 
 // 0b7a5e42-9d3c-4b19-83f4-6e5c2a1b7d04
@@ -310,7 +363,8 @@ class machine {
                      detail::k_return_from, detail::k_protect, k_params,
                      detail::k_assign, detail::k_dynamic, detail::k_defvar,
                      detail::k_catch_tag, detail::k_catch, detail::k_tagbody,
-                     detail::k_handlers, detail::k_signal, detail::k_restarts>;
+                     detail::k_handlers, detail::k_signal, detail::k_restarts,
+                     detail::k_equal, detail::k_walk>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -452,6 +506,47 @@ class machine {
     /// CERROR: signals the error @p args designate after the first, with a
     /// CONTINUE restart that makes CERROR return `nil`.
     constexpr auto continuable_error(arg_list const &args) -> void;
+
+    /// EQUAL: compares the next pair of @p f, descending into conses.
+    constexpr auto compare_next(detail::k_equal &f) -> void;
+
+    /// Begins the list operation @p op on @p args, or signals why it
+    /// cannot.
+    constexpr auto begin_walk(builtin_op op, arg_list const &args) -> void;
+
+    /// The keyword arguments of a list operation, by @ref walk_keyword.
+    using walk_keys = std::array<std::optional<value>, 7>;
+
+    /// Reads the keyword arguments of @p args after @p first that @p op
+    /// accepts. An odd count or a keyword @p op does not accept signals a
+    /// `program-error`, as it does for a closure.
+    [[nodiscard]] constexpr auto
+    read_walk_keys(builtin_op op, arg_list const &args, int first) const
+        -> std::optional<walk_keys>;
+
+    /// Visits the next element of @p f, or finishes the walk.
+    constexpr auto walk_next(detail::k_walk &f) -> void;
+
+    /// Applies @p f's test or function to the keyed element @p keyed.
+    constexpr auto walk_keyed(detail::k_walk &f, value const &keyed) -> void;
+
+    /// Acts on whether the current element of @p f satisfied the test.
+    constexpr auto walk_decide(detail::k_walk &f, bool matched) -> void;
+
+    /// Appends @p v to the list @p f is gathering. Returns false, having
+    /// completed with an error, if the heap is full.
+    [[nodiscard]] constexpr auto walk_collect(detail::k_walk &f, value v)
+        -> bool;
+
+    /// MAPCAN: joins the list @p v onto the list @p f is gathering.
+    [[nodiscard]] constexpr auto walk_join(detail::k_walk &f, value const &v)
+        -> bool;
+
+    /// Ends the walk @p f with what it gathered.
+    constexpr auto walk_finish(detail::k_walk &f) -> void;
+
+    /// Pops the walk on top and completes with @p v.
+    constexpr auto walk_return(value v) -> void;
 
     /// Enters the closure @p ref with @p args bound to its parameters.
     constexpr auto enter_closure(closure_ref ref, arg_list const &args) -> void;
@@ -965,6 +1060,52 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
         }
     }
 
+    constexpr auto operator()(detail::k_equal &f) const -> void {
+        if (!self->pending_.is_value() ||
+            is_false(self->pending_.as_value(), self->known_)) {
+            // A difference was found, or the frame stack overflowed.
+            self->konts_.pop_back();
+            return;
+        }
+        self->compare_next(f);
+    }
+
+    constexpr auto operator()(detail::k_walk &f) const -> void {
+        if (!self->pending_.is_value()) {
+            self->konts_.pop_back();
+            return;
+        }
+        value const answer = self->pending_.as_value();
+        switch (f.stage) {
+        case detail::walk_stage::advance:
+            self->walk_next(f);
+            return;
+        case detail::walk_stage::key:
+            self->walk_keyed(f, answer);
+            return;
+        case detail::walk_stage::test:
+            self->walk_decide(f, is_false(answer, self->known_) == f.negate);
+            return;
+        case detail::walk_stage::call:
+            if (f.op == builtin_op::reduce) {
+                f.result = answer;
+            } else if (f.op == builtin_op::mapcar ||
+                       f.op == builtin_op::maplist) {
+                if (!self->walk_collect(f, answer)) {
+                    return;
+                }
+            } else if (f.op == builtin_op::mapcan &&
+                       !self->walk_join(f, answer)) {
+                return;
+            }
+            self->walk_next(f);
+            return;
+        case detail::walk_stage::empty:
+            self->walk_return(answer);
+            return;
+        }
+    }
+
     constexpr auto operator()(detail::k_protect &f) const -> void {
         auto const &children = self->program_.branch(f.node).children;
         if (f.stage == 0) {
@@ -1240,6 +1381,11 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
     case builtin_op::cerror:
         continuable_error(args);
         return;
+    case builtin_op::equal:
+        if (push(frame{detail::k_equal{args[0], args[1]}})) {
+            complete(outcome{boolean_value(true, known_)});
+        }
+        return;
     case builtin_op::make_condition:
         complete(to_outcome(make_condition(store_, args, known_, symbols_)));
         return;
@@ -1252,6 +1398,10 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
     case builtin_op::apply:
         break;
     default: {
+        if (walks_list(*op)) {
+            begin_walk(*op, args);
+            return;
+        }
         auto applied = apply_builtin(*op, args, store_, known_);
         if (applied.is_error()) {
             if (auto const failure = argument_type_failure(*op, args, known_)) {
@@ -2092,6 +2242,470 @@ template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::run() -> outcome {
     return run(program_.root());
 }
+
+// 58150ba5-295f-4242-88c5-40eab9ac3fa4
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::compare_next(detail::k_equal &f)
+    -> void {
+    cons_ref const left = as_cons(f.left);
+    cons_ref const right = as_cons(f.right);
+    // Identical objects are EQUAL without looking inside them.
+    if (left.valid() && right.valid() && f.left != f.right) {
+        cons_cell const a = store_.cell(left);
+        cons_cell const b = store_.cell(right);
+        f.left = a.cdr;
+        f.right = b.cdr;
+        if (push(frame{detail::k_equal{a.car, b.car}})) {
+            complete(outcome{boolean_value(true, known_)});
+        }
+        return;
+    }
+    auto const *left_text = std::get_if<value_string>(&f.left);
+    auto const *right_text = std::get_if<value_string>(&f.right);
+    bool const same =
+        f.left == f.right ||
+        (left_text != nullptr && right_text != nullptr &&
+         store_.string(left_text->ref) == store_.string(right_text->ref));
+    konts_.pop_back();
+    complete(outcome{boolean_value(same, known_)});
+}
+
+namespace detail {
+
+/// The keywords the list operations accept, in @ref walk_keys order.
+inline constexpr std::array<std::string_view, 7> walk_keyword_names{
+    ":TEST", ":TEST-NOT", ":KEY",          ":START",
+    ":END",  ":FROM-END", ":INITIAL-VALUE"};
+
+/// Indexes into @ref walk_keyword_names.
+enum walk_keyword : unsigned char {
+    test_keyword,
+    test_not_keyword,
+    key_keyword,
+    start_keyword,
+    end_keyword,
+    from_end_keyword,
+    initial_value_keyword
+};
+
+/// Returns the keywords @p op accepts, one bit per @ref walk_keyword.
+[[nodiscard]] constexpr auto walk_keywords_of(builtin_op op) -> unsigned {
+    constexpr unsigned test = (1U << test_keyword) | (1U << test_not_keyword);
+    constexpr unsigned key = 1U << key_keyword;
+    constexpr unsigned bounds =
+        (1U << start_keyword) | (1U << end_keyword) | (1U << from_end_keyword);
+    switch (op) {
+    case builtin_op::member:
+    case builtin_op::assoc:
+    case builtin_op::rassoc:
+        return test | key;
+    case builtin_op::find:
+    case builtin_op::position:
+    case builtin_op::count:
+    case builtin_op::remove:
+        return test | key | bounds;
+    case builtin_op::reduce:
+        return key | bounds | (1U << initial_value_keyword);
+    default:
+        return key | bounds;
+    }
+}
+
+/// Returns true if @p op looks for an item, rather than testing each
+/// element with a predicate.
+[[nodiscard]] constexpr auto seeks_item(builtin_op op) -> bool {
+    return (walk_keywords_of(op) & (1U << test_keyword)) != 0;
+}
+
+/// Returns true if @p op gathers the elements it keeps.
+[[nodiscard]] constexpr auto removes(builtin_op op) -> bool {
+    return op == builtin_op::remove || op == builtin_op::remove_if ||
+           op == builtin_op::remove_if_not;
+}
+
+} // namespace detail
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::read_walk_keys(
+    builtin_op op, arg_list const &args, int first) const
+    -> std::optional<walk_keys> {
+    if ((args.size() - first) % 2 != 0) {
+        return std::nullopt;
+    }
+    unsigned const accepted = detail::walk_keywords_of(op);
+    struct reading {
+        walk_keys keys;
+        bool unknown;
+        bool allow_other;
+    };
+    auto const read = std::ranges::fold_left(
+        args | std::views::drop(first) | std::views::chunk(2),
+        reading{{}, false, false}, [&](reading state, auto const &pair) {
+            value const &name = *pair.begin();
+            value const &argument = *std::next(pair.begin());
+            auto const *symbol = std::get_if<value_symbol>(&name);
+            std::string_view const spelled =
+                symbol != nullptr ? symbols_.name(symbol->id) : "";
+            if (spelled == ":ALLOW-OTHER-KEYS") {
+                state.allow_other =
+                    state.allow_other || !is_false(argument, known_);
+                return state;
+            }
+            auto const found =
+                std::ranges::find(detail::walk_keyword_names, spelled);
+            auto const which =
+                static_cast<int>(found - detail::walk_keyword_names.begin());
+            if (found == detail::walk_keyword_names.end() ||
+                (accepted & (1U << which)) == 0) {
+                state.unknown = true;
+                return state;
+            }
+            if (!state.keys[which]) {
+                state.keys[which] = argument;
+            }
+            return state;
+        });
+    if (read.unknown && !read.allow_other) {
+        return std::nullopt;
+    }
+    return read.keys;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
+    builtin_op op, arg_list const &args) -> void {
+    bool const maps = maps_lists(op);
+    auto const lists = args | std::views::drop(1) |
+                       std::views::take(maps ? args.size() - 1 : 1);
+    auto const improper =
+        std::ranges::find_if(lists, [this](value const &list) {
+            return (!is_false(list, known_) && !detail::is_cons(list)) ||
+                   !is_false(detail::list_end(store_, list).tail, known_);
+        });
+    if (improper != std::ranges::end(lists)) {
+        signal_type_error(*improper, "LIST", "argument must be a proper list");
+        return;
+    }
+    if (maps) {
+        auto const cursors =
+            detail::build_list(store_, lists, nil_value(known_), known_);
+        if (!cursors.has_value()) {
+            complete(outcome{cursors.error()});
+            return;
+        }
+        detail::k_walk f{};
+        f.op = op;
+        f.function = args[0];
+        f.item = args[1];
+        f.rest = cursors.value();
+        f.result = nil_value(known_);
+        if (push(frame{std::move(f)})) {
+            walk_next(std::get<detail::k_walk>(konts_[konts_.size() - 1]));
+        }
+        return;
+    }
+    auto const keys = read_walk_keys(op, args, 2);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    auto const &given = *keys;
+    if (given[detail::test_keyword] && given[detail::test_not_keyword]) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "both :test and :test-not given");
+        return;
+    }
+    value const list = args[1];
+    int const length = detail::list_end(store_, list).cells;
+    value const nil = nil_value(known_);
+    value const start_given =
+        given[detail::start_keyword].value_or(value{value_fixnum{0}});
+    value const end_given = given[detail::end_keyword].value_or(nil);
+    auto const start = detail::as_index(start_given);
+    auto const end = is_false(end_given, known_) ? std::optional<int>{length}
+                                                 : detail::as_index(end_given);
+    if (!start || *start > length) {
+        signal_type_error(start_given, "INTEGER",
+                          "bounding index out of range");
+        return;
+    }
+    if (!end || *end > length || *end < *start) {
+        signal_type_error(end_given, "INTEGER", "bounding index out of range");
+        return;
+    }
+    detail::k_walk f{};
+    f.op = op;
+    f.start = *start;
+    f.end = *end;
+    f.key = given[detail::key_keyword].value_or(nil);
+    f.result = op == builtin_op::count || op == builtin_op::count_if
+                   ? value{value_fixnum{0}}
+                   : nil;
+    if (detail::seeks_item(op)) {
+        f.item = args[0];
+        f.negate = given[detail::test_not_keyword].has_value();
+        f.function = given[detail::test_not_keyword].value_or(
+            given[detail::test_keyword].value_or(
+                value{value_function{function_binding{builtin_op::eql}}}));
+    } else {
+        f.function = args[0];
+        f.negate = op == builtin_op::remove_if_not;
+    }
+    if (given[detail::initial_value_keyword]) {
+        f.result = *given[detail::initial_value_keyword];
+        f.seeded = true;
+    }
+    bool const from_end =
+        !is_false(given[detail::from_end_keyword].value_or(nil), known_);
+    if (detail::removes(op)) {
+        // Every element is visited, and those outside the bounds are kept.
+        f.rest = list;
+    } else if (from_end && op != builtin_op::count &&
+               op != builtin_op::count_if) {
+        // The bounded elements, last first; positions count down.
+        auto const reversed = foundation::fold_left_short(
+            store_.list(detail::follow_cdrs(store_, list, *start).tail) |
+                std::views::take(*end - *start),
+            nil, [this](value backwards, value const &element) {
+                return store_.cons(element, std::move(backwards));
+            });
+        if (!reversed.has_value()) {
+            complete(outcome{reversed.error()});
+            return;
+        }
+        f.rest = reversed.value();
+        f.backward = true;
+        f.index = *end - 1;
+    } else {
+        f.rest = detail::follow_cdrs(store_, list, *start).tail;
+        f.index = *start;
+    }
+    if (push(frame{std::move(f)})) {
+        walk_next(std::get<detail::k_walk>(konts_[konts_.size() - 1]));
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::walk_next(detail::k_walk &f) -> void {
+    if (maps_lists(f.op)) {
+        auto const tails = store_.list(f.rest);
+        if (!std::ranges::all_of(tails, detail::is_cons)) {
+            walk_finish(f);
+            return;
+        }
+        bool const whole =
+            f.op == builtin_op::maplist || f.op == builtin_op::mapl;
+        struct gathering {
+            arg_list args;
+            value cursor;
+        };
+        auto const gathered = std::ranges::fold_left(
+            tails, gathering{{}, f.rest},
+            [this, whole](gathering state, value const &tail) {
+                cons_ref const cursor = as_cons(state.cursor);
+                cons_cell const visited = store_.cell(as_cons(tail));
+                state.args.push_back(whole ? tail : visited.car);
+                store_.set_car(cursor, visited.cdr);
+                state.cursor = store_.cell(cursor).cdr;
+                return state;
+            });
+        f.stage = detail::walk_stage::call;
+        call_designator(f.function, gathered.args);
+        return;
+    }
+    bool const forward_bounded = !f.backward && !detail::removes(f.op);
+    if (!detail::is_cons(f.rest) || (forward_bounded && f.index >= f.end)) {
+        walk_finish(f);
+        return;
+    }
+    cons_cell const visited = store_.cell(as_cons(f.rest));
+    f.current = f.rest;
+    f.element = visited.car;
+    f.rest = visited.cdr;
+    f.position = f.index;
+    f.index += f.backward ? -1 : 1;
+    f.stage = detail::walk_stage::advance;
+    if (detail::removes(f.op) &&
+        (f.position < f.start || f.position >= f.end)) {
+        if (walk_collect(f, f.element)) {
+            complete(outcome{nil_value(known_)});
+        }
+        return;
+    }
+    value keyed = f.element;
+    if (f.op == builtin_op::assoc || f.op == builtin_op::rassoc) {
+        if (is_false(f.element, known_)) {
+            complete(outcome{nil_value(known_)});
+            return;
+        }
+        cons_ref const pair = as_cons(f.element);
+        if (!pair.valid()) {
+            signal_type_error(f.element, "LIST",
+                              "alist element must be a cons");
+            return;
+        }
+        keyed = f.op == builtin_op::assoc ? store_.cell(pair).car
+                                          : store_.cell(pair).cdr;
+    }
+    if (!is_false(f.key, known_)) {
+        f.stage = detail::walk_stage::key;
+        arg_list args;
+        args.push_back(keyed);
+        call_designator(f.key, std::move(args));
+        return;
+    }
+    walk_keyed(f, keyed);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::walk_keyed(detail::k_walk &f,
+                                                   value const &keyed) -> void {
+    arg_list args;
+    if (f.op == builtin_op::reduce) {
+        if (!f.seeded) {
+            f.result = keyed;
+            f.seeded = true;
+            f.stage = detail::walk_stage::advance;
+            complete(outcome{nil_value(known_)});
+            return;
+        }
+        // From the end, each element is combined with what follows it.
+        args.push_back(f.backward ? keyed : f.result);
+        args.push_back(f.backward ? f.result : keyed);
+        f.stage = detail::walk_stage::call;
+    } else {
+        if (detail::seeks_item(f.op)) {
+            args.push_back(f.item);
+        }
+        args.push_back(keyed);
+        f.stage = detail::walk_stage::test;
+    }
+    call_designator(f.function, std::move(args));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::walk_decide(detail::k_walk &f,
+                                                    bool matched) -> void {
+    switch (f.op) {
+    case builtin_op::find:
+    case builtin_op::find_if:
+    case builtin_op::assoc:
+    case builtin_op::rassoc:
+        if (matched) {
+            walk_return(f.element);
+            return;
+        }
+        break;
+    case builtin_op::member:
+        if (matched) {
+            walk_return(f.current);
+            return;
+        }
+        break;
+    case builtin_op::position:
+    case builtin_op::position_if:
+        if (matched) {
+            walk_return(value{value_fixnum{f.position}});
+            return;
+        }
+        break;
+    case builtin_op::count:
+    case builtin_op::count_if:
+        if (matched) {
+            f.result =
+                value{value_fixnum{std::get<value_fixnum>(f.result).value + 1}};
+        }
+        break;
+    default:
+        // REMOVE and its relatives keep what does not match.
+        if (!matched && !walk_collect(f, f.element)) {
+            return;
+        }
+        break;
+    }
+    walk_next(f);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::walk_collect(detail::k_walk &f, value v)
+    -> bool {
+    auto const made = store_.cons(std::move(v), nil_value(known_));
+    if (!made.has_value()) {
+        complete(outcome{made.error()});
+        return false;
+    }
+    if (f.last.valid()) {
+        store_.set_cdr(f.last, made.value());
+    } else {
+        f.result = made.value();
+    }
+    f.last = as_cons(made.value());
+    return true;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::walk_join(detail::k_walk &f,
+                                                  value const &v) -> bool {
+    if (is_false(v, known_)) {
+        return true;
+    }
+    if (!detail::is_cons(v)) {
+        signal_type_error(v, "LIST", "mapcan: a result must be a list");
+        return false;
+    }
+    if (f.last.valid()) {
+        store_.set_cdr(f.last, v);
+    } else {
+        f.result = v;
+    }
+    int const cells = detail::list_end(store_, v).cells;
+    f.last = as_cons(detail::follow_cdrs(store_, v, cells - 1).tail);
+    return true;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::walk_finish(detail::k_walk &f) -> void {
+    switch (f.op) {
+    case builtin_op::mapc:
+    case builtin_op::mapl:
+        walk_return(f.item);
+        return;
+    case builtin_op::reduce:
+        if (!f.seeded) {
+            f.stage = detail::walk_stage::empty;
+            call_designator(f.function, arg_list{});
+            return;
+        }
+        walk_return(f.result);
+        return;
+    case builtin_op::count:
+    case builtin_op::count_if:
+    case builtin_op::mapcar:
+    case builtin_op::mapcan:
+    case builtin_op::maplist:
+        walk_return(f.result);
+        return;
+    default:
+        walk_return(detail::removes(f.op) ? f.result : nil_value(known_));
+        return;
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::walk_return(value v)
+    -> void {
+    konts_.pop_back();
+    complete(outcome{std::move(v)});
+}
+// 58150ba5-295f-4242-88c5-40eab9ac3fa4 end
 
 } // namespace smd::cl::eval
 
