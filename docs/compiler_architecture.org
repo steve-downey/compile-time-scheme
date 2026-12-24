@@ -611,6 +611,48 @@ The symbol tables the driver and the unit tests use grow from 128 entries and 1,
 The 131 new conformance cases compile in 17 slices of 8, and the largest slice peaks at 2.24 GB under Asan, well inside the 4 GB target.
 The driver test, the heaviest single compile, peaks at 9.0 GB.
 
+** Characters and strings become executable: bytes with ASCII meaning, and strings that do not change
+:PROPERTIES:
+:CUSTOM_ID: 20efa315-1c47-411f-b125-c2fdf20a9d95
+:END:
+
+The reader has read =#\a= and ="text"= since R3, and the machine has carried them since R5, as a =value_character= holding one =char= and a =value_string= naming a run of the heap's string pool.
+This step gives them forty-three builtins and keeps both representations.
+
+A character stays one byte, and its code is that byte read unsigned, so there are 256 codes and CODE-CHAR of anything larger returns =nil=.
+Only the ASCII codes mean anything beyond their number: the letters are the 52 ASCII letters, the digits are 0 to 9, and case maps one ASCII letter to the other.
+A code from 128 to 255 is a byte of whatever the source held, with no case and no class, where SBCL would read a Unicode character; DIV-0042 records the difference.
+ASCII is where every implementation agrees, so the conformance cases check against SBCL without exception, and widening =value_character= waits for a program that needs it.
+
+What needs neither a heap nor a machine lives in =eval/text.hpp=: the classification and case of one character, the weight of a digit, and the six comparisons both CHAR= and STRING= make.
+
+#+transclude: [[file:../src/smd/cl/eval/text.hpp::27ae2ce5-2800-41f8-b660-fc12495d3bf2]] :lines 2- :src cpp :end "27ae2ce5-2800-41f8-b660-fc12495d3bf2 end"
+
+The twelve CHAR comparisons and the twelve STRING comparisons are each declared in the same order, the six orders and then the six again ignoring case, so an operation's offset from the first names both its order and whether it folds case.
+Case is folded to lowercase, because that is what SBCL does and the difference shows: =_= sits between the uppercase and lowercase letters, so =(char-lessp #\_ #\a)= is true only under lowercase folding.
+CHAR/= asks that no two of its arguments be equal, not merely neighbours, so it compares each with every later one.
+A true STRING comparison other than equality returns the index of the first mismatch, or the length of the shorter string when one is a prefix of the other; =compare_text= finds it with one =std::ranges::mismatch= and decides from where each side stopped.
+
+The character builtins take characters only, so they run like any other builtin.
+STRING, STRING= and its relatives, MAKE-STRING and the case conversions run on the machine instead, because each takes a string designator or keyword arguments, and both need a symbol's name.
+A designator's characters are a view: into the heap for a string, into the symbol table for a symbol, and into the argument itself for a character.
+The keyword reader the list functions used now takes its list of names, so the string functions read =:start1= and =:end2= the way REMOVE reads =:count=, and bad bounds signal the same =type-error= naming =INTEGER=.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::b2972979-fc8c-4837-aee0-b436a39fcfe4]] :lines 2- :src cpp :end "b2972979-fc8c-4837-aee0-b436a39fcfe4 end"
+
+A string's identity is its place in the pool, the offset and the length, and two strings are EQ when those agree.
+That made every empty string the same object whenever two were made in a row, so the heap now gives an empty string one character of the pool that it does not count.
+The heap's =make_string= takes any sized run of characters, so a case conversion is a view over the original that converts each character as the pool copies it, and MAKE-STRING is a =std::views::repeat=.
+
+Strings do not change after they are made.
+`cl` has no SETF, so there is no way to write =(setf (char s i) c)=, and the functions that would change a string in place belong with the sequence functions on strings, the next step.
+The pool itself could change a character; nothing asks it to.
+Each evaluation of a string literal still makes a fresh string, as it did before, where ANSI makes a literal one object; DIV-0042 records that too.
+
+Every builtin's name is still installed before a program is read, and this step takes their number from 115 to 158 and their characters from 875 to 1,320.
+The symbol tables the driver and the unit tests use grow from 192 entries and 1,536 characters to 256 and 2,048, and the fifty-parameter driver tests from 256 and 2,048 to 320 and 2,560.
+The largest of the 20 new conformance slices peaks at 2.19 GB under Asan, and the driver test at 8.88 GB, against 9.0 GB before.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
