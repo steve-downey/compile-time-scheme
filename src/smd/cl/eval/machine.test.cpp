@@ -47,7 +47,7 @@ constexpr int datum_list = 12;
 constexpr int core_nodes = 128;
 constexpr int core_children = 8;
 
-using table_type = symbol_table<128, 1024>;
+using table_type = symbol_table<192, 1536>;
 using form_type = datum_tree<datum_nodes, datum_list>;
 using program_type = core_tree<core_nodes, core_children>;
 
@@ -671,6 +671,55 @@ TEST_CASE("MachineTest - ListWalks") {
     CHECK(equal_descends_without_recursion());
     CHECK(a_walk_calls_through_the_machine());
     CHECK(a_walk_checks_its_keywords());
+}
+
+namespace {
+// A sort moves the argument's own cells, and its merges take no stack: this
+// list is longer than the control stack is deep.
+constexpr auto a_sort_moves_cells() -> bool {
+    return yields("(let* ((x (list 2 1)) (y (cdr x)) (s (sort x #'<))) (if "
+                  "(eq s y) (if (eq (cdr s) x) 1 0) 0))",
+                  1) &&
+           yields("(let ((a '(12 11 10 9 8 7 6 5 4 3 2 1))) (let ((l (sort "
+                  "(append a a a a a a) #'<))) (if (= (car l) 1) (if (= (car "
+                  "(last l)) 12) (length l) 0) 0)))",
+                  72);
+}
+
+// A set operation looks for each element with a MEMBER walk, so a throw
+// out of its test leaves both walks.
+constexpr auto a_set_operation_calls_through_the_machine() -> bool {
+    return yields("(catch 'k (union '(1) '(2) :test (lambda (a b) (throw 'k "
+                  "5))))",
+                  5) &&
+           yields("(length (intersection '(1 2 3) '(3 1)))", 2);
+}
+
+// SUBST never looks inside a subtree that matched: the key runs for the
+// root, the match, the cdr, its car and the final nil.
+constexpr auto subst_skips_a_match() -> bool {
+    return yields("(let ((n 0)) (subst 'x '(1 2) '((1 2) 3) :test #'equal "
+                  ":key (lambda (s) (setq n (+ n 1)) s)) n)",
+                  5);
+}
+
+// REMOVE with a :count from the end drops the last matches.
+constexpr auto a_count_limits_what_is_removed() -> bool {
+    return yields("(length (remove 1 '(1 2 1 3 1) :count 2 :from-end t))", 3) &&
+           yields("(car (remove 1 '(1 2 1 3 1) :count 2 :from-end t))", 1);
+}
+} // namespace
+
+static_assert(a_sort_moves_cells());
+static_assert(a_set_operation_calls_through_the_machine());
+static_assert(subst_skips_a_match());
+static_assert(a_count_limits_what_is_removed());
+
+TEST_CASE("MachineTest - ListLibrary") {
+    CHECK(a_sort_moves_cells());
+    CHECK(a_set_operation_calls_through_the_machine());
+    CHECK(subst_skips_a_match());
+    CHECK(a_count_limits_what_is_removed());
 }
 
 TEST_CASE("MachineTest - UnwindProtectOnAllThreeChannels") {
