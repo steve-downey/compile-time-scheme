@@ -255,3 +255,12 @@ TEST_CASE("CorpusTest - ListSequences") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - ListLibrary") {
+    std::ranges::for_each(smd::cl::conformance::list_library,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}
