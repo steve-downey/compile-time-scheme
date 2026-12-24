@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <concepts>
 #include <cstddef>
 #include <iterator>
 #include <ranges>
@@ -83,8 +84,22 @@ class heap {
     /// @pre ref.valid() and ref names a cell of this heap
     constexpr auto set_car(cons_ref ref, value bound) -> void;
 
-    /// Copies @p text into the string pool, or diagnoses a full pool.
+    /// Copies @p text into the string pool as a fresh string, or diagnoses
+    /// a full pool.
+    ///
+    /// A string's identity is its place in the pool, so an empty string
+    /// takes one character of the pool that it does not count, and no two
+    /// strings share a place.
     [[nodiscard]] constexpr auto make_string(std::string_view text)
+        -> foundation::result<value>;
+
+    /// Copies the characters of @p chars into the string pool as a fresh
+    /// string, as @ref make_string of a view does.
+    template <std::ranges::sized_range Chars>
+        requires std::convertible_to<std::ranges::range_reference_t<Chars>,
+                                     char> &&
+                 (!std::convertible_to<Chars const &, std::string_view>)
+    [[nodiscard]] constexpr auto make_string(Chars const &chars)
         -> foundation::result<value>;
 
     /// Returns the characters @p ref names, as a view into this heap.
@@ -233,11 +248,25 @@ template <int MaxCells, int MaxStringChars, int MaxClosures>
 constexpr auto
 heap<MaxCells, MaxStringChars, MaxClosures>::make_string(std::string_view text)
     -> foundation::result<value> {
-    if (chars_.size() + static_cast<int>(text.size()) > chars_.capacity()) {
+    return make_string(std::ranges::subrange(text.begin(), text.end()));
+}
+
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+template <std::ranges::sized_range Chars>
+    requires std::convertible_to<std::ranges::range_reference_t<Chars>, char> &&
+             (!std::convertible_to<Chars const &, std::string_view>)
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures>::make_string(Chars const &text)
+    -> foundation::result<value> {
+    int const length = static_cast<int>(std::ranges::size(text));
+    if (chars_.size() + std::max(length, 1) > chars_.capacity()) {
         return foundation::parse_error{{}, "string storage is full"};
     }
-    string_ref const ref{chars_.size(), static_cast<int>(text.size())};
+    string_ref const ref{chars_.size(), length};
     std::ranges::for_each(text, [this](char c) { chars_.push_back(c); });
+    if (length == 0) {
+        chars_.push_back('\0');
+    }
     return value{value_string{ref}};
 }
 

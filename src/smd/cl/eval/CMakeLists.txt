@@ -15,6 +15,7 @@ target_sources(
                 heap.hpp
                 machine.hpp
                 outcome.hpp
+                text.hpp
                 value.hpp
 )
 target_link_libraries(cl.eval INTERFACE cl.core cl.foundation cl.symbol)
@@ -32,6 +33,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
             heap.test.cpp
             machine.test.cpp
             outcome.test.cpp
+            text.test.cpp
             value.test.cpp
     )
     target_link_libraries(

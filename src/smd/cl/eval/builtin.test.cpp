@@ -29,6 +29,7 @@ using smd::cl::eval::standard_symbols;
 using smd::cl::eval::symbol_table;
 using smd::cl::eval::value;
 using smd::cl::eval::value_fixnum;
+using smd::cl::eval::value_string;
 using smd::cl::foundation::static_vector;
 using smd::cl::symbol::symbol_id;
 
@@ -36,7 +37,7 @@ namespace {
 
 using store_type = heap<64, 16, 2>;
 using args_type = static_vector<value, 8>;
-using table_type = symbol_table<192, 1536>;
+using table_type = symbol_table<256, 2048>;
 
 constexpr standard_symbols known{symbol_id{0}, symbol_id{1}};
 
@@ -690,4 +691,72 @@ TEST_CASE("BuiltinTest - ListLibrary") {
     CHECK(copy_tree_copies_every_cons());
     CHECK(subseq_checks_its_bounds());
     CHECK(association_lists_are_built());
+}
+
+namespace {
+constexpr auto character(char c) -> value {
+    return value{smd::cl::eval::value_character{c}};
+}
+
+// The character builtins need no machine: they take characters and answer
+// with characters, codes and truth values.
+constexpr auto characters_convert_and_compare() -> bool {
+    return yields(builtin_op::char_upcase, {character('q')}, character('Q')) &&
+           yields(builtin_op::char_code, {character('a')}, number(97)) &&
+           yields(builtin_op::code_char, {number(65)}, character('A')) &&
+           yields(builtin_op::code_char, {number(256)}, nil()) &&
+           yields(builtin_op::digit_char_p, {character('f'), number(16)},
+                  number(15)) &&
+           yields(builtin_op::char_lt,
+                  {character('a'), character('b'), character('c')}, truth()) &&
+           yields(builtin_op::char_not_equal,
+                  {character('a'), character('B'), character('A')}, nil()) &&
+           yields(builtin_op::characterp, {number(1)}, nil());
+}
+
+// A builtin given the wrong type names the type it wanted.
+constexpr auto character_type_failures_name_the_type() -> bool {
+    store_type store;
+    auto const text = store.make_string("ab").value();
+    auto const failure = [&store](builtin_op op,
+                                  std::initializer_list<value> vs) {
+        return smd::cl::eval::argument_type_failure(op, args_of(vs), store,
+                                                    known);
+    };
+    auto const not_character =
+        failure(builtin_op::char_eq, {character('a'), text});
+    auto const not_string = failure(builtin_op::char_, {number(1), number(0)});
+    auto const bad_index = failure(builtin_op::char_, {text, number(2)});
+    auto const not_sequence = failure(builtin_op::length, {character('a')});
+    return not_character && not_character->datum == text &&
+           not_character->expected == "CHARACTER" && not_string &&
+           not_string->expected == "STRING" && bad_index &&
+           bad_index->datum == number(2) && not_sequence &&
+           not_sequence->expected == "SEQUENCE";
+}
+
+// CHAR reads a string's characters by index, LENGTH counts them, and
+// COPY-SEQ makes a fresh string with the same characters.
+constexpr auto strings_are_read_and_copied() -> bool {
+    store_type store;
+    auto const text = store.make_string("abc").value();
+    auto const at = [&](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known);
+    };
+    auto const copied = at(builtin_op::copy_seq, {text}).as_value();
+    return at(builtin_op::char_, {text, number(1)}).as_value() ==
+               character('b') &&
+           at(builtin_op::char_, {text, number(3)}).is_error() &&
+           at(builtin_op::length, {text}).as_value() == number(3) &&
+           copied != text &&
+           store.string(std::get<value_string>(copied).ref) == "abc";
+}
+} // namespace
+static_assert(characters_convert_and_compare());
+static_assert(character_type_failures_name_the_type());
+static_assert(strings_are_read_and_copied());
+TEST_CASE("BuiltinTest - CharactersAndStrings") {
+    CHECK(characters_convert_and_compare());
+    CHECK(character_type_failures_name_the_type());
+    CHECK(strings_are_read_and_copied());
 }

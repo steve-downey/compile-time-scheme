@@ -611,6 +611,37 @@ class machine {
     read_walk_keys(builtin_op op, arg_list const &args, int first) const
         -> std::optional<walk_keys>;
 
+    /// Reads the keyword arguments of @p args after @p first: the value of
+    /// each of @p names whose bit is set in @p accepted, by position in
+    /// @p names. An odd count, or a keyword not accepted, yields nothing
+    /// unless `:allow-other-keys` is true.
+    template <std::size_t N>
+    [[nodiscard]] constexpr auto
+    read_keys(arg_list const &args, int first,
+              std::array<std::string_view, N> const &names,
+              unsigned accepted) const
+        -> std::optional<std::array<std::optional<value>, N>>;
+
+    /// The characters of the string designator @p designator: a string's
+    /// own, a symbol's name, or the one character a character is. Nothing
+    /// if it is none of these. The view is into the heap, the symbol table
+    /// or @p designator itself.
+    [[nodiscard]] constexpr auto designated_text(value const &designator) const
+        -> std::optional<std::string_view>;
+
+    /// Reads the bounds `start` and `end` of a sequence of @p length from
+    /// @p start_given and @p end_given, either of them absent. Signals a
+    /// `type-error`, and returns nothing, if they are not bounds of it.
+    [[nodiscard]] constexpr auto
+    read_bounds(std::optional<value> const &start_given,
+                std::optional<value> const &end_given, int length)
+        -> std::optional<std::pair<int, int>>;
+
+    /// The string builtins that read a symbol's name or keyword arguments:
+    /// STRING, MAKE-STRING, STRING= and its relatives, and the case
+    /// conversions.
+    constexpr auto apply_text(builtin_op op, arg_list const &args) -> void;
+
     /// Visits the next element of @p f, or finishes the walk.
     constexpr auto walk_next(detail::k_walk &f) -> void;
 
@@ -1572,6 +1603,10 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
     default: {
         if (walks_list(*op)) {
             begin_walk(*op, args);
+            return;
+        }
+        if (reads_names(*op)) {
+            apply_text(*op, args);
             return;
         }
         auto applied = apply_builtin(*op, args, store_, known_);
@@ -2582,12 +2617,21 @@ template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::read_walk_keys(
     builtin_op op, arg_list const &args, int first) const
     -> std::optional<walk_keys> {
+    return read_keys(args, first, detail::walk_keyword_names,
+                     detail::walk_keywords_of(op));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+template <std::size_t N>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::read_keys(
+    arg_list const &args, int first,
+    std::array<std::string_view, N> const &names, unsigned accepted) const
+    -> std::optional<std::array<std::optional<value>, N>> {
     if ((args.size() - first) % 2 != 0) {
         return std::nullopt;
     }
-    unsigned const accepted = detail::walk_keywords_of(op);
     struct reading {
-        walk_keys keys;
+        std::array<std::optional<value>, N> keys;
         bool unknown;
         bool allow_other;
     };
@@ -2604,12 +2648,9 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::read_walk_keys(
                     state.allow_other || !is_false(argument, known_);
                 return state;
             }
-            auto const found =
-                std::ranges::find(detail::walk_keyword_names, spelled);
-            auto const which =
-                static_cast<int>(found - detail::walk_keyword_names.begin());
-            if (found == detail::walk_keyword_names.end() ||
-                (accepted & (1U << which)) == 0) {
+            auto const found = std::ranges::find(names, spelled);
+            auto const which = static_cast<int>(found - names.begin());
+            if (found == names.end() || (accepted & (1U << which)) == 0) {
                 state.unknown = true;
                 return state;
             }
@@ -3447,6 +3488,159 @@ machine<Limits, CoreTree, SymbolTable>::subst_advance(detail::k_subst &f)
     subst_examine(f, store_.cell(f.cell).car);
 }
 // 1edb9e79-cf1d-4f78-ad0a-021aff061d9e end
+
+// b2972979-fc8c-4837-aee0-b436a39fcfe4
+namespace detail {
+
+/// The keywords STRING= and its relatives accept, in order.
+inline constexpr std::array<std::string_view, 4> compare_keyword_names{
+    ":START1", ":END1", ":START2", ":END2"};
+
+/// The keywords the case conversions accept, in order.
+inline constexpr std::array<std::string_view, 2> bound_keyword_names{":START",
+                                                                     ":END"};
+
+/// The keywords MAKE-STRING accepts, in order. The element type is
+/// accepted and not read: every string holds characters.
+inline constexpr std::array<std::string_view, 2> make_string_keyword_names{
+    ":INITIAL-ELEMENT", ":ELEMENT-TYPE"};
+
+} // namespace detail
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::designated_text(
+    value const &designator) const -> std::optional<std::string_view> {
+    if (auto const *text = std::get_if<value_string>(&designator)) {
+        return store_.string(text->ref);
+    }
+    if (auto const *symbol = std::get_if<value_symbol>(&designator)) {
+        return symbols_.name(symbol->id);
+    }
+    if (auto const *character = std::get_if<value_character>(&designator)) {
+        return std::string_view{&character->value, 1};
+    }
+    return std::nullopt;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::read_bounds(
+    std::optional<value> const &start_given,
+    std::optional<value> const &end_given, int length)
+    -> std::optional<std::pair<int, int>> {
+    value const start_value = start_given.value_or(value{value_fixnum{0}});
+    value const end_value = end_given.value_or(nil_value(known_));
+    auto const start = detail::as_index(start_value);
+    auto const end = is_false(end_value, known_) ? std::optional<int>{length}
+                                                 : detail::as_index(end_value);
+    if (!start || *start > length) {
+        signal_type_error(start_value, "INTEGER",
+                          "bounding index out of range");
+        return std::nullopt;
+    }
+    if (!end || *end > length || *end < *start) {
+        signal_type_error(end_value, "INTEGER", "bounding index out of range");
+        return std::nullopt;
+    }
+    return std::pair{*start, *end};
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(
+    builtin_op op, arg_list const &args) -> void {
+    if (op == builtin_op::make_string) {
+        auto const size = detail::as_index(args[0]);
+        if (!size) {
+            signal_type_error(args[0], "INTEGER",
+                              "make-string needs a nonnegative size");
+            return;
+        }
+        auto const keys =
+            read_keys(args, 1, detail::make_string_keyword_names, 0b11U);
+        if (!keys) {
+            signal_error(condition_type::program_error, nil_value(known_),
+                         nil_value(known_), "bad keyword arguments");
+            return;
+        }
+        value const initial = (*keys)[0].value_or(value{value_character{'\0'}});
+        auto const fill = detail::as_character(initial);
+        if (!fill) {
+            signal_type_error(initial, "CHARACTER",
+                              "the initial element must be a character");
+            return;
+        }
+        complete(
+            to_outcome(store_.make_string(std::views::repeat(*fill, *size))));
+        return;
+    }
+    auto const text = designated_text(args[0]);
+    if (!text) {
+        signal_type_error(args[0], "STRING",
+                          "argument must be a string designator");
+        return;
+    }
+    if (op == builtin_op::string) {
+        if (std::holds_alternative<value_string>(args[0])) {
+            complete(outcome{args[0]});
+            return;
+        }
+        complete(to_outcome(store_.make_string(*text)));
+        return;
+    }
+    if (auto const wanted = case_conversion_of(op)) {
+        auto const keys =
+            read_keys(args, 1, detail::bound_keyword_names, 0b11U);
+        if (!keys) {
+            signal_error(condition_type::program_error, nil_value(known_),
+                         nil_value(known_), "bad keyword arguments");
+            return;
+        }
+        int const length = static_cast<int>(text->size());
+        auto const bounds = read_bounds((*keys)[0], (*keys)[1], length);
+        if (!bounds) {
+            return;
+        }
+        complete(to_outcome(store_.make_string(
+            std::views::iota(0, length) | std::views::transform([&](int index) {
+                return converted_char(*wanted, *text, bounds->first,
+                                      bounds->second, index);
+            }))));
+        return;
+    }
+    auto const other = designated_text(args[1]);
+    if (!other) {
+        signal_type_error(args[1], "STRING",
+                          "argument must be a string designator");
+        return;
+    }
+    auto const keys =
+        read_keys(args, 2, detail::compare_keyword_names, 0b1111U);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    auto const left =
+        read_bounds((*keys)[0], (*keys)[1], static_cast<int>(text->size()));
+    if (!left) {
+        return;
+    }
+    auto const right =
+        read_bounds((*keys)[2], (*keys)[3], static_cast<int>(other->size()));
+    if (!right) {
+        return;
+    }
+    auto const [order, fold] = *string_order_of(op);
+    auto const index = compare_text(
+        order, fold, text->substr(left->first, left->second - left->first),
+        other->substr(right->first, right->second - right->first));
+    if (order == text_order::equal) {
+        complete(outcome{boolean_value(index.has_value(), known_)});
+        return;
+    }
+    complete(outcome{index ? value{value_fixnum{left->first + *index}}
+                           : nil_value(known_)});
+}
+// b2972979-fc8c-4837-aee0-b436a39fcfe4 end
 
 } // namespace smd::cl::eval
 
