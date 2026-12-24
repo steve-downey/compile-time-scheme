@@ -301,7 +301,8 @@ A lane's brief names its files.
 `docs/divergences/README.md` is shared by appending rows.
 
 Conditions and restarts are complete.
-The sequence library's first step, list operations, is implemented; its second, the rest of the list library, is briefed in `step-brief-language.md`.
+The sequence library's two list steps are implemented; strings and vectors as sequences wait for their carriers.
+Strings and characters come next, briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

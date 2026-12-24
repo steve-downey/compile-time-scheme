@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -286,8 +287,93 @@ struct k_walk {
     int position = 0;      ///< The position of the element being visited.
     int start = 0;         ///< The first position tested.
     int end = 0;           ///< One past the last position tested.
+    int remaining = -1;    ///< REMOVE: matches still to drop; -1 for all.
 };
 // 5acd5a4f-00b4-4dc8-aaad-487611696802 end
+
+// 3ec7e868-aefd-4d8b-a3b1-e6db8c143382
+/// What a sort is waiting for from the call it made.
+enum class sort_stage : unsigned char {
+    right_key, ///< The key of the right run's first element.
+    left_key,  ///< The key of the left run's first element.
+    test       ///< Whether the right element goes before the left.
+};
+
+/// SORT or STABLE-SORT of a list, in progress: a bottom-up merge sort.
+///
+/// Each pass merges neighbouring runs of @c width cells into runs twice as
+/// long, and the passes stop when one run holds the whole list. A merge
+/// compares the first elements of its two runs by calling the predicate,
+/// one call per machine state, and moves the winning cell onto the end of
+/// the pass's output. The cells moved are the argument's own, so a sort
+/// makes no cell and needs no storage beyond this frame. A tie keeps the
+/// left element first, which is what makes the sort stable.
+struct k_sort {
+    sort_stage stage{}; ///< What the pending call answers.
+    value predicate{};  ///< The ordering predicate.
+    value key{};        ///< The key function, or `nil` for none.
+    value pending{};    ///< The cells this pass has not reached.
+    value merged{};     ///< The first cell this pass has output.
+    cons_ref last{};    ///< The last cell this pass has output.
+    value left{};       ///< The left run of the merge in progress.
+    value right{};      ///< The right run of the merge in progress.
+    value right_key{};  ///< The key of the right run's first element.
+    int width = 1;      ///< The length of the runs this pass merges.
+    int length = 0;     ///< The length of the whole list.
+};
+
+/// What a set operation is waiting for from the call it made.
+enum class set_stage : unsigned char {
+    key,   ///< The key of the element of the first list.
+    member ///< Whether that key is in the second list.
+};
+
+/// UNION, INTERSECTION, SET-DIFFERENCE, SUBSETP or ADJOIN, in progress.
+///
+/// Each element of the first list is looked for in the second by a MEMBER
+/// walk this frame pushes above itself, with the element's key as the item
+/// and the operation's test and key. ADJOIN is the case of a first list of
+/// one element.
+struct k_set {
+    builtin_op op{};     ///< Which operation.
+    set_stage stage{};   ///< What the pending call answers.
+    bool negate = false; ///< `:test-not`.
+    value test{};        ///< The test.
+    value key{};         ///< The key function, or `nil` for none.
+    value rest{};        ///< The elements of the first list not visited.
+    value other{};       ///< The second list.
+    value element{};     ///< The element being looked for.
+    value result{};      ///< What has been gathered so far.
+    cons_ref last{};     ///< The last cell of a gathered list.
+};
+
+/// What SUBST is waiting for from the call it made.
+enum class subst_stage : unsigned char {
+    key, ///< The key of the subtree being looked at.
+    test ///< Whether the subtree matches.
+};
+
+/// SUBST, in progress: a copy of the tree with the matching subtrees
+/// replaced.
+///
+/// Each cons that does not match is copied, and the copy keeps the
+/// original's halves until the walk looks at them. The copies whose halves
+/// are still to be looked at wait on a list, so the walk needs no stack,
+/// and a subtree that matches is never looked inside.
+struct k_subst {
+    subst_stage stage{}; ///< What the pending call answers.
+    bool negate = false; ///< `:test-not`.
+    bool in_cdr = false; ///< Whether @c subtree is @c cell's cdr.
+    value replacement{}; ///< What a matching subtree becomes.
+    value item{};        ///< What a subtree is tested against.
+    value test{};        ///< The test.
+    value key{};         ///< The key function, or `nil` for none.
+    value result{};      ///< The copy of the whole tree.
+    value pending{};     ///< Copied cells whose halves are still to see.
+    value subtree{};     ///< The subtree being looked at.
+    cons_ref cell{};     ///< The copied cell that holds it; none for the root.
+};
+// 3ec7e868-aefd-4d8b-a3b1-e6db8c143382 end
 
 } // namespace detail
 
@@ -364,7 +450,8 @@ class machine {
                      detail::k_assign, detail::k_dynamic, detail::k_defvar,
                      detail::k_catch_tag, detail::k_catch, detail::k_tagbody,
                      detail::k_handlers, detail::k_signal, detail::k_restarts,
-                     detail::k_equal, detail::k_walk>;
+                     detail::k_equal, detail::k_walk, detail::k_sort,
+                     detail::k_set, detail::k_subst>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -515,7 +602,7 @@ class machine {
     constexpr auto begin_walk(builtin_op op, arg_list const &args) -> void;
 
     /// The keyword arguments of a list operation, by @ref walk_keyword.
-    using walk_keys = std::array<std::optional<value>, 7>;
+    using walk_keys = std::array<std::optional<value>, 8>;
 
     /// Reads the keyword arguments of @p args after @p first that @p op
     /// accepts. An odd count or a keyword @p op does not accept signals a
@@ -533,10 +620,68 @@ class machine {
     /// Acts on whether the current element of @p f satisfied the test.
     constexpr auto walk_decide(detail::k_walk &f, bool matched) -> void;
 
-    /// Appends @p v to the list @p f is gathering. Returns false, having
-    /// completed with an error, if the heap is full.
+    /// Adds @p v to the list @p f is gathering: at the front if the walk
+    /// runs backward, otherwise at the end. Returns false, having completed
+    /// with an error, if the heap is full.
     [[nodiscard]] constexpr auto walk_collect(detail::k_walk &f, value v)
         -> bool;
+
+    /// Appends @p v to the list whose first cell is @p head and last cell
+    /// is @p last. Returns false, having completed with an error, if the
+    /// heap is full.
+    [[nodiscard]] constexpr auto gather(value &head, cons_ref &last, value v)
+        -> bool;
+
+    /// Acts on what @p f's function returned for the current elements.
+    constexpr auto walk_called(detail::k_walk &f, value const &answer) -> void;
+
+    /// Reads the test of a list operation from @p given: the function and
+    /// whether it is a `:test-not`. Signals a `program-error`, and returns
+    /// nothing, if both are given.
+    [[nodiscard]] constexpr auto choose_test(walk_keys const &given)
+        -> std::optional<std::pair<value, bool>>;
+
+    /// Signals a `type-error` for the first of @p lists that is not a
+    /// proper list, and returns false; returns true if they all are.
+    template <class Lists>
+    [[nodiscard]] constexpr auto all_proper(Lists const &lists) -> bool;
+
+    /// SORT or STABLE-SORT: begins the sort of @p args.
+    constexpr auto begin_sort(arg_list const &args) -> void;
+
+    /// Starts @p f's next merge, or its next pass, or finishes the sort.
+    constexpr auto sort_next(detail::k_sort &f) -> void;
+
+    /// Compares the first elements of @p f's two runs.
+    constexpr auto sort_compare(detail::k_sort &f) -> void;
+
+    /// Acts on what @p f's key or predicate returned.
+    constexpr auto sort_answer(detail::k_sort &f, value const &answer) -> void;
+
+    /// Begins the set operation @p op on @p args.
+    constexpr auto begin_set(builtin_op op, arg_list const &args) -> void;
+
+    /// Looks for the next element of @p f's first list, or finishes.
+    constexpr auto set_next(detail::k_set &f) -> void;
+
+    /// Looks for @p keyed in @p f's second list.
+    constexpr auto set_member(detail::k_set &f, value const &keyed) -> void;
+
+    /// Acts on whether @p f found its element in the second list.
+    constexpr auto set_decide(detail::k_set &f, bool found) -> void;
+
+    /// SUBST: begins the substitution of @p args.
+    constexpr auto begin_subst(arg_list const &args) -> void;
+
+    /// Looks at @p subtree, a subtree of @p f's tree.
+    constexpr auto subst_examine(detail::k_subst &f, value const &subtree)
+        -> void;
+
+    /// Acts on whether @p f's subtree matched.
+    constexpr auto subst_decide(detail::k_subst &f, bool matched) -> void;
+
+    /// Moves @p f on to the next subtree to look at, or finishes.
+    constexpr auto subst_advance(detail::k_subst &f) -> void;
 
     /// MAPCAN: joins the list @p v onto the list @p f is gathering.
     [[nodiscard]] constexpr auto walk_join(detail::k_walk &f, value const &v)
@@ -1087,23 +1232,50 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
             self->walk_decide(f, is_false(answer, self->known_) == f.negate);
             return;
         case detail::walk_stage::call:
-            if (f.op == builtin_op::reduce) {
-                f.result = answer;
-            } else if (f.op == builtin_op::mapcar ||
-                       f.op == builtin_op::maplist) {
-                if (!self->walk_collect(f, answer)) {
-                    return;
-                }
-            } else if (f.op == builtin_op::mapcan &&
-                       !self->walk_join(f, answer)) {
-                return;
-            }
-            self->walk_next(f);
+            self->walk_called(f, answer);
             return;
         case detail::walk_stage::empty:
             self->walk_return(answer);
             return;
         }
+    }
+
+    constexpr auto operator()(detail::k_sort &f) const -> void {
+        if (!self->pending_.is_value()) {
+            self->konts_.pop_back();
+            return;
+        }
+        self->sort_answer(f, self->pending_.as_value());
+    }
+
+    constexpr auto operator()(detail::k_set &f) const -> void {
+        if (!self->pending_.is_value()) {
+            self->konts_.pop_back();
+            return;
+        }
+        value const answer = self->pending_.as_value();
+        if (f.stage == detail::set_stage::key) {
+            self->set_member(f, answer);
+            return;
+        }
+        self->set_decide(f, !is_false(answer, self->known_));
+    }
+
+    constexpr auto operator()(detail::k_subst &f) const -> void {
+        if (!self->pending_.is_value()) {
+            self->konts_.pop_back();
+            return;
+        }
+        value const answer = self->pending_.as_value();
+        if (f.stage == detail::subst_stage::key) {
+            f.stage = detail::subst_stage::test;
+            arg_list args;
+            args.push_back(f.item);
+            args.push_back(answer);
+            self->call_designator(f.test, std::move(args));
+            return;
+        }
+        self->subst_decide(f, is_false(answer, self->known_) == f.negate);
     }
 
     constexpr auto operator()(detail::k_protect &f) const -> void {
@@ -1404,7 +1576,8 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         }
         auto applied = apply_builtin(*op, args, store_, known_);
         if (applied.is_error()) {
-            if (auto const failure = argument_type_failure(*op, args, known_)) {
+            if (auto const failure =
+                    argument_type_failure(*op, args, store_, known_)) {
                 signal_type_error(failure->datum, failure->expected,
                                   applied.as_error().message);
                 return;
@@ -2274,9 +2447,9 @@ machine<Limits, CoreTree, SymbolTable>::compare_next(detail::k_equal &f)
 namespace detail {
 
 /// The keywords the list operations accept, in @ref walk_keys order.
-inline constexpr std::array<std::string_view, 7> walk_keyword_names{
-    ":TEST", ":TEST-NOT", ":KEY",          ":START",
-    ":END",  ":FROM-END", ":INITIAL-VALUE"};
+inline constexpr std::array<std::string_view, 8> walk_keyword_names{
+    ":TEST", ":TEST-NOT", ":KEY",           ":START",
+    ":END",  ":FROM-END", ":INITIAL-VALUE", ":COUNT"};
 
 /// Indexes into @ref walk_keyword_names.
 enum walk_keyword : unsigned char {
@@ -2286,8 +2459,60 @@ enum walk_keyword : unsigned char {
     start_keyword,
     end_keyword,
     from_end_keyword,
-    initial_value_keyword
+    initial_value_keyword,
+    count_keyword
 };
+
+/// The operation whose behaviour @p op shares: MEMBER for MEMBER-IF and
+/// MEMBER-IF-NOT, REMOVE for DELETE and the -IF forms of both, and so on.
+[[nodiscard]] constexpr auto walk_base(builtin_op op) -> builtin_op {
+    switch (op) {
+    case builtin_op::member_if:
+    case builtin_op::member_if_not:
+        return builtin_op::member;
+    case builtin_op::assoc_if:
+    case builtin_op::assoc_if_not:
+        return builtin_op::assoc;
+    case builtin_op::rassoc_if:
+    case builtin_op::rassoc_if_not:
+        return builtin_op::rassoc;
+    case builtin_op::find_if:
+    case builtin_op::find_if_not:
+        return builtin_op::find;
+    case builtin_op::position_if:
+    case builtin_op::position_if_not:
+        return builtin_op::position;
+    case builtin_op::count_if:
+    case builtin_op::count_if_not:
+        return builtin_op::count;
+    case builtin_op::remove_if:
+    case builtin_op::remove_if_not:
+    case builtin_op::delete_:
+    case builtin_op::delete_if:
+    case builtin_op::delete_if_not:
+        return builtin_op::remove;
+    default:
+        return op;
+    }
+}
+
+/// Returns true if @p op is an -IF-NOT form, which acts on the elements
+/// its predicate rejects.
+[[nodiscard]] constexpr auto negates(builtin_op op) -> bool {
+    switch (op) {
+    case builtin_op::member_if_not:
+    case builtin_op::assoc_if_not:
+    case builtin_op::rassoc_if_not:
+    case builtin_op::find_if_not:
+    case builtin_op::position_if_not:
+    case builtin_op::count_if_not:
+    case builtin_op::remove_if_not:
+    case builtin_op::delete_if_not:
+        return true;
+    default:
+        return false;
+    }
+}
 
 /// Returns the keywords @p op accepts, one bit per @ref walk_keyword.
 [[nodiscard]] constexpr auto walk_keywords_of(builtin_op op) -> unsigned {
@@ -2295,16 +2520,39 @@ enum walk_keyword : unsigned char {
     constexpr unsigned key = 1U << key_keyword;
     constexpr unsigned bounds =
         (1U << start_keyword) | (1U << end_keyword) | (1U << from_end_keyword);
+    constexpr unsigned count = 1U << count_keyword;
     switch (op) {
     case builtin_op::member:
     case builtin_op::assoc:
     case builtin_op::rassoc:
+    case builtin_op::union_:
+    case builtin_op::intersection:
+    case builtin_op::set_difference:
+    case builtin_op::subsetp:
+    case builtin_op::adjoin:
+    case builtin_op::subst:
         return test | key;
+    case builtin_op::member_if:
+    case builtin_op::member_if_not:
+    case builtin_op::assoc_if:
+    case builtin_op::assoc_if_not:
+    case builtin_op::rassoc_if:
+    case builtin_op::rassoc_if_not:
+    case builtin_op::sort:
+    case builtin_op::stable_sort:
+        return key;
     case builtin_op::find:
     case builtin_op::position:
     case builtin_op::count:
-    case builtin_op::remove:
         return test | key | bounds;
+    case builtin_op::remove:
+    case builtin_op::delete_:
+        return test | key | bounds | count;
+    case builtin_op::remove_if:
+    case builtin_op::remove_if_not:
+    case builtin_op::delete_if:
+    case builtin_op::delete_if_not:
+        return key | bounds | count;
     case builtin_op::reduce:
         return key | bounds | (1U << initial_value_keyword);
     default:
@@ -2320,8 +2568,12 @@ enum walk_keyword : unsigned char {
 
 /// Returns true if @p op gathers the elements it keeps.
 [[nodiscard]] constexpr auto removes(builtin_op op) -> bool {
-    return op == builtin_op::remove || op == builtin_op::remove_if ||
-           op == builtin_op::remove_if_not;
+    return walk_base(op) == builtin_op::remove;
+}
+
+/// Returns true if @p op counts the elements that match.
+[[nodiscard]] constexpr auto counts(builtin_op op) -> bool {
+    return walk_base(op) == builtin_op::count;
 }
 
 } // namespace detail
@@ -2373,11 +2625,9 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::read_walk_keys(
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
-constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
-    builtin_op op, arg_list const &args) -> void {
-    bool const maps = maps_lists(op);
-    auto const lists = args | std::views::drop(1) |
-                       std::views::take(maps ? args.size() - 1 : 1);
+template <class Lists>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::all_proper(Lists const &lists) -> bool {
     auto const improper =
         std::ranges::find_if(lists, [this](value const &list) {
             return (!is_false(list, known_) && !detail::is_cons(list)) ||
@@ -2385,6 +2635,47 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
         });
     if (improper != std::ranges::end(lists)) {
         signal_type_error(*improper, "LIST", "argument must be a proper list");
+        return false;
+    }
+    return true;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::choose_test(walk_keys const &given)
+    -> std::optional<std::pair<value, bool>> {
+    if (given[detail::test_keyword] && given[detail::test_not_keyword]) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "both :test and :test-not given");
+        return std::nullopt;
+    }
+    bool const negate = given[detail::test_not_keyword].has_value();
+    return std::pair{
+        given[detail::test_not_keyword].value_or(
+            given[detail::test_keyword].value_or(
+                value{value_function{function_binding{builtin_op::eql}}})),
+        negate};
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
+    builtin_op op, arg_list const &args) -> void {
+    if (op == builtin_op::sort || op == builtin_op::stable_sort) {
+        begin_sort(args);
+        return;
+    }
+    if (compares_sets(op)) {
+        begin_set(op, args);
+        return;
+    }
+    if (op == builtin_op::subst) {
+        begin_subst(args);
+        return;
+    }
+    bool const maps = maps_lists(op);
+    auto const lists = args | std::views::drop(1) |
+                       std::views::take(maps ? args.size() - 1 : 1);
+    if (!all_proper(lists)) {
         return;
     }
     if (maps) {
@@ -2412,9 +2703,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
         return;
     }
     auto const &given = *keys;
-    if (given[detail::test_keyword] && given[detail::test_not_keyword]) {
-        signal_error(condition_type::program_error, nil_value(known_),
-                     nil_value(known_), "both :test and :test-not given");
+    auto const test = choose_test(given);
+    if (!test) {
         return;
     }
     value const list = args[1];
@@ -2435,23 +2725,27 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
         signal_type_error(end_given, "INTEGER", "bounding index out of range");
         return;
     }
+    // A :count of nil removes every match, and a negative one removes none.
+    value const count_given = given[detail::count_keyword].value_or(nil);
+    auto const *count = std::get_if<value_fixnum>(&count_given);
+    if (count == nullptr && !is_false(count_given, known_)) {
+        signal_type_error(count_given, "INTEGER", "count must be an integer");
+        return;
+    }
     detail::k_walk f{};
     f.op = op;
     f.start = *start;
     f.end = *end;
+    f.remaining = count != nullptr ? std::max(count->value, 0) : -1;
     f.key = given[detail::key_keyword].value_or(nil);
-    f.result = op == builtin_op::count || op == builtin_op::count_if
-                   ? value{value_fixnum{0}}
-                   : nil;
+    f.result = detail::counts(op) ? value{value_fixnum{0}} : nil;
     if (detail::seeks_item(op)) {
         f.item = args[0];
-        f.negate = given[detail::test_not_keyword].has_value();
-        f.function = given[detail::test_not_keyword].value_or(
-            given[detail::test_keyword].value_or(
-                value{value_function{function_binding{builtin_op::eql}}}));
+        f.function = test->first;
+        f.negate = test->second;
     } else {
         f.function = args[0];
-        f.negate = op == builtin_op::remove_if_not;
+        f.negate = detail::negates(op);
     }
     if (given[detail::initial_value_keyword]) {
         f.result = *given[detail::initial_value_keyword];
@@ -2459,15 +2753,21 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
     }
     bool const from_end =
         !is_false(given[detail::from_end_keyword].value_or(nil), known_);
-    if (detail::removes(op)) {
+    // Removing a limited count from the end visits every element, last
+    // first, and gathers the kept ones onto the front of the result.
+    bool const removes_from_end =
+        detail::removes(op) && from_end && f.remaining >= 0;
+    if (detail::removes(op) && !removes_from_end) {
         // Every element is visited, and those outside the bounds are kept.
         f.rest = list;
-    } else if (from_end && op != builtin_op::count &&
-               op != builtin_op::count_if) {
-        // The bounded elements, last first; positions count down.
+    } else if (from_end && !detail::counts(op)) {
+        // The elements, last first; positions count down. A walk that
+        // removes visits them all, and any other walk the bounded ones.
+        int const first = removes_from_end ? 0 : *start;
+        int const past = removes_from_end ? length : *end;
         auto const reversed = foundation::fold_left_short(
-            store_.list(detail::follow_cdrs(store_, list, *start).tail) |
-                std::views::take(*end - *start),
+            store_.list(detail::follow_cdrs(store_, list, first).tail) |
+                std::views::take(past - first),
             nil, [this](value backwards, value const &element) {
                 return store_.cons(element, std::move(backwards));
             });
@@ -2477,7 +2777,7 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
         }
         f.rest = reversed.value();
         f.backward = true;
-        f.index = *end - 1;
+        f.index = past - 1;
     } else {
         f.rest = detail::follow_cdrs(store_, list, *start).tail;
         f.index = *start;
@@ -2496,8 +2796,9 @@ machine<Limits, CoreTree, SymbolTable>::walk_next(detail::k_walk &f) -> void {
             walk_finish(f);
             return;
         }
-        bool const whole =
-            f.op == builtin_op::maplist || f.op == builtin_op::mapl;
+        bool const whole = f.op == builtin_op::maplist ||
+                           f.op == builtin_op::mapl ||
+                           f.op == builtin_op::mapcon;
         struct gathering {
             arg_list args;
             value cursor;
@@ -2529,14 +2830,15 @@ machine<Limits, CoreTree, SymbolTable>::walk_next(detail::k_walk &f) -> void {
     f.index += f.backward ? -1 : 1;
     f.stage = detail::walk_stage::advance;
     if (detail::removes(f.op) &&
-        (f.position < f.start || f.position >= f.end)) {
+        (f.position < f.start || f.position >= f.end || f.remaining == 0)) {
         if (walk_collect(f, f.element)) {
             complete(outcome{nil_value(known_)});
         }
         return;
     }
     value keyed = f.element;
-    if (f.op == builtin_op::assoc || f.op == builtin_op::rassoc) {
+    builtin_op const base = detail::walk_base(f.op);
+    if (base == builtin_op::assoc || base == builtin_op::rassoc) {
         if (is_false(f.element, known_)) {
             complete(outcome{nil_value(known_)});
             return;
@@ -2547,7 +2849,7 @@ machine<Limits, CoreTree, SymbolTable>::walk_next(detail::k_walk &f) -> void {
                               "alist element must be a cons");
             return;
         }
-        keyed = f.op == builtin_op::assoc ? store_.cell(pair).car
+        keyed = base == builtin_op::assoc ? store_.cell(pair).car
                                           : store_.cell(pair).cdr;
     }
     if (!is_false(f.key, known_)) {
@@ -2591,9 +2893,8 @@ template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto
 machine<Limits, CoreTree, SymbolTable>::walk_decide(detail::k_walk &f,
                                                     bool matched) -> void {
-    switch (f.op) {
+    switch (detail::walk_base(f.op)) {
     case builtin_op::find:
-    case builtin_op::find_if:
     case builtin_op::assoc:
     case builtin_op::rassoc:
         if (matched) {
@@ -2608,21 +2909,23 @@ machine<Limits, CoreTree, SymbolTable>::walk_decide(detail::k_walk &f,
         }
         break;
     case builtin_op::position:
-    case builtin_op::position_if:
         if (matched) {
             walk_return(value{value_fixnum{f.position}});
             return;
         }
         break;
     case builtin_op::count:
-    case builtin_op::count_if:
         if (matched) {
             f.result =
                 value{value_fixnum{std::get<value_fixnum>(f.result).value + 1}};
         }
         break;
     default:
-        // REMOVE and its relatives keep what does not match.
+        // REMOVE and its relatives keep what does not match, and drop at
+        // most the count of what does.
+        if (matched && f.remaining > 0) {
+            --f.remaining;
+        }
         if (!matched && !walk_collect(f, f.element)) {
             return;
         }
@@ -2632,20 +2935,81 @@ machine<Limits, CoreTree, SymbolTable>::walk_decide(detail::k_walk &f,
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::walk_called(
+    detail::k_walk &f, value const &answer) -> void {
+    bool const holds = !is_false(answer, known_);
+    switch (f.op) {
+    case builtin_op::reduce:
+        f.result = answer;
+        break;
+    case builtin_op::mapcar:
+    case builtin_op::maplist:
+        if (!walk_collect(f, answer)) {
+            return;
+        }
+        break;
+    case builtin_op::mapcan:
+    case builtin_op::mapcon:
+        if (!walk_join(f, answer)) {
+            return;
+        }
+        break;
+    case builtin_op::some:
+        if (holds) {
+            walk_return(answer);
+            return;
+        }
+        break;
+    case builtin_op::every:
+    case builtin_op::notany:
+        if (holds == (f.op == builtin_op::notany)) {
+            walk_return(nil_value(known_));
+            return;
+        }
+        break;
+    case builtin_op::notevery:
+        if (!holds) {
+            walk_return(boolean_value(true, known_));
+            return;
+        }
+        break;
+    default:
+        break;
+    }
+    walk_next(f);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto
 machine<Limits, CoreTree, SymbolTable>::walk_collect(detail::k_walk &f, value v)
     -> bool {
+    if (!f.backward) {
+        return gather(f.result, f.last, std::move(v));
+    }
+    auto const made = store_.cons(std::move(v), f.result);
+    if (!made.has_value()) {
+        complete(outcome{made.error()});
+        return false;
+    }
+    f.result = made.value();
+    return true;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::gather(value &head,
+                                                              cons_ref &last,
+                                                              value v) -> bool {
     auto const made = store_.cons(std::move(v), nil_value(known_));
     if (!made.has_value()) {
         complete(outcome{made.error()});
         return false;
     }
-    if (f.last.valid()) {
-        store_.set_cdr(f.last, made.value());
+    if (last.valid()) {
+        store_.set_cdr(last, made.value());
     } else {
-        f.result = made.value();
+        head = made.value();
     }
-    f.last = as_cons(made.value());
+    last = as_cons(made.value());
     return true;
 }
 
@@ -2686,15 +3050,20 @@ machine<Limits, CoreTree, SymbolTable>::walk_finish(detail::k_walk &f) -> void {
         }
         walk_return(f.result);
         return;
-    case builtin_op::count:
-    case builtin_op::count_if:
     case builtin_op::mapcar:
     case builtin_op::mapcan:
     case builtin_op::maplist:
+    case builtin_op::mapcon:
         walk_return(f.result);
         return;
+    case builtin_op::every:
+    case builtin_op::notany:
+        walk_return(boolean_value(true, known_));
+        return;
     default:
-        walk_return(detail::removes(f.op) ? f.result : nil_value(known_));
+        walk_return(detail::removes(f.op) || detail::counts(f.op)
+                        ? f.result
+                        : nil_value(known_));
         return;
     }
 }
@@ -2706,6 +3075,378 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::walk_return(value v)
     complete(outcome{std::move(v)});
 }
 // 58150ba5-295f-4242-88c5-40eab9ac3fa4 end
+
+// 1edb9e79-cf1d-4f78-ad0a-021aff061d9e
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::begin_sort(arg_list const &args)
+    -> void {
+    if (!all_proper(args | std::views::take(1))) {
+        return;
+    }
+    auto const keys = read_walk_keys(builtin_op::sort, args, 2);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    int const length = detail::list_end(store_, args[0]).cells;
+    if (length < 2) {
+        complete(outcome{args[0]});
+        return;
+    }
+    detail::k_sort f{};
+    f.predicate = args[1];
+    f.key = (*keys)[detail::key_keyword].value_or(nil_value(known_));
+    f.pending = args[0];
+    f.merged = nil_value(known_);
+    f.length = length;
+    if (push(frame{std::move(f)})) {
+        sort_next(std::get<detail::k_sort>(konts_[konts_.size() - 1]));
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::sort_next(detail::k_sort &f) -> void {
+    // Appends the run @p run, which ends in nil, to the pass's output.
+    auto const append_run = [this, &f](value const &run) {
+        if (f.last.valid()) {
+            store_.set_cdr(f.last, run);
+        } else {
+            f.merged = run;
+        }
+        if (detail::is_cons(run)) {
+            f.last = detail::last_cell(store_, run);
+        }
+    };
+    // Cuts the first @c width cells off the pending cells.
+    auto const take_run = [this, &f]() {
+        value const run = f.pending;
+        value const end = detail::follow_cdrs(store_, run, f.width - 1).tail;
+        if (!detail::is_cons(end)) {
+            f.pending = nil_value(known_);
+            return run;
+        }
+        f.pending = store_.cell(as_cons(end)).cdr;
+        store_.set_cdr(as_cons(end), nil_value(known_));
+        return run;
+    };
+    if (!detail::is_cons(f.pending)) {
+        // A pass has ended, and its runs are twice as long.
+        f.width *= 2;
+        if (f.width >= f.length) {
+            walk_return(f.merged);
+            return;
+        }
+        f.pending = f.merged;
+        f.merged = nil_value(known_);
+        f.last = cons_ref{};
+    }
+    f.left = take_run();
+    if (!detail::is_cons(f.pending)) {
+        // A run with nothing to merge with ends the pass as it is. The
+        // next pass's first merge has a right run, because its runs are
+        // shorter than the list.
+        append_run(f.left);
+        sort_next(f);
+        return;
+    }
+    f.right = take_run();
+    sort_compare(f);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::sort_compare(detail::k_sort &f)
+    -> void {
+    value const right = store_.cell(as_cons(f.right)).car;
+    arg_list args;
+    if (!is_false(f.key, known_)) {
+        f.stage = detail::sort_stage::right_key;
+        args.push_back(right);
+        call_designator(f.key, std::move(args));
+        return;
+    }
+    f.stage = detail::sort_stage::test;
+    args.push_back(right);
+    args.push_back(store_.cell(as_cons(f.left)).car);
+    call_designator(f.predicate, std::move(args));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::sort_answer(
+    detail::k_sort &f, value const &answer) -> void {
+    arg_list args;
+    switch (f.stage) {
+    case detail::sort_stage::right_key:
+        f.right_key = answer;
+        f.stage = detail::sort_stage::left_key;
+        args.push_back(store_.cell(as_cons(f.left)).car);
+        call_designator(f.key, std::move(args));
+        return;
+    case detail::sort_stage::left_key:
+        f.stage = detail::sort_stage::test;
+        args.push_back(f.right_key);
+        args.push_back(answer);
+        call_designator(f.predicate, std::move(args));
+        return;
+    case detail::sort_stage::test:
+        break;
+    }
+    // The right element goes first only if it is strictly before the left,
+    // so equal elements keep their order.
+    bool const right_first = !is_false(answer, known_);
+    value &run = right_first ? f.right : f.left;
+    value const taken = run;
+    run = store_.cell(as_cons(taken)).cdr;
+    if (f.last.valid()) {
+        store_.set_cdr(f.last, taken);
+    } else {
+        f.merged = taken;
+    }
+    f.last = as_cons(taken);
+    if (detail::is_cons(f.left) && detail::is_cons(f.right)) {
+        sort_compare(f);
+        return;
+    }
+    value const rest = detail::is_cons(f.left) ? f.left : f.right;
+    store_.set_cdr(f.last, rest);
+    if (detail::is_cons(rest)) {
+        f.last = detail::last_cell(store_, rest);
+    }
+    sort_next(f);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_set(
+    builtin_op op, arg_list const &args) -> void {
+    bool const adjoins = op == builtin_op::adjoin;
+    if (!all_proper(args | std::views::drop(adjoins ? 1 : 0) |
+                    std::views::take(adjoins ? 1 : 2))) {
+        return;
+    }
+    auto const keys = read_walk_keys(op, args, 2);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    auto const test = choose_test(*keys);
+    if (!test) {
+        return;
+    }
+    value rest = args[0];
+    if (adjoins) {
+        auto const made = store_.cons(args[0], nil_value(known_));
+        if (!made.has_value()) {
+            complete(outcome{made.error()});
+            return;
+        }
+        rest = made.value();
+    }
+    detail::k_set f{};
+    f.op = op;
+    f.test = test->first;
+    f.negate = test->second;
+    f.key = (*keys)[detail::key_keyword].value_or(nil_value(known_));
+    f.rest = rest;
+    f.other = args[1];
+    // UNION gathers onto the front of the second list.
+    f.result = op == builtin_op::union_ ? args[1] : nil_value(known_);
+    if (push(frame{std::move(f)})) {
+        set_next(std::get<detail::k_set>(konts_[konts_.size() - 1]));
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::set_next(detail::k_set &f) -> void {
+    if (!detail::is_cons(f.rest)) {
+        walk_return(f.op == builtin_op::subsetp ? boolean_value(true, known_)
+                                                : f.result);
+        return;
+    }
+    cons_cell const visited = store_.cell(as_cons(f.rest));
+    f.element = visited.car;
+    f.rest = visited.cdr;
+    if (!is_false(f.key, known_)) {
+        f.stage = detail::set_stage::key;
+        arg_list args;
+        args.push_back(f.element);
+        call_designator(f.key, std::move(args));
+        return;
+    }
+    set_member(f, f.element);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::set_member(detail::k_set &f,
+                                                   value const &keyed) -> void {
+    f.stage = detail::set_stage::member;
+    detail::k_walk member{};
+    member.op = builtin_op::member;
+    member.function = f.test;
+    member.negate = f.negate;
+    member.key = f.key;
+    member.item = keyed;
+    member.rest = f.other;
+    member.result = nil_value(known_);
+    member.end = std::numeric_limits<int>::max();
+    if (push(frame{std::move(member)})) {
+        walk_next(std::get<detail::k_walk>(konts_[konts_.size() - 1]));
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::set_decide(detail::k_set &f, bool found)
+    -> void {
+    switch (f.op) {
+    case builtin_op::union_: {
+        if (found) {
+            break;
+        }
+        auto const made = store_.cons(f.element, f.result);
+        if (!made.has_value()) {
+            complete(outcome{made.error()});
+            return;
+        }
+        f.result = made.value();
+        break;
+    }
+    case builtin_op::intersection:
+    case builtin_op::set_difference:
+        if (found == (f.op == builtin_op::intersection) &&
+            !gather(f.result, f.last, f.element)) {
+            return;
+        }
+        break;
+    case builtin_op::subsetp:
+        if (!found) {
+            walk_return(nil_value(known_));
+            return;
+        }
+        break;
+    default: {
+        // ADJOIN: the list itself, or the item on its front.
+        if (found) {
+            walk_return(f.other);
+            return;
+        }
+        auto const made = store_.cons(f.element, f.other);
+        if (!made.has_value()) {
+            complete(outcome{made.error()});
+            return;
+        }
+        walk_return(made.value());
+        return;
+    }
+    }
+    set_next(f);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::begin_subst(arg_list const &args)
+    -> void {
+    auto const keys = read_walk_keys(builtin_op::subst, args, 3);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    auto const test = choose_test(*keys);
+    if (!test) {
+        return;
+    }
+    detail::k_subst f{};
+    f.replacement = args[0];
+    f.item = args[1];
+    f.test = test->first;
+    f.negate = test->second;
+    f.key = (*keys)[detail::key_keyword].value_or(nil_value(known_));
+    f.pending = nil_value(known_);
+    if (push(frame{std::move(f)})) {
+        subst_examine(std::get<detail::k_subst>(konts_[konts_.size() - 1]),
+                      args[2]);
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::subst_examine(
+    detail::k_subst &f, value const &subtree) -> void {
+    f.subtree = subtree;
+    arg_list args;
+    if (!is_false(f.key, known_)) {
+        f.stage = detail::subst_stage::key;
+        args.push_back(subtree);
+        call_designator(f.key, std::move(args));
+        return;
+    }
+    f.stage = detail::subst_stage::test;
+    args.push_back(f.item);
+    args.push_back(subtree);
+    call_designator(f.test, std::move(args));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::subst_decide(detail::k_subst &f,
+                                                     bool matched) -> void {
+    value replaced = matched ? f.replacement : f.subtree;
+    if (!matched && detail::is_cons(f.subtree)) {
+        // A copy whose halves are the original's until they are looked at.
+        cons_cell const original = store_.cell(as_cons(f.subtree));
+        auto const copy = store_.cons(original.car, original.cdr);
+        if (!copy.has_value()) {
+            complete(outcome{copy.error()});
+            return;
+        }
+        auto const waiting = store_.cons(copy.value(), f.pending);
+        if (!waiting.has_value()) {
+            complete(outcome{waiting.error()});
+            return;
+        }
+        f.pending = waiting.value();
+        replaced = copy.value();
+    }
+    if (!f.cell.valid()) {
+        // The whole tree: a match or an atom is the answer.
+        if (!detail::is_cons(replaced) || matched) {
+            walk_return(replaced);
+            return;
+        }
+        f.result = replaced;
+    } else if (f.in_cdr) {
+        store_.set_cdr(f.cell, replaced);
+    } else {
+        store_.set_car(f.cell, replaced);
+    }
+    subst_advance(f);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::subst_advance(detail::k_subst &f)
+    -> void {
+    if (f.cell.valid() && !f.in_cdr) {
+        f.in_cdr = true;
+        subst_examine(f, store_.cell(f.cell).cdr);
+        return;
+    }
+    if (!detail::is_cons(f.pending)) {
+        walk_return(f.result);
+        return;
+    }
+    cons_cell const waiting = store_.cell(as_cons(f.pending));
+    f.pending = waiting.cdr;
+    f.cell = as_cons(waiting.car);
+    f.in_cdr = false;
+    subst_examine(f, store_.cell(f.cell).car);
+}
+// 1edb9e79-cf1d-4f78-ad0a-021aff061d9e end
 
 } // namespace smd::cl::eval
 

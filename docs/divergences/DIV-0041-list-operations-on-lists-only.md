@@ -49,3 +49,24 @@ A test may pin any of these items.
 
 Items 1 to 3 close as the sequence library and the strings and vectors lanes land.
 Items 4 to 7 close if a program needs the SBCL behaviour.
+
+## 2026-12-24: the rest of the list library
+
+The sequence library's second step (`step-brief-language.md`, branch `cl-list-library`) adds `:count` to REMOVE and DELETE and their -IF forms, and these functions: FIND-IF-NOT, POSITION-IF-NOT, COUNT-IF-NOT, MEMBER-IF, MEMBER-IF-NOT, ASSOC-IF, ASSOC-IF-NOT, RASSOC-IF, RASSOC-IF-NOT, SOME, EVERY, NOTANY, NOTEVERY, MAPCON, NCONC, NREVERSE, DELETE, DELETE-IF, DELETE-IF-NOT, RPLACA, RPLACD, SUBSEQ, COPY-TREE, ACONS, PAIRLIS, SUBST, SORT, STABLE-SORT, UNION, INTERSECTION, SET-DIFFERENCE, ADJOIN and SUBSETP.
+
+- **Item 2 is closed.**
+  `:count` is accepted; a count of `nil` removes every match, a negative count removes none, and anything else that is not an integer signals a `type-error` naming `INTEGER`.
+  With `:from-end` the last matches are the ones removed.
+- **Item 3 is closed for the functions this step names, and stays open for the rest.**
+  SEARCH and MISMATCH are still absent, with the other sequence functions that no step has named yet, among them REMOVE-DUPLICATES, SUBSTITUTE, MERGE, FILL, REPLACE, MAP, SUBLIS, NSUBST, TREE-EQUAL and the N- forms of the set functions.
+  A call to one is a call to an undefined function.
+- **Item 1 now covers the new functions too.**
+  SOME, EVERY, NOTANY, NOTEVERY, SUBSEQ, SORT, STABLE-SORT, DELETE and their relatives take lists, and anything else signals a `type-error` naming `LIST`.
+- **Item 6 gains one case.**
+  PAIRLIS given lists of different lengths is a plain error, which no handler can see; SBCL signals a `simple-error`.
+  The machine signals a `type-error` for a builtin's failure only when one argument's type is at fault, and here neither list is.
+- **Item 7's remark about RPLACD is out of date.**
+  `cl` now has RPLACA, RPLACD and NCONC, so a program can build a circular list directly; it is still not detected.
+- **DELETE always copies.**
+  ANSI lets DELETE reuse its argument's cells, and `cl` makes a fresh list as REMOVE does.
+  This is not a divergence, since no program may depend on the reuse, but a program that inspects the argument afterwards sees it unchanged, where SBCL may have changed it.

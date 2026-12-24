@@ -548,6 +548,69 @@ The names themselves do cost something, because interning one scans every name a
 Every compile-time test program installs them again, and five existing checks passed GCC's default budget of 33554432 operations, so =src/smd/cl/CMakeLists.txt= raises =-fconstexpr-ops-limit= to four times that rather than move them to run time.
 Lists are the only sequences: a string given to these operations is a =type-error=, and DIV-0041 records that and the operations left for later.
 
+** The rest of the list library: sorting, sets and trees on the machine
+:PROPERTIES:
+:CUSTOM_ID: b56cc2d3-4825-4c7e-b857-ecb2393bc35a
+:END:
+
+The list library's second step adds thirty-three functions and =:count=, and keeps lists the only sequence.
+Most of them are variations the walk frame already had room for.
+The -IF-NOT forms, MEMBER-IF, ASSOC-IF and RASSOC-IF with their -IF-NOT forms, and DELETE with its -IF forms each share the behaviour of an operation the frame already ran, with the predicate's answer negated where the name says so.
+SOME, EVERY, NOTANY and NOTEVERY walk their lists in step as MAPCAR does, and stop at the first answer that settles them; MAPCON is MAPLIST joined as MAPCAN joins.
+=:count= on REMOVE and DELETE stops dropping matches once the count is spent.
+With =:from-end= as well, the walk visits a reversed copy of the whole list and gathers the kept elements onto the front of its result, so the last matches are the ones dropped and the result is still in order.
+
+The functions that call nothing of the program's are ordinary builtins: NCONC, NREVERSE, RPLACA, RPLACD, SUBSEQ, COPY-TREE, ACONS and PAIRLIS.
+COPY-TREE copies breadth first without a stack.
+Each new cell starts as a copy of an original cell, so its halves still point into the original, and the cells the copy makes are numbered consecutively in the heap.
+A scan along those cells replaces each half that is a cons with a fresh copy of it, and the scan reaches that copy in its turn; nothing else makes a cell while the scan runs, so the cells from the root to the newest are exactly the ones still to fix.
+
+The three functions left need a frame of their own, because each calls the program's functions in a pattern the element-at-a-time walk cannot express.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::3ec7e868-aefd-4d8b-a3b1-e6db8c143382]] :lines 2- :src cpp :end "3ec7e868-aefd-4d8b-a3b1-e6db8c143382 end"
+
+SORT and STABLE-SORT are one bottom-up merge sort, in =detail::k_sort=.
+Each pass cuts the list into runs of a given width, merges neighbouring runs into runs twice as long, and the passes stop when one run holds the whole list.
+A merge compares the first elements of its two runs with one call to the predicate, after one call to the key for each if there is a key, and each call is a machine state like any other, so a predicate can signal or throw out of the sort.
+The winning cell moves onto the end of the pass's output.
+The cells moved are the argument's own, so the sort makes no cell and its only working storage is the frame: there is no capacity for it to run out of.
+A tie keeps the left element first, so the sort is stable and STABLE-SORT is the same function.
+
+UNION, INTERSECTION, SET-DIFFERENCE, SUBSETP and ADJOIN share =detail::k_set=.
+For each element of the first list the frame calls the key, then pushes a MEMBER walk over the second list with the key as the item and the operation's own test and key, and acts on what the walk returns.
+So the two lists are compared by the walk that MEMBER already uses, and a throw from the test leaves both frames by their ordinary pass-through.
+ADJOIN is the case of a first list of one element, and it applies the key to its item as ANSI says it does.
+ANSI leaves the order of these results to the implementation; UNION puts the elements it adds on the front of the second list, and INTERSECTION and SET-DIFFERENCE keep the order of the first.
+
+SUBST, in =detail::k_subst=, copies each cons that does not match and replaces each subtree that does.
+A copy keeps the original's halves until the frame has tested them, and the copies still to look inside wait on a list the frame keeps in the heap, so the walk needs no stack and never looks inside a subtree that matched.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::1edb9e79-cf1d-4f78-ad0a-021aff061d9e]] :lines 2- :src cpp :end "1edb9e79-cf1d-4f78-ad0a-021aff061d9e end"
+
+ANSI lets the destructive functions reuse their argument's cells or not.
+NCONC, RPLACA and RPLACD must change their argument, since that is what they are for.
+NREVERSE turns each cell's cdr around, and SORT moves the cells it is given, so neither makes a cell.
+DELETE and its -IF forms always copy, exactly as REMOVE does: reuse would save cells but no program can depend on it, and sharing REMOVE's walk keeps one code path.
+
+Every builtin's name is still interned before a program is read, and this step takes their number from 82 to 115.
+Three remedies were measured, each as the smallest =-fconstexpr-ops-limit= under which a program that does nothing but install the builtins compiles.
+
+| Installing the builtins | Compile-time operations |
+|-------------------------+------------------------|
+| 82 names, each interned with two searches, before this step | about 3.27M |
+| 115 names, each interned with one search | about 3.27M |
+| 115 names appended without a search | about 0.30M |
+| none: a table holding one name, the floor | about 0.04M |
+
+Interning used to search the table twice, once in =intern_checked= and again in =intern=, and =symbol_table::intern_absent= removes the second search for every caller, the reader included.
+The builtins' names are distinct from each other and from the three names interned before them, which a test checks, so on a table that holds only those three each name is appended without any search, and the cost becomes linear.
+A table that already holds other names still installs by searching.
+Installing on first lookup instead would save at most the last 0.26M, and it would break decision D12: a builtin lives in a function slot like any definition, and a DEFMACRO that clears a builtin's slot would need a mark to stop the builtin coming back.
+
+The symbol tables the driver and the unit tests use grow from 128 entries and 1,024 characters to 192 and 1,536; the wide-program driver tests, which intern fifty parameters of their own, use 256 and 2,048.
+The 131 new conformance cases compile in 17 slices of 8, and the largest slice peaks at 2.24 GB under Asan, well inside the 4 GB target.
+The driver test, the heaviest single compile, peaks at 9.0 GB.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
