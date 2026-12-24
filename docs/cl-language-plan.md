@@ -302,7 +302,8 @@ A lane's brief names its files.
 
 Conditions and restarts are complete.
 The sequence library's two list steps are implemented; strings and vectors as sequences wait for their carriers.
-Strings and characters come next, briefed in `step-brief-language.md`.
+The first step of strings and characters, executable characters and strings, is implemented.
+Its second step, the sequence functions on strings, is briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

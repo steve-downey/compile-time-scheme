@@ -1,32 +1,37 @@
-# Language lane: strings and characters, step one: executable characters and strings
+# Language lane: strings and characters, step two: the sequence functions on strings
 
-Start from `main` in a new worktree, branch `cl-strings`, after the rest of the list library merges.
+Start in a new worktree, branch `cl-string-sequences`, on top of `cl-strings`, executable characters and strings.
+Its pull request stacks on that one's and retargets to `main` when it merges.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-The reader has read `#\a` and `"text"` since R3, and the evaluator has carried them as values since R5: `value_character` holds one `char`, and `value_string` is a run of characters in the heap's string pool.
-Nothing but EQUAL does anything with them.
-This step makes them executable, on the representation they have, and decides what that representation must become.
+The list steps built the sequence functions on lists only, and DIV-0041 item 1 records that a string given to one is a `type-error` naming `LIST`.
+The first strings step made strings executable, and LENGTH and COPY-SEQ already take them.
+This step makes a string a sequence to the rest of the library.
 
-Add:
+Extend to strings, with the same keywords they take on lists:
 
-- the type predicates CHARACTERP and STRINGP, and STRING-designator conversion with STRING;
-- CHAR-CODE, CODE-CHAR, CHAR-UPCASE, CHAR-DOWNCASE, UPPER-CASE-P, LOWER-CASE-P, ALPHA-CHAR-P, DIGIT-CHAR-P and ALPHANUMERICP;
-- CHAR=, CHAR/=, CHAR<, CHAR>, CHAR<=, CHAR>= and their case-insensitive forms CHAR-EQUAL and its relatives, each taking one or more characters;
-- CHAR and SCHAR on strings, and LENGTH of a string;
-- STRING=, STRING/=, STRING<, STRING>, STRING<=, STRING>= and STRING-EQUAL with its relatives, with `:start1`, `:end1`, `:start2` and `:end2`, returning a mismatch index where ANSI says so;
-- MAKE-STRING, COPY-SEQ of a string, STRING-UPCASE, STRING-DOWNCASE and STRING-CAPITALIZE, with `:start` and `:end`;
-- EQL on characters, which compares them by code.
+- FIND, POSITION and COUNT, and their -IF and -IF-NOT forms;
+- REMOVE and DELETE, and their -IF and -IF-NOT forms, returning a string, with `:count`;
+- REDUCE, SOME, EVERY, NOTANY and NOTEVERY;
+- REVERSE, NREVERSE and SUBSEQ, returning a string.
 
-A string argument that is not a string signals a `type-error` naming `STRING`; a character argument that is not one names `CHARACTER`.
+Add, for lists and strings both:
+
+- ELT;
+- SEARCH and MISMATCH, with `:test`, `:test-not`, `:key`, `:from-end` and the four bounds;
+- CONCATENATE with a result type of `string` or `list`;
+- STRING-TRIM, STRING-LEFT-TRIM and STRING-RIGHT-TRIM, whose character bag may be a list or a string.
+
+A sequence argument that is neither a list nor a string signals a `type-error` naming `SEQUENCE`.
 
 Demonstrate red before implementation; check semantic results against SBCL.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- `src/smd/cl/eval/value.hpp`, `builtin.hpp`, `machine.hpp`, `heap.hpp` and their tests
+- `src/smd/cl/eval/text.hpp`, `builtin.hpp`, `machine.hpp`, `heap.hpp` and their tests
 - `src/smd/cl/conformance/` corpus, corpus test, corpus slices in `CMakeLists.txt`, differential, driver and driver test
 - `docs/compiler_architecture.org`, `docs/divergences/`, `checklist.md`, `docs/cl-language-plan.md`, this brief
 
@@ -35,30 +40,32 @@ Make additional required file scope concrete before editing it.
 
 ## Satisfied dependencies
 
-The rest of the list library: architecture custom ID `b56cc2d3-4825-4c7e-b857-ecb2393bc35a`.
+Executable characters and strings: architecture custom ID in `docs/compiler_architecture.org`, section "Characters and strings become executable".
 Source anchors for that step's eventual post:
 
-- The sort, set and SUBST frames: `eval/machine.hpp`, `3ec7e868-aefd-4d8b-a3b1-e6db8c143382`.
-- Their definitions: `eval/machine.hpp`, `1edb9e79-cf1d-4f78-ad0a-021aff061d9e`.
-- The walk frame, now with `:count`: `eval/machine.hpp`, `5acd5a4f-00b4-4dc8-aaad-487611696802`.
-- The list operations that call nothing, NCONC through PAIRLIS and COPY-TREE's scan: `eval/builtin.hpp`, `bf37e5a5-9c27-4beb-90e2-d56317f2754e`.
+- The repertoire: `eval/text.hpp`, `ff3c3aac-5fa6-4288-8b69-15d1e201a5aa`.
+- The six comparisons and `compare_text`: `eval/text.hpp`, `27ae2ce5-2800-41f8-b660-fc12495d3bf2`.
+- The case conversions: `eval/text.hpp`, `80f68aa4-2e9a-459c-99bf-8857a2d0c767`.
+- The character builtins that need no machine: `eval/builtin.hpp`, `b7287297-13b5-4a8b-890e-4662aed306aa`.
+- String designators, keyword bounds and the string builtins on the machine: `eval/machine.hpp`, `b2972979-fc8c-4837-aee0-b436a39fcfe4`.
 
-DIV-0041 records what the list steps left out; item 1, lists as the only sequences, stays open until strings and vectors are sequences, which is not this step.
+DIV-0041 records what the list steps left out, and DIV-0042 what the first strings step left out.
+This step closes DIV-0041 item 1 for strings; vectors stay out until they have a carrier.
 
 ## Design obligations
 
-Decide the character repertoire.
-`value_character` holds a `char`; say whether `cl` stays with the 8-bit codes it can read, or widens the type, and what CHAR-CODE-LIMIT is.
-Case conversion and the predicates must agree with SBCL on the repertoire chosen.
+Decide how the walk frame visits a string.
+Its cursor is a list cell today; a string needs an index, and the frame must not grow a second copy of each walk.
+Say whether the cursor becomes a sum of the two, or a string is walked by position through one interface both satisfy.
 
-Decide string identity and mutation.
-Two string literals with the same text are distinct objects in ANSI, and a string made by MAKE-STRING or COPY-SEQ is fresh.
-The string pool is append-only today; say whether a string's characters can change in place, and if they cannot, record SETF of CHAR as a divergence that a test may pin, since `cl` has no SETF yet.
-A string is not a value parameterised on its capacity (decision D14); its storage is the heap's.
+A function that returns a sequence returns one of its argument's type.
+REMOVE on a string gathers characters, not cells; say where they are gathered, given that the string pool is append-only and a string's characters must be contiguous.
+NREVERSE and DELETE may make a fresh string, as DELETE already copies a list.
+
+SETF is still absent, so no step can change a string in place; say whether this step needs a way to, and if not, leave DIV-0042 item 2 open.
 
 Each new builtin's name is interned when the builtins are installed.
-The list steps took the symbol tables to 192 entries and 1,536 characters and made installation linear on a fresh table; this step adds about forty names.
-Say whether the tables grow again, and measure the largest corpus slice's peak memory against `main`; keep every slice under about 4 GB.
+The first strings step took the symbol tables to 256 entries and 2,048 characters for 158 names; say whether the tables grow again, and measure the largest corpus slice's peak memory against `main`; keep every slice under about 4 GB.
 
 Record each deliberate limit as a divergence that a test may pin.
 

@@ -70,3 +70,10 @@ The sequence library's second step (`step-brief-language.md`, branch `cl-list-li
 - **DELETE always copies.**
   ANSI lets DELETE reuse its argument's cells, and `cl` makes a fresh list as REMOVE does.
   This is not a divergence, since no program may depend on the reuse, but a program that inspects the argument afterwards sees it unchanged, where SBCL may have changed it.
+
+## 2026-12-24: LENGTH and COPY-SEQ take strings
+
+The first step of the strings and characters lane (`step-brief-language.md`, branch `cl-strings`) makes LENGTH accept a string, and adds COPY-SEQ, which takes a list or a string.
+Anything else given to either signals a `type-error` naming `SEQUENCE`, where LENGTH used to name `LIST`.
+Item 1 stays open for every other function this record lists: FIND, POSITION, COUNT, REMOVE and the rest still take lists only.
+DIV-0042 records what the strings lane leaves out.

@@ -259,7 +259,7 @@ constexpr auto initialized_terms(std::string_view marker, int count)
 constexpr auto wide_program_yields(std::string_view source, int expected)
     -> bool {
     auto const report =
-        evaluate_program<smd::cl::eval::limits{}, 192, 64, 96, 64, 256, 2048>(
+        evaluate_program<smd::cl::eval::limits{}, 192, 64, 96, 64, 320, 2560>(
             source);
     return report.how.is_value() &&
            report.how.as_value() ==
@@ -288,11 +288,11 @@ constexpr auto ordinary_lambda_capacity_overflows_are_diagnosed() -> bool {
     auto const too_many_parameters =
         "(lambda (" + numbered_terms("p", 65) + ") 0)";
     auto const parameters =
-        evaluate_program<smd::cl::eval::limits{}, 192, 80, 96, 80, 256, 2048>(
+        evaluate_program<smd::cl::eval::limits{}, 192, 80, 96, 80, 320, 2560>(
             too_many_parameters);
     auto const too_many_arguments = "(+" + numbered_terms("", 65) + ")";
     auto const arguments =
-        evaluate_program<smd::cl::eval::limits{}, 192, 80, 96, 80, 256, 2048>(
+        evaluate_program<smd::cl::eval::limits{}, 192, 80, 96, 80, 320, 2560>(
             too_many_arguments);
     return parameters.how.is_error() &&
            parameters.how.as_error().message ==
@@ -465,7 +465,7 @@ constexpr auto top_level_expansions_are_processed_in_order() -> bool {
 }
 
 constexpr auto elaboration_alone_runs_no_macro_definition() -> bool {
-    using table = smd::cl::eval::symbol_table<192, 1536>;
+    using table = smd::cl::eval::symbol_table<256, 2048>;
     table symbols;
     smd::cl::core::core_tree<192, 8> program;
     return smd::cl::eval::install_builtins(symbols).has_value() &&

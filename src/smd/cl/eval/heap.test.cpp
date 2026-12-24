@@ -103,6 +103,30 @@ constexpr auto strings_own_their_characters() -> bool {
            store.string(std::get<value_string>(second.value()).ref) == "cde";
 }
 
+// Any sized run of characters makes a string, such as a view that converts
+// the characters it reads.
+constexpr auto a_range_of_characters_makes_a_string() -> bool {
+    store_type store;
+    auto const made = store.make_string(
+        std::views::repeat('z', 3) |
+        std::views::transform([](char c) { return static_cast<char>(c - 1); }));
+    return made.has_value() &&
+           store.string(std::get<value_string>(made.value()).ref) == "yyy";
+}
+
+// A string's identity is its place in the pool, so two empty strings made
+// one after the other must not share a place.
+constexpr auto empty_strings_are_distinct() -> bool {
+    store_type store;
+    auto const first = store.make_string("");
+    auto const second = store.make_string("");
+    if (!first.has_value() || !second.has_value()) {
+        return false;
+    }
+    return first.value() != second.value() &&
+           store.string(std::get<value_string>(first.value()).ref).empty();
+}
+
 constexpr auto closures_remember_node_and_environment() -> bool {
     store_type store;
     auto const made = store.make_closure(9, number(3));
@@ -126,9 +150,13 @@ constexpr auto a_full_heap_is_diagnosed() -> bool {
 
 constexpr auto a_full_string_pool_is_diagnosed() -> bool {
     heap<1, 3, 1> store;
+    heap<1, 3, 1> empties;
     return store.make_string("abc").has_value() &&
            !store.make_string("d").has_value() &&
-           !heap<1, 3, 1>{}.make_string("abcd").has_value();
+           !heap<1, 3, 1>{}.make_string("abcd").has_value() &&
+           empties.make_string("").has_value() &&
+           empties.make_string("ab").has_value() &&
+           !empties.make_string("").has_value();
 }
 
 constexpr auto too_many_closures_is_diagnosed() -> bool {
@@ -144,6 +172,8 @@ static_assert(a_non_cons_is_an_empty_range());
 static_assert(a_dotted_list_drops_its_tail());
 static_assert(cons_returns_a_handle_to_what_it_stored());
 static_assert(strings_own_their_characters());
+static_assert(a_range_of_characters_makes_a_string());
+static_assert(empty_strings_are_distinct());
 static_assert(closures_remember_node_and_environment());
 static_assert(a_full_heap_is_diagnosed());
 static_assert(a_full_string_pool_is_diagnosed());
@@ -160,6 +190,8 @@ TEST_CASE("HeapTest - ListViewContract") {
 TEST_CASE("HeapTest - Allocation") {
     CHECK(cons_returns_a_handle_to_what_it_stored());
     CHECK(strings_own_their_characters());
+    CHECK(a_range_of_characters_makes_a_string());
+    CHECK(empty_strings_are_distinct());
     CHECK(closures_remember_node_and_environment());
 }
 

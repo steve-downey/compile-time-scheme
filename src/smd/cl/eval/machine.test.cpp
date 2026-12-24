@@ -47,7 +47,7 @@ constexpr int datum_list = 12;
 constexpr int core_nodes = 128;
 constexpr int core_children = 8;
 
-using table_type = symbol_table<192, 1536>;
+using table_type = symbol_table<256, 2048>;
 using form_type = datum_tree<datum_nodes, datum_list>;
 using program_type = core_tree<core_nodes, core_children>;
 
@@ -714,6 +714,27 @@ static_assert(a_sort_moves_cells());
 static_assert(a_set_operation_calls_through_the_machine());
 static_assert(subst_skips_a_match());
 static_assert(a_count_limits_what_is_removed());
+
+namespace {
+// STRING= and its relatives read string designators and keyword bounds on
+// the machine, which knows a symbol's name; a true comparison other than
+// equality returns an index into the first string.
+constexpr auto strings_compare_on_the_machine() -> bool {
+    return yields("(if (string= 'abc \"xABCx\" :start2 1 :end2 4) 1 0)", 1) &&
+           yields("(string< \"xxabc\" \"abe\" :start1 2)", 4) &&
+           yields("(string-not-equal \"abc\" \"ABE\")", 2) &&
+           yields("(length (string-capitalize \"ab cd\" :start 3))", 5) &&
+           yields("(char-code (char (string-upcase \"abc\" :end 2) 1))", 66) &&
+           yields("(char-code (char (make-string 2 :initial-element #\\z) 1))",
+                  122);
+}
+} // namespace
+
+static_assert(strings_compare_on_the_machine());
+
+TEST_CASE("MachineTest - CharactersAndStrings") {
+    CHECK(strings_compare_on_the_machine());
+}
 
 TEST_CASE("MachineTest - ListLibrary") {
     CHECK(a_sort_moves_cells());
