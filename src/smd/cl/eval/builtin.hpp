@@ -110,6 +110,7 @@ enum class builtin_op : unsigned char {
     copy_tree,         ///< `(copy-tree tree)`
     acons,             ///< `(acons key datum alist)`
     pairlis,           ///< `(pairlis keys data [alist])`
+    elt,               ///< `(elt sequence index)`
     characterp,        ///< `(characterp object)`
     stringp,           ///< `(stringp object)`
     string,            ///< `(string designator)`; reads a symbol's name.
@@ -153,6 +154,10 @@ enum class builtin_op : unsigned char {
     string_upcase,       ///< `(string-upcase designator &key start end)`
     string_downcase,     ///< `(string-downcase designator &key start end)`
     string_capitalize,   ///< `(string-capitalize designator &key start end)`
+    concatenate,         ///< `(concatenate result-type sequence...)`
+    string_trim,         ///< `(string-trim bag designator)`
+    string_left_trim,    ///< `(string-left-trim bag designator)`
+    string_right_trim,   ///< `(string-right-trim bag designator)`
     member,              ///< `(member item list &key test test-not key)`
     assoc,               ///< `(assoc item alist &key test test-not key)`
     rassoc,              ///< `(rassoc item alist &key test test-not key)`
@@ -195,7 +200,9 @@ enum class builtin_op : unsigned char {
     set_difference,      ///< `(set-difference list list &key ...)`
     subsetp,             ///< `(subsetp list list &key ...)`
     adjoin,              ///< `(adjoin item list &key test test-not key)`
-    subst                ///< `(subst new old tree &key test test-not key)`
+    subst,               ///< `(subst new old tree &key test test-not key)`
+    search,              ///< `(search sequence sequence &key ...)`
+    mismatch             ///< `(mismatch sequence sequence &key ...)`
 };
 
 /// Returns true if @p op walks a list and calls a function the program
@@ -258,12 +265,41 @@ enum class builtin_op : unsigned char {
     return static_cast<text_case>(offset);
 }
 
-/// Returns true if @p op reads a string designator or keyword arguments,
-/// which need the symbol table's names, so that the machine runs it.
+/// Returns which ends STRING-TRIM, STRING-LEFT-TRIM or STRING-RIGHT-TRIM
+/// trims, as a pair of left and right, if @p op is one of them.
+[[nodiscard]] constexpr auto trimmed_ends_of(builtin_op op)
+    -> std::optional<std::pair<bool, bool>> {
+    switch (op) {
+    case builtin_op::string_trim:
+        return std::pair{true, true};
+    case builtin_op::string_left_trim:
+        return std::pair{true, false};
+    case builtin_op::string_right_trim:
+        return std::pair{false, true};
+    default:
+        return std::nullopt;
+    }
+}
+
+/// Returns true if @p op reads a string designator, a type name or keyword
+/// arguments, which need the symbol table's names, so that the machine runs
+/// it.
 [[nodiscard]] constexpr auto reads_names(builtin_op op) -> bool {
     return op == builtin_op::string || op == builtin_op::make_string ||
-           string_order_of(op).has_value() ||
-           case_conversion_of(op).has_value();
+           op == builtin_op::concatenate || string_order_of(op).has_value() ||
+           case_conversion_of(op).has_value() ||
+           trimmed_ends_of(op).has_value();
+}
+
+/// Returns true if @p op is a sequence function that the machine runs on
+/// a list or a string alike, by walking a list of the string's characters.
+/// The list functions proper, such as MEMBER, MAPCAR and SORT, take lists
+/// only.
+[[nodiscard]] constexpr auto takes_strings(builtin_op op) -> bool {
+    return (static_cast<int>(op) >= static_cast<int>(builtin_op::some) &&
+            static_cast<int>(op) <=
+                static_cast<int>(builtin_op::delete_if_not)) ||
+           op == builtin_op::search || op == builtin_op::mismatch;
 }
 
 [[nodiscard]] constexpr auto slot_read_by(builtin_op op)
@@ -300,6 +336,10 @@ struct builtin_arity {
     case builtin_op::nthcdr:
     case builtin_op::rplaca:
     case builtin_op::rplacd:
+    case builtin_op::elt:
+    case builtin_op::string_trim:
+    case builtin_op::string_left_trim:
+    case builtin_op::string_right_trim:
     case builtin_op::handler_bind:
     case builtin_op::restart_bind:
         return {2, 2};
@@ -325,6 +365,7 @@ struct builtin_arity {
     case builtin_op::schar:
         return {2, 2};
     case builtin_op::make_string:
+    case builtin_op::concatenate:
     case builtin_op::string_upcase:
     case builtin_op::string_downcase:
     case builtin_op::string_capitalize:
@@ -401,7 +442,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 158> builtins{{
+inline constexpr std::array<builtin_entry, 165> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -471,6 +512,7 @@ inline constexpr std::array<builtin_entry, 158> builtins{{
     {"RPLACA", builtin_op::rplaca},
     {"RPLACD", builtin_op::rplacd},
     {"SUBSEQ", builtin_op::subseq},
+    {"ELT", builtin_op::elt},
     {"COPY-TREE", builtin_op::copy_tree},
     {"ACONS", builtin_op::acons},
     {"PAIRLIS", builtin_op::pairlis},
@@ -517,6 +559,10 @@ inline constexpr std::array<builtin_entry, 158> builtins{{
     {"STRING-UPCASE", builtin_op::string_upcase},
     {"STRING-DOWNCASE", builtin_op::string_downcase},
     {"STRING-CAPITALIZE", builtin_op::string_capitalize},
+    {"CONCATENATE", builtin_op::concatenate},
+    {"STRING-TRIM", builtin_op::string_trim},
+    {"STRING-LEFT-TRIM", builtin_op::string_left_trim},
+    {"STRING-RIGHT-TRIM", builtin_op::string_right_trim},
     {"MEMBER", builtin_op::member},
     {"ASSOC", builtin_op::assoc},
     {"RASSOC", builtin_op::rassoc},
@@ -560,6 +606,8 @@ inline constexpr std::array<builtin_entry, 158> builtins{{
     {"SUBSETP", builtin_op::subsetp},
     {"ADJOIN", builtin_op::adjoin},
     {"SUBST", builtin_op::subst},
+    {"SEARCH", builtin_op::search},
+    {"MISMATCH", builtin_op::mismatch},
 }};
 
 /// The characters every builtin's name takes in a symbol table's pool.
@@ -955,13 +1003,39 @@ template <class Heap>
     return root.value();
 }
 
+/// Returns the number of elements of @p sequence: a string's characters,
+/// or a list's cells.
+template <class Heap>
+[[nodiscard]] constexpr auto sequence_length(Heap const &store,
+                                             value const &sequence) -> int {
+    if (auto const *text = std::get_if<value_string>(&sequence)) {
+        return text->ref.length;
+    }
+    return list_end(store, sequence).cells;
+}
+
+/// Returns true if @p v is a list or a string, the two sequences there are.
+[[nodiscard]] constexpr auto is_sequence(value const &v, standard_symbols known)
+    -> bool {
+    return is_false(v, known) || is_cons(v) ||
+           std::holds_alternative<value_string>(v);
+}
+
+/// Makes a string of the characters of @p text in reverse order.
+template <class Heap>
+[[nodiscard]] constexpr auto reversed_string(Heap &store, value_string text)
+    -> outcome {
+    return to_outcome(
+        store.make_string(store.string(text.ref) | std::views::reverse));
+}
+
 /// SUBSEQ's bounds on @p args, when they are good: the start, and the end,
-/// which defaults to the length of the list.
+/// which defaults to the length of the sequence.
 template <class Heap, class Args>
 [[nodiscard]] constexpr auto subseq_bounds(Heap const &store, Args const &args,
                                            standard_symbols known)
     -> std::optional<std::pair<int, int>> {
-    int const length = list_end(store, args[0]).cells;
+    int const length = sequence_length(store, args[0]);
     auto const start = as_index(args[1]);
     bool const to_end = args.size() < 3 || is_false(args[2], known);
     auto const end = to_end ? std::optional<int>{length} : as_index(args[2]);
@@ -1026,6 +1100,10 @@ template <class Heap, class Args>
                                      args[args.size() - 1], known));
     case builtin_op::copy_list:
     case builtin_op::reverse: {
+        auto const *text = std::get_if<value_string>(&args[0]);
+        if (op == builtin_op::reverse && text != nullptr) {
+            return reversed_string(store, *text);
+        }
         if (!is_false(args[0], known) && !is_cons(args[0])) {
             return foundation::parse_error{{}, "argument must be a list"};
         }
@@ -1075,6 +1153,10 @@ template <class Heap, class Args>
                 .head};
     }
     case builtin_op::nreverse:
+        // A string cannot yet change, so NREVERSE makes a fresh one.
+        if (auto const *text = std::get_if<value_string>(&args[0])) {
+            return reversed_string(store, *text);
+        }
         if (!is_false(args[0], known) && !is_cons(args[0])) {
             return foundation::parse_error{{}, "argument must be a list"};
         }
@@ -1097,19 +1179,38 @@ template <class Heap, class Args>
         return outcome{args[0]};
     }
     case builtin_op::subseq: {
-        if (!is_false(args[0], known) && !is_cons(args[0])) {
-            return foundation::parse_error{{}, "argument must be a list"};
+        if (!is_sequence(args[0], known)) {
+            return foundation::parse_error{{}, "argument must be a sequence"};
         }
         auto const bounds = subseq_bounds(store, args, known);
         if (!bounds) {
             return foundation::parse_error{{}, "bounding index out of range"};
         }
         auto const [start, end] = *bounds;
+        if (auto const *text = std::get_if<value_string>(&args[0])) {
+            return to_outcome(store.make_string(
+                store.string(text->ref).substr(start, end - start)));
+        }
         return to_outcome(
             build_list(store,
                        store.list(follow_cdrs(store, args[0], start).tail) |
                            std::views::take(end - start),
                        nil_value(known), known));
+    }
+    case builtin_op::elt: {
+        if (!is_sequence(args[0], known)) {
+            return foundation::parse_error{{}, "argument must be a sequence"};
+        }
+        auto const index = as_index(args[1]);
+        if (!index || *index >= sequence_length(store, args[0])) {
+            return foundation::parse_error{{}, "sequence index out of range"};
+        }
+        if (auto const *text = std::get_if<value_string>(&args[0])) {
+            return outcome{
+                value{value_character{store.string(text->ref)[*index]}}};
+        }
+        return outcome{
+            store.cell(as_cons(follow_cdrs(store, args[0], *index).tail)).car};
     }
     case builtin_op::copy_tree:
         return to_outcome(copy_tree(store, args[0]));
@@ -1606,8 +1707,6 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
     case builtin_op::rest:
     case builtin_op::last:
     case builtin_op::copy_list:
-    case builtin_op::reverse:
-    case builtin_op::nreverse:
         if (is_list(args[0])) {
             if (op == builtin_op::last && args.size() > 1 &&
                 !detail::as_index(args[1])) {
@@ -1648,16 +1747,27 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
             return std::nullopt;
         }
         return type_failure{args[0], "CONS"};
+    case builtin_op::reverse:
+    case builtin_op::nreverse:
+        if (detail::is_sequence(args[0], known)) {
+            return std::nullopt;
+        }
+        return type_failure{args[0], "SEQUENCE"};
+    case builtin_op::elt:
+        if (!detail::is_sequence(args[0], known)) {
+            return type_failure{args[0], "SEQUENCE"};
+        }
+        return type_failure{args[1], "INTEGER"};
     case builtin_op::subseq: {
-        if (!is_list(args[0])) {
-            return type_failure{args[0], "LIST"};
+        if (!detail::is_sequence(args[0], known)) {
+            return type_failure{args[0], "SEQUENCE"};
         }
         if (detail::subseq_bounds(store, args, known)) {
             return std::nullopt;
         }
         // A start that is no index, or is past the length, is the one at
         // fault; otherwise the end is.
-        int const length = detail::list_end(store, args[0]).cells;
+        int const length = detail::sequence_length(store, args[0]);
         auto const start = detail::as_index(args[1]);
         if (!start || *start > length) {
             return type_failure{args[1], "INTEGER"};
@@ -1666,7 +1776,7 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
     }
     case builtin_op::length:
     case builtin_op::copy_seq:
-        if (is_list(args[0]) || std::holds_alternative<value_string>(args[0])) {
+        if (detail::is_sequence(args[0], known)) {
             return std::nullopt;
         }
         return type_failure{args[0], "SEQUENCE"};

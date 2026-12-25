@@ -24,6 +24,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <variant>
 
@@ -275,6 +276,7 @@ struct k_walk {
     bool negate = false;   ///< `:test-not`, or REMOVE-IF-NOT.
     bool backward = false; ///< Visiting a reversed copy, for `:from-end`.
     bool seeded = false;   ///< REDUCE: @c result holds a value.
+    bool spells = false;   ///< REMOVE of a string: a string of what it keeps.
     value function{};      ///< The test, predicate, or function applied.
     value key{};           ///< The key function, or `nil` for none.
     value item{};          ///< The item sought; MAPC and MAPL's answer.
@@ -375,6 +377,45 @@ struct k_subst {
 };
 // 3ec7e868-aefd-4d8b-a3b1-e6db8c143382 end
 
+// f7088afc-fae0-407d-af63-54fb4b1584bf
+/// What SEARCH or MISMATCH is waiting for from the call it made.
+enum class match_stage : unsigned char {
+    left_key,  ///< The key of the first sequence's element.
+    right_key, ///< The key of the second sequence's element.
+    test       ///< Whether the two elements match.
+};
+
+/// SEARCH or MISMATCH, in progress: two sequences compared element by
+/// element.
+///
+/// Each sequence is a fresh list of just the elements within its bounds by
+/// the time the frame starts, whether it was a list or a string. MISMATCH
+/// compares the two once: from the front, or for `:from-end` from the back,
+/// over lists made in reverse. SEARCH compares the first with the second
+/// at one offset after another, rising, or for `:from-end` falling, and
+/// stops at the first offset where the whole of the first matches. Each
+/// key and test call is a machine state of its own, as in a walk.
+struct k_match {
+    builtin_op op{};        ///< SEARCH or MISMATCH.
+    match_stage stage{};    ///< What the pending call answers.
+    bool negate = false;    ///< `:test-not`.
+    bool from_end = false;  ///< `:from-end`.
+    value test{};           ///< The test.
+    value key{};            ///< The key function, or `nil` for none.
+    value first{};          ///< The first sequence's bounded elements.
+    value second{};         ///< The second sequence's bounded elements.
+    value left{};           ///< What of the first is still to compare.
+    value right{};          ///< What of the second is still to compare.
+    value left_key{};       ///< The key of the left element.
+    int matched = 0;        ///< How many elements have matched so far.
+    int candidate = 0;      ///< SEARCH: the offset compared at.
+    int last_candidate = 0; ///< SEARCH: the greatest offset there is.
+    int start1 = 0;         ///< Where the first sequence's bounds start.
+    int end1 = 0;           ///< Where the first sequence's bounds end.
+    int start2 = 0;         ///< Where the second sequence's bounds start.
+};
+// f7088afc-fae0-407d-af63-54fb4b1584bf end
+
 } // namespace detail
 
 // 0b7a5e42-9d3c-4b19-83f4-6e5c2a1b7d04
@@ -451,7 +492,7 @@ class machine {
                      detail::k_catch_tag, detail::k_catch, detail::k_tagbody,
                      detail::k_handlers, detail::k_signal, detail::k_restarts,
                      detail::k_equal, detail::k_walk, detail::k_sort,
-                     detail::k_set, detail::k_subst>;
+                     detail::k_set, detail::k_subst, detail::k_match>;
     using arg_list = foundation::static_vector<value, Limits.call_args + 1>;
 
     struct invocation {
@@ -642,6 +683,40 @@ class machine {
     /// conversions.
     constexpr auto apply_text(builtin_op op, arg_list const &args) -> void;
 
+    /// CONCATENATE: joins the sequences after the result type in @p args.
+    constexpr auto apply_concatenate(arg_list const &args) -> void;
+
+    /// STRING-TRIM and its relatives: trims the ends @p ends names, left and
+    /// right, of the string designator in @p args.
+    constexpr auto apply_trim(std::pair<bool, bool> ends, arg_list const &args)
+        -> void;
+
+    /// Returns @p args with each string among the @p count arguments from
+    /// @p first spelled as a fresh list of its characters, so that a list
+    /// walk can visit a string as it does a list.
+    [[nodiscard]] constexpr auto spell_strings(arg_list const &args, int first,
+                                               int count)
+        -> foundation::result<arg_list>;
+
+    /// Returns a fresh list of the elements of the list @p sequence from
+    /// @p bounds' start to its end, in reverse if @p reversed.
+    [[nodiscard]] constexpr auto bounded_elements(value const &sequence,
+                                                  std::pair<int, int> bounds,
+                                                  bool reversed)
+        -> foundation::result<value>;
+
+    /// SEARCH or MISMATCH: begins the comparison of @p args.
+    constexpr auto begin_match(builtin_op op, arg_list const &args) -> void;
+
+    /// Compares the next pair of elements of @p f, or concludes.
+    constexpr auto match_next(detail::k_match &f) -> void;
+
+    /// Acts on a key @p f's key function returned.
+    constexpr auto match_keyed(detail::k_match &f, value const &answer) -> void;
+
+    /// Acts on whether @p f's current pair of elements matched.
+    constexpr auto match_decide(detail::k_match &f, bool matched) -> void;
+
     /// Visits the next element of @p f, or finishes the walk.
     constexpr auto walk_next(detail::k_walk &f) -> void;
 
@@ -673,9 +748,12 @@ class machine {
         -> std::optional<std::pair<value, bool>>;
 
     /// Signals a `type-error` for the first of @p lists that is not a
-    /// proper list, and returns false; returns true if they all are.
+    /// proper list, and returns false; returns true if they all are. With
+    /// @p strings_too a string passes as well, and an atom that is neither
+    /// is named as not a `sequence`.
     template <class Lists>
-    [[nodiscard]] constexpr auto all_proper(Lists const &lists) -> bool;
+    [[nodiscard]] constexpr auto all_proper(Lists const &lists,
+                                            bool strings_too = false) -> bool;
 
     /// SORT or STABLE-SORT: begins the sort of @p args.
     constexpr auto begin_sort(arg_list const &args) -> void;
@@ -1290,6 +1368,19 @@ struct machine<Limits, CoreTree, SymbolTable>::resume_visitor {
             return;
         }
         self->set_decide(f, !is_false(answer, self->known_));
+    }
+
+    constexpr auto operator()(detail::k_match &f) const -> void {
+        if (!self->pending_.is_value()) {
+            self->konts_.pop_back();
+            return;
+        }
+        value const answer = self->pending_.as_value();
+        if (f.stage == detail::match_stage::test) {
+            self->match_decide(f, is_false(answer, self->known_) == f.negate);
+            return;
+        }
+        self->match_keyed(f, answer);
     }
 
     constexpr auto operator()(detail::k_subst &f) const -> void {
@@ -2668,17 +2759,25 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::read_keys(
 template <limits Limits, class CoreTree, class SymbolTable>
 template <class Lists>
 constexpr auto
-machine<Limits, CoreTree, SymbolTable>::all_proper(Lists const &lists) -> bool {
+machine<Limits, CoreTree, SymbolTable>::all_proper(Lists const &lists,
+                                                   bool strings_too) -> bool {
     auto const improper =
-        std::ranges::find_if(lists, [this](value const &list) {
+        std::ranges::find_if(lists, [this, strings_too](value const &list) {
+            if (strings_too && std::holds_alternative<value_string>(list)) {
+                return false;
+            }
             return (!is_false(list, known_) && !detail::is_cons(list)) ||
                    !is_false(detail::list_end(store_, list).tail, known_);
         });
-    if (improper != std::ranges::end(lists)) {
-        signal_type_error(*improper, "LIST", "argument must be a proper list");
-        return false;
+    if (improper == std::ranges::end(lists)) {
+        return true;
     }
-    return true;
+    if (strings_too && !detail::is_cons(*improper)) {
+        signal_type_error(*improper, "SEQUENCE", "argument must be a sequence");
+    } else {
+        signal_type_error(*improper, "LIST", "argument must be a proper list");
+    }
+    return false;
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
@@ -2700,25 +2799,37 @@ machine<Limits, CoreTree, SymbolTable>::choose_test(walk_keys const &given)
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
-    builtin_op op, arg_list const &args) -> void {
+    builtin_op op, arg_list const &passed) -> void {
     if (op == builtin_op::sort || op == builtin_op::stable_sort) {
-        begin_sort(args);
+        begin_sort(passed);
         return;
     }
     if (compares_sets(op)) {
-        begin_set(op, args);
+        begin_set(op, passed);
         return;
     }
     if (op == builtin_op::subst) {
-        begin_subst(args);
+        begin_subst(passed);
+        return;
+    }
+    if (op == builtin_op::search || op == builtin_op::mismatch) {
+        begin_match(op, passed);
         return;
     }
     bool const maps = maps_lists(op);
-    auto const lists = args | std::views::drop(1) |
-                       std::views::take(maps ? args.size() - 1 : 1);
-    if (!all_proper(lists)) {
+    int const sequences = maps ? passed.size() - 1 : 1;
+    if (!all_proper(passed | std::views::drop(1) | std::views::take(sequences),
+                    takes_strings(op))) {
         return;
     }
+    // A string is walked as a fresh list of its characters.
+    auto const spelled = spell_strings(passed, 1, sequences);
+    if (!spelled.has_value()) {
+        complete(outcome{spelled.error()});
+        return;
+    }
+    arg_list const &args = spelled.value();
+    auto const lists = args | std::views::drop(1) | std::views::take(sequences);
     if (maps) {
         auto const cursors =
             detail::build_list(store_, lists, nil_value(known_), known_);
@@ -2775,6 +2886,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
     }
     detail::k_walk f{};
     f.op = op;
+    f.spells =
+        detail::removes(op) && std::holds_alternative<value_string>(passed[1]);
     f.start = *start;
     f.end = *end;
     f.remaining = count != nullptr ? std::max(count->value, 0) : -1;
@@ -3102,6 +3215,19 @@ machine<Limits, CoreTree, SymbolTable>::walk_finish(detail::k_walk &f) -> void {
         walk_return(boolean_value(true, known_));
         return;
     default:
+        if (f.spells) {
+            auto const made = store_.make_string(
+                store_.list(f.result) |
+                std::views::transform([](value const &element) {
+                    return std::get<value_character>(element).value;
+                }));
+            if (!made.has_value()) {
+                complete(outcome{made.error()});
+                return;
+            }
+            walk_return(made.value());
+            return;
+        }
         walk_return(detail::removes(f.op) || detail::counts(f.op)
                         ? f.result
                         : nil_value(known_));
@@ -3547,6 +3673,14 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::read_bounds(
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(
     builtin_op op, arg_list const &args) -> void {
+    if (op == builtin_op::concatenate) {
+        apply_concatenate(args);
+        return;
+    }
+    if (auto const ends = trimmed_ends_of(op)) {
+        apply_trim(*ends, args);
+        return;
+    }
     if (op == builtin_op::make_string) {
         auto const size = detail::as_index(args[0]);
         if (!size) {
@@ -3641,6 +3775,323 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(
                            : nil_value(known_)});
 }
 // b2972979-fc8c-4837-aee0-b436a39fcfe4 end
+
+// 961789b3-830f-49ab-8c6e-925b01575539
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::spell_strings(arg_list const &args,
+                                                      int first, int count)
+    -> foundation::result<arg_list> {
+    return foundation::fold_left_short(
+        std::views::enumerate(args), arg_list{},
+        [this, first, count](arg_list spelled, auto const &numbered)
+            -> foundation::result<arg_list> {
+            auto const &[position, argument] = numbered;
+            auto const *text = std::get_if<value_string>(&argument);
+            if (text == nullptr || position < first ||
+                position >= first + count) {
+                spelled.push_back(argument);
+                return spelled;
+            }
+            auto const list = detail::build_list(
+                store_,
+                store_.string(text->ref) | std::views::transform([](char c) {
+                    return value{value_character{c}};
+                }),
+                nil_value(known_), known_);
+            if (!list.has_value()) {
+                return list.error();
+            }
+            spelled.push_back(list.value());
+            return spelled;
+        });
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::apply_concatenate(arg_list const &args)
+    -> void {
+    auto const *type = std::get_if<value_symbol>(&args[0]);
+    std::string_view const name =
+        type != nullptr ? symbols_.name(type->id) : "";
+    if (name != "STRING" && name != "LIST") {
+        signal_error(condition_type::error, nil_value(known_),
+                     nil_value(known_),
+                     "concatenate: the result type must be list or string");
+        return;
+    }
+    auto const sequences = args | std::views::drop(1);
+    if (!all_proper(sequences, true)) {
+        return;
+    }
+    auto const spelled = spell_strings(args, 1, args.size() - 1);
+    if (!spelled.has_value()) {
+        complete(outcome{spelled.error()});
+        return;
+    }
+    // Each sequence is copied onto the front of the copies of those after
+    // it, so the result shares no cell with an argument.
+    auto const joined = foundation::fold_left_short(
+        spelled.value() | std::views::drop(1) | std::views::reverse,
+        nil_value(known_), [this](value tail, value const &sequence) {
+            return detail::build_list(store_, store_.list(sequence),
+                                      std::move(tail), known_);
+        });
+    if (!joined.has_value()) {
+        complete(outcome{joined.error()});
+        return;
+    }
+    if (name == "LIST") {
+        complete(outcome{joined.value()});
+        return;
+    }
+    auto const elements = store_.list(joined.value());
+    auto const stray = std::ranges::find_if_not(elements, detail::is_character);
+    if (stray != std::ranges::end(elements)) {
+        signal_type_error(*stray, "CHARACTER",
+                          "a string's elements must be characters");
+        return;
+    }
+    complete(to_outcome(store_.make_string(
+        elements | std::views::transform([](value const &element) {
+            return std::get<value_character>(element).value;
+        }))));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_trim(
+    std::pair<bool, bool> ends, arg_list const &args) -> void {
+    value const &bag = args[0];
+    if (!all_proper(args | std::views::take(1), true)) {
+        return;
+    }
+    auto const text = designated_text(args[1]);
+    if (!text) {
+        signal_type_error(args[1], "STRING",
+                          "argument must be a string designator");
+        return;
+    }
+    auto const *bag_text = std::get_if<value_string>(&bag);
+    auto const in_bag = [this, &bag, bag_text](char c) {
+        if (bag_text != nullptr) {
+            return store_.string(bag_text->ref).contains(c);
+        }
+        return std::ranges::any_of(store_.list(bag), [c](value const &v) {
+            auto const *character = std::get_if<value_character>(&v);
+            return character != nullptr && character->value == c;
+        });
+    };
+    int const length = static_cast<int>(text->size());
+    int const start =
+        ends.first ? static_cast<int>(std::ranges::find_if_not(*text, in_bag) -
+                                      text->begin())
+                   : 0;
+    auto const backward = *text | std::views::reverse;
+    int const trailing =
+        ends.second
+            ? static_cast<int>(std::ranges::find_if_not(backward, in_bag) -
+                               backward.begin())
+            : 0;
+    int const end = std::max(length - trailing, start);
+    complete(to_outcome(store_.make_string(text->substr(start, end - start))));
+}
+// 961789b3-830f-49ab-8c6e-925b01575539 end
+
+// 4b34ee34-c1b0-4d7a-a291-312a1ca2372f
+namespace detail {
+
+/// The keywords SEARCH and MISMATCH accept, in order. The first three are
+/// where @ref walk_keyword_names has them, so that a test is chosen from
+/// either by the same @ref choose_test.
+inline constexpr std::array<std::string_view, 8> match_keyword_names{
+    ":TEST",   ":TEST-NOT", ":KEY",    ":FROM-END",
+    ":START1", ":END1",     ":START2", ":END2"};
+
+static_assert(match_keyword_names[test_keyword] ==
+                  walk_keyword_names[test_keyword] &&
+              match_keyword_names[test_not_keyword] ==
+                  walk_keyword_names[test_not_keyword] &&
+              match_keyword_names[key_keyword] ==
+                  walk_keyword_names[key_keyword]);
+
+/// Indexes into @ref match_keyword_names past the test and key.
+enum match_keyword : unsigned char {
+    match_from_end = 3,
+    match_start1,
+    match_end1,
+    match_start2,
+    match_end2
+};
+
+} // namespace detail
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::bounded_elements(
+    value const &sequence, std::pair<int, int> bounds, bool reversed)
+    -> foundation::result<value> {
+    auto const elements =
+        store_.list(detail::follow_cdrs(store_, sequence, bounds.first).tail) |
+        std::views::take(bounds.second - bounds.first);
+    if (!reversed) {
+        return detail::build_list(store_, elements, nil_value(known_), known_);
+    }
+    return foundation::fold_left_short(
+        elements, nil_value(known_),
+        [this](value backwards, value const &element) {
+            return store_.cons(element, std::move(backwards));
+        });
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_match(
+    builtin_op op, arg_list const &given) -> void {
+    auto const keys = read_keys(given, 2, detail::match_keyword_names, 0xFFU);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    auto const test = choose_test(*keys);
+    if (!test) {
+        return;
+    }
+    if (!all_proper(given | std::views::take(2), true)) {
+        return;
+    }
+    auto const first =
+        read_bounds((*keys)[detail::match_start1], (*keys)[detail::match_end1],
+                    detail::sequence_length(store_, given[0]));
+    if (!first) {
+        return;
+    }
+    auto const second =
+        read_bounds((*keys)[detail::match_start2], (*keys)[detail::match_end2],
+                    detail::sequence_length(store_, given[1]));
+    if (!second) {
+        return;
+    }
+    auto const spelled = spell_strings(given, 0, 2);
+    if (!spelled.has_value()) {
+        complete(outcome{spelled.error()});
+        return;
+    }
+    value const nil = nil_value(known_);
+    bool const from_end =
+        !is_false((*keys)[detail::match_from_end].value_or(nil), known_);
+    // MISMATCH from the end compares the two from their last elements.
+    bool const reversed = op == builtin_op::mismatch && from_end;
+    auto const left = bounded_elements(spelled.value()[0], *first, reversed);
+    if (!left.has_value()) {
+        complete(outcome{left.error()});
+        return;
+    }
+    auto const right = bounded_elements(spelled.value()[1], *second, reversed);
+    if (!right.has_value()) {
+        complete(outcome{right.error()});
+        return;
+    }
+    detail::k_match f{};
+    f.op = op;
+    f.test = test->first;
+    f.negate = test->second;
+    f.from_end = from_end;
+    f.key = (*keys)[detail::key_keyword].value_or(nil);
+    f.first = left.value();
+    f.second = right.value();
+    f.start1 = first->first;
+    f.end1 = first->second;
+    f.start2 = second->first;
+    if (op == builtin_op::search) {
+        int const length1 = first->second - first->first;
+        int const length2 = second->second - second->first;
+        if (length1 > length2) {
+            complete(outcome{nil});
+            return;
+        }
+        f.last_candidate = length2 - length1;
+        f.candidate = from_end ? f.last_candidate : 0;
+    }
+    f.left = f.first;
+    f.right = detail::follow_cdrs(store_, f.second, f.candidate).tail;
+    if (push(frame{std::move(f)})) {
+        match_next(std::get<detail::k_match>(konts_[konts_.size() - 1]));
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::match_next(detail::k_match &f) -> void {
+    bool const left_done = !detail::is_cons(f.left);
+    bool const right_done = !detail::is_cons(f.right);
+    if (f.op == builtin_op::search && left_done) {
+        walk_return(value{value_fixnum{f.start2 + f.candidate}});
+        return;
+    }
+    if (left_done && right_done) {
+        walk_return(nil_value(known_));
+        return;
+    }
+    if (left_done || right_done) {
+        match_decide(f, false);
+        return;
+    }
+    value const element = store_.cell(as_cons(f.left)).car;
+    if (!is_false(f.key, known_)) {
+        f.stage = detail::match_stage::left_key;
+        arg_list args;
+        args.push_back(element);
+        call_designator(f.key, std::move(args));
+        return;
+    }
+    f.left_key = element;
+    f.stage = detail::match_stage::right_key;
+    match_keyed(f, store_.cell(as_cons(f.right)).car);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::match_keyed(
+    detail::k_match &f, value const &answer) -> void {
+    arg_list args;
+    if (f.stage == detail::match_stage::left_key) {
+        f.left_key = answer;
+        f.stage = detail::match_stage::right_key;
+        args.push_back(store_.cell(as_cons(f.right)).car);
+        call_designator(f.key, std::move(args));
+        return;
+    }
+    f.stage = detail::match_stage::test;
+    args.push_back(f.left_key);
+    args.push_back(answer);
+    call_designator(f.test, std::move(args));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::match_decide(detail::k_match &f,
+                                                     bool matched) -> void {
+    if (matched) {
+        f.left = store_.cell(as_cons(f.left)).cdr;
+        f.right = store_.cell(as_cons(f.right)).cdr;
+        ++f.matched;
+        match_next(f);
+        return;
+    }
+    if (f.op == builtin_op::mismatch) {
+        walk_return(value{value_fixnum{f.from_end ? f.end1 - f.matched
+                                                  : f.start1 + f.matched}});
+        return;
+    }
+    f.candidate += f.from_end ? -1 : 1;
+    if (f.candidate < 0 || f.candidate > f.last_candidate) {
+        walk_return(nil_value(known_));
+        return;
+    }
+    f.left = f.first;
+    f.right = detail::follow_cdrs(store_, f.second, f.candidate).tail;
+    f.matched = 0;
+    match_next(f);
+}
+// 4b34ee34-c1b0-4d7a-a291-312a1ca2372f end
 
 } // namespace smd::cl::eval
 
