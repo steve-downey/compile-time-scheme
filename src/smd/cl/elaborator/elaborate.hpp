@@ -501,7 +501,9 @@ role_of(lowered_tree<MaxNodes, MaxList> const &tree, int index,
         break;
     }
     auto const &parent_branch = tree.branch(link.parent);
-    if (parent_branch.tag == reader::datum_branch::quote) {
+    if (parent_branch.tag == reader::datum_branch::quote ||
+        parent_branch.tag == reader::datum_branch::vector) {
+        // A vector literal's elements are data, as a quoted form's are.
         return node_role::quote_datum;
     }
     if (parent_branch.tag == reader::datum_branch::function) {
@@ -704,6 +706,19 @@ template <class OutChildren, class EmittedChildren>
         });
 }
 
+/// Emits a vector literal, whose elements have been emitted as data.
+template <class Ctx, class EmittedChildren>
+[[nodiscard]] constexpr auto emit_vector(Ctx &ctx,
+                                         EmittedChildren const &children)
+    -> foundation::result<int> {
+    return foundation::and_then(
+        collect_emitted<typename Ctx::out_children>(children, 0),
+        [&ctx](typename Ctx::out_children elements) {
+            return add_branch_checked(ctx, core::core_tag{core::core_vector{}},
+                                      std::move(elements));
+        });
+}
+
 /// The leaf a quoted atom denotes: a symbol becomes data rather than a
 /// variable reference, and every other atom already denotes itself.
 [[nodiscard]] constexpr auto quoted_image(core::core_leaf const &leaf)
@@ -790,8 +805,7 @@ template <class Ctx>
     case reader::datum_branch::function:
         return emit_quoted_operator(ctx, branch.children, "FUNCTION");
     case reader::datum_branch::vector:
-        return foundation::parse_error{
-            {}, "vector literals are not yet supported as data"};
+        return emit_vector(ctx, branch.children);
     case reader::datum_branch::backquote:
     case reader::datum_branch::unquote:
     case reader::datum_branch::unquote_splice:
@@ -1935,8 +1949,8 @@ emit_evaluated(Ctx &ctx, typename Ctx::source_tree const &tree, int index,
     case reader::datum_branch::dotted_list:
         return foundation::parse_error{{}, "dotted form is not executable"};
     case reader::datum_branch::vector:
-        return foundation::parse_error{
-            {}, "vector literals are not yet executable"};
+        // A vector literal evaluates to itself: its elements are data.
+        return emit_vector(ctx, branch.children);
     case reader::datum_branch::function:
         return branch.children[0];
     case reader::datum_branch::backquote:
@@ -2184,8 +2198,8 @@ elaborate_into(reader::datum_tree<DatumNodes, DatumList> const &form,
 /// lambda, binding and definition operators; every other compound form in an
 /// expression position is a call, with the callee resolved in the function
 /// namespace (Lisp-2). Self-evaluating atoms are fixnums, characters,
-/// strings, keywords, `NIL` and `T`; a numeric-tower literal is readable but
-/// not yet executable (decision D19), as are vectors and the
+/// strings, keywords, `NIL`, `T` and vectors; a numeric-tower literal is
+/// readable but not yet executable (decision D19), and neither is the
 /// backquote family.
 ///
 /// @tparam MaxNodes    Core-tree node capacity.

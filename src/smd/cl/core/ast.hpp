@@ -217,6 +217,17 @@ struct core_cons {
     friend constexpr auto operator==(core_cons, core_cons) -> bool = default;
 };
 
+/// Hermetic vector construction, for a vector literal; children are the
+/// elements, already quoted.
+///
+/// This is @ref core_cons's exception again: `#(1 2)` is a literal, so it
+/// must not depend on what the function slot of `VECTOR` holds.
+struct core_vector {
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(core_vector, core_vector)
+        -> bool = default;
+};
+
 // 60da8def-db67-496e-9b36-6c544c60bc1e end
 
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07
@@ -356,7 +367,7 @@ using core_tag =
     std::variant<core_call, core_invoke, core_assign, core_defvar, core_if,
                  core_progn, core_cons, core_lambda, core_defun, core_block,
                  core_return_from, core_unwind_protect, core_catch, core_throw,
-                 core_tagbody>;
+                 core_tagbody, core_vector>;
 // 7d0ac0a1-9c4e-4f2b-8a2e-3f4b6d1e5c07 end
 
 /// The elaborated core tree: a self-contained @ref foundation::tagged_tree

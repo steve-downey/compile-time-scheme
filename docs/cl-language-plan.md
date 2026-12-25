@@ -182,6 +182,7 @@ An unchanged program must still elaborate and evaluate through the same public d
 **Scope:** `macroexpand/`, the evaluator builtin surface needed by `gensym`, and `conformance/`; reader changes only where an executable witness requires missing syntax.
 Implement backquote as expansion, with nested depth tracking, unquote and unquote-splicing.
 This step covers list templates; vector templates remain diagnosed until executable vector storage lands, with that staging limit recorded as a scope decision.
+The vectors lane closed that limit (DIV-0036).
 Implement `gensym` using uninterned identities already supported by the symbol table.
 Record the supported argument surface and diagnostics against the Common Lisp specification.
 
@@ -234,6 +235,7 @@ The scoping note's broad fan-out cannot serve as an assertion of independence fo
 | Sequence library | Required sequence carriers and callable protocol | List operations first; string/vector operations wait for their carriers |
 | Strings and characters | Character repertoire, comparison, mutation and string identity | Executable semantics beyond readable spelling |
 | Packages | Package-qualified reading and package-aware symbol identity | Preserve Lisp-2 slots and uninterned identity while replacing the single-package restriction |
+| Places and SETF | How a place names its store without setf function names, and how strings and vectors change | SETF of variables, conses, vectors and strings, each subform once and in order |
 
 Each lane must state whether it needs another lane's unlanded work.
 For example, a restart interface returning multiple values must either wait for that bundle or have an explicitly bounded first step that does not promise it.
@@ -293,6 +295,8 @@ The rule is therefore one lane at a time in `eval/machine.hpp`.
 4. **Numeric tower**, **strings and characters**, and **packages** are independent of the three above at the language level.
    Each changes `eval/value.hpp` or symbol identity, so each needs its own slot in the integration order rather than running in parallel with another value change.
 5. **Sequence library** waits for the carriers it operates on: lists now, strings and vectors after their lanes.
+6. **Places and SETF** follows the carriers whose places it stores into: conses, strings and vectors.
+   It was added after the strings and vectors lanes, when DIV-0042 and DIV-0043 were both waiting on it.
 
 **File ownership.**
 A lane's brief names its files.
@@ -301,9 +305,11 @@ A lane's brief names its files.
 `docs/divergences/README.md` is shared by appending rows.
 
 Conditions and restarts are complete.
-The sequence library's two list steps are implemented, and its functions take strings; vectors as sequences wait for their carrier.
-Both steps of strings and characters, executable characters and strings and then the sequence functions on strings, are implemented; changing a string in place waits for SETF.
-The next step, simple vectors as values and as sequences, is briefed in `step-brief-language.md`.
+The sequence library's two list steps are implemented, and its functions take strings and vectors.
+Both steps of strings and characters, executable characters and strings and then the sequence functions on strings, are implemented.
+The first step of vectors, simple vectors as values and as sequences, is implemented.
+Changing a string or a vector in place waits for SETF.
+The next step, SETF of the built-in places, is briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

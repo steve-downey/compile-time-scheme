@@ -694,6 +694,50 @@ SORT and STABLE-SORT still take lists only; they move cells, and a string has no
 This step adds seven builtins, taking their number from 158 to 165 and their characters from 1,320 to 1,392, so the symbol tables stay at 256 entries and 2,048 characters.
 The largest of the 19 new conformance slices peaks at 2.99 GB under Asan, and the driver test at 8.91 GB, against 8.88 GB before.
 
+** Vectors: a header cell over a list of elements
+:PROPERTIES:
+:CUSTOM_ID: 45160b8a-0e77-47fd-b13d-dce297948169
+:END:
+
+The reader has read =#(a b c)= since R3, and the elaborator rejected it.
+This step makes a simple vector, of any element, a value: the literal, VECTOR, VECTORP, SIMPLE-VECTOR-P, SVREF, AREF of one index and MAKE-ARRAY of one dimension, and the sequence functions given a vector.
+
+A string lives in a pool of its own, an offset and a length into the heap's characters.
+A vector could have had the same over a pool of values, but that pool would be a fourth capacity on the heap, and every heap type and every machine type that names one would grow a parameter.
+A vector instead lives in the cons pool: =value_vector= holds one header cell, whose car is the length and whose cdr is a list of the elements.
+The heap keeps its three capacities, and no type outside it changes.
+The header gives each vector its identity, the empty vector included, so EQ and EQUAL tell two vectors apart by the cell, as ANSI says EQUAL should.
+It holds the length so LENGTH does not walk; reading an element does walk, which DIV-0043 records as item 6.
+
+#+transclude: [[file:../src/smd/cl/eval/heap.hpp::06633b1c-9134-489b-b099-e87ca33d30d3]] :lines 2- :src cpp :end "06633b1c-9134-489b-b099-e87ca33d30d3 end"
+
+The list of elements belongs to the vector.
+Nothing changes it once the vector is made, because nothing can yet: there is no SETF, and NREVERSE and DELETE of a vector make a fresh one, as they do for a string.
+So a builtin that reads a vector reads its list directly, through =listed=, and one that returns a sequence builds a fresh list and makes a vector of it.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::d69a301a-9c24-4fe1-85e6-fb8db1eb2121]] :lines 2- :src cpp :end "d69a301a-9c24-4fe1-85e6-fb8db1eb2121 end"
+
+The walk visits a vector as it visits a string: the vector's list is copied to a fresh one before the walk starts, and REMOVE and DELETE make a vector of the list they gathered.
+The walk could have visited the vector's own list without a copy, since that list is already a list, and DELETE, which may reuse its argument's cells, would then have changed a list the vector still holds.
+Copying keeps one path for strings and vectors, and costs a cell per element, as spelling a string does.
+
+A vector literal is a new core node, =core_vector=, for the reason =core_cons= is one: =#(1 2)= is data, so it must not depend on what the function slot of =VECTOR= holds.
+The elaborator plans a literal's elements as quoted data, whether the literal is quoted or not, so =#(a)= holds the symbol =A= and not its value.
+The machine evaluates the node's children and makes a vector of them, so each evaluation makes a fresh vector, as each evaluation of a quoted list makes fresh pairs and of a string literal a fresh string; DIV-0043 item 3 records that with DIV-0042 item 3.
+A macro receives a vector in its arguments as a vector, and a vector in a macro's expansion goes back to source as =#(...)=.
+
+MAKE-ARRAY reads its keywords by name, so it runs on the machine with MAKE-STRING.
+A dimension is a size or a list of one size; a list of more signals an error, because there are no arrays that are not vectors.
+=:initial-contents= may be any sequence of the right length, and is copied.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::f554b795-8760-42c6-bd11-e787330836a8]] :lines 2- :src cpp :end "f554b795-8760-42c6-bd11-e787330836a8 end"
+
+A backquote template may now be a vector, which closes DIV-0036.
+A template with no comma in it is the literal vector; one with a comma builds the list of its elements as a list template does and applies VECTOR to it, so splicing works as it does in a list.
+
+This step adds six builtins, taking their number from 165 to 171 and their characters from 1,392 to 1,439, so the symbol tables stay at 256 entries and 2,048 characters.
+The largest of the 18 new conformance slices peaks at 2.26 GB under Asan, and the driver test at 8.95 GB, against 8.91 GB before.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

@@ -277,6 +277,7 @@ struct k_walk {
     bool backward = false; ///< Visiting a reversed copy, for `:from-end`.
     bool seeded = false;   ///< REDUCE: @c result holds a value.
     bool spells = false;   ///< REMOVE of a string: a string of what it keeps.
+    bool vectors = false;  ///< REMOVE of a vector: a vector of what it keeps.
     value function{};      ///< The test, predicate, or function applied.
     value key{};           ///< The key function, or `nil` for none.
     value item{};          ///< The item sought; MAPC and MAPL's answer.
@@ -686,16 +687,20 @@ class machine {
     /// CONCATENATE: joins the sequences after the result type in @p args.
     constexpr auto apply_concatenate(arg_list const &args) -> void;
 
+    /// MAKE-ARRAY of one dimension: makes a vector of the size in @p args,
+    /// filled from its keyword arguments.
+    constexpr auto apply_make_array(arg_list const &args) -> void;
+
     /// STRING-TRIM and its relatives: trims the ends @p ends names, left and
     /// right, of the string designator in @p args.
     constexpr auto apply_trim(std::pair<bool, bool> ends, arg_list const &args)
         -> void;
 
-    /// Returns @p args with each string among the @p count arguments from
-    /// @p first spelled as a fresh list of its characters, so that a list
-    /// walk can visit a string as it does a list.
-    [[nodiscard]] constexpr auto spell_strings(arg_list const &args, int first,
-                                               int count)
+    /// Returns @p args with each string or vector among the @p count
+    /// arguments from @p first spelled as a fresh list of its elements, so
+    /// that a list walk can visit a vector as it does a list.
+    [[nodiscard]] constexpr auto spell_sequences(arg_list const &args,
+                                                 int first, int count)
         -> foundation::result<arg_list>;
 
     /// Returns a fresh list of the elements of the list @p sequence from
@@ -749,11 +754,11 @@ class machine {
 
     /// Signals a `type-error` for the first of @p lists that is not a
     /// proper list, and returns false; returns true if they all are. With
-    /// @p strings_too a string passes as well, and an atom that is neither
-    /// is named as not a `sequence`.
+    /// @p sequences_too a string or vector passes as well, and an atom that
+    /// is none of these is named as not a `sequence`.
     template <class Lists>
     [[nodiscard]] constexpr auto all_proper(Lists const &lists,
-                                            bool strings_too = false) -> bool;
+                                            bool sequences_too = false) -> bool;
 
     /// SORT or STABLE-SORT: begins the sort of @p args.
     constexpr auto begin_sort(arg_list const &args) -> void;
@@ -950,6 +955,10 @@ struct machine<Limits, CoreTree, SymbolTable>::branch_visitor {
         self->evaluate_subforms(node, branch);
     }
 
+    constexpr auto operator()(core::core_vector) const -> void {
+        self->evaluate_subforms(node, branch);
+    }
+
     constexpr auto operator()(core::core_if) const -> void {
         if (branch.children.size() < 2) {
             self->malformed();
@@ -1034,6 +1043,11 @@ struct machine<Limits, CoreTree, SymbolTable>::combine_visitor {
             return;
         }
         self->complete(to_outcome(self->store_.cons(args[0], args[1])));
+    }
+
+    constexpr auto operator()(core::core_vector) const -> void {
+        self->complete(
+            detail::make_vector_of(self->store_, args, self->known_));
     }
 
     constexpr auto operator()(core::core_throw) const -> void {
@@ -2760,10 +2774,10 @@ template <limits Limits, class CoreTree, class SymbolTable>
 template <class Lists>
 constexpr auto
 machine<Limits, CoreTree, SymbolTable>::all_proper(Lists const &lists,
-                                                   bool strings_too) -> bool {
+                                                   bool sequences_too) -> bool {
     auto const improper =
-        std::ranges::find_if(lists, [this, strings_too](value const &list) {
-            if (strings_too && std::holds_alternative<value_string>(list)) {
+        std::ranges::find_if(lists, [this, sequences_too](value const &list) {
+            if (sequences_too && detail::is_vector(list)) {
                 return false;
             }
             return (!is_false(list, known_) && !detail::is_cons(list)) ||
@@ -2772,7 +2786,7 @@ machine<Limits, CoreTree, SymbolTable>::all_proper(Lists const &lists,
     if (improper == std::ranges::end(lists)) {
         return true;
     }
-    if (strings_too && !detail::is_cons(*improper)) {
+    if (sequences_too && !detail::is_cons(*improper)) {
         signal_type_error(*improper, "SEQUENCE", "argument must be a sequence");
     } else {
         signal_type_error(*improper, "LIST", "argument must be a proper list");
@@ -2819,11 +2833,11 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
     bool const maps = maps_lists(op);
     int const sequences = maps ? passed.size() - 1 : 1;
     if (!all_proper(passed | std::views::drop(1) | std::views::take(sequences),
-                    takes_strings(op))) {
+                    takes_sequences(op))) {
         return;
     }
-    // A string is walked as a fresh list of its characters.
-    auto const spelled = spell_strings(passed, 1, sequences);
+    // A string or vector is walked as a fresh list of its elements.
+    auto const spelled = spell_sequences(passed, 1, sequences);
     if (!spelled.has_value()) {
         complete(outcome{spelled.error()});
         return;
@@ -2888,6 +2902,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
     f.op = op;
     f.spells =
         detail::removes(op) && std::holds_alternative<value_string>(passed[1]);
+    f.vectors =
+        detail::removes(op) && std::holds_alternative<value_vector>(passed[1]);
     f.start = *start;
     f.end = *end;
     f.remaining = count != nullptr ? std::max(count->value, 0) : -1;
@@ -3221,6 +3237,17 @@ machine<Limits, CoreTree, SymbolTable>::walk_finish(detail::k_walk &f) -> void {
                 std::views::transform([](value const &element) {
                     return std::get<value_character>(element).value;
                 }));
+            if (!made.has_value()) {
+                complete(outcome{made.error()});
+                return;
+            }
+            walk_return(made.value());
+            return;
+        }
+        if (f.vectors) {
+            // The walk kept elements of a fresh copy, so the vector can
+            // take the list it gathered as its own.
+            auto const made = store_.make_vector(f.result);
             if (!made.has_value()) {
                 complete(outcome{made.error()});
                 return;
@@ -3631,6 +3658,11 @@ inline constexpr std::array<std::string_view, 2> bound_keyword_names{":START",
 inline constexpr std::array<std::string_view, 2> make_string_keyword_names{
     ":INITIAL-ELEMENT", ":ELEMENT-TYPE"};
 
+/// The keywords MAKE-ARRAY accepts. An element type would choose a
+/// specialized array, which there is none of yet, so it is not one.
+inline constexpr std::array<std::string_view, 2> make_array_keyword_names{
+    ":INITIAL-ELEMENT", ":INITIAL-CONTENTS"};
+
 } // namespace detail
 
 template <limits Limits, class CoreTree, class SymbolTable>
@@ -3673,6 +3705,10 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::read_bounds(
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(
     builtin_op op, arg_list const &args) -> void {
+    if (op == builtin_op::make_array) {
+        apply_make_array(args);
+        return;
+    }
     if (op == builtin_op::concatenate) {
         apply_concatenate(args);
         return;
@@ -3779,8 +3815,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(
 // 961789b3-830f-49ab-8c6e-925b01575539
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto
-machine<Limits, CoreTree, SymbolTable>::spell_strings(arg_list const &args,
-                                                      int first, int count)
+machine<Limits, CoreTree, SymbolTable>::spell_sequences(arg_list const &args,
+                                                        int first, int count)
     -> foundation::result<arg_list> {
     return foundation::fold_left_short(
         std::views::enumerate(args), arg_list{},
@@ -3788,17 +3824,24 @@ machine<Limits, CoreTree, SymbolTable>::spell_strings(arg_list const &args,
             -> foundation::result<arg_list> {
             auto const &[position, argument] = numbered;
             auto const *text = std::get_if<value_string>(&argument);
-            if (text == nullptr || position < first ||
+            auto const *vector = std::get_if<value_vector>(&argument);
+            if ((text == nullptr && vector == nullptr) || position < first ||
                 position >= first + count) {
                 spelled.push_back(argument);
                 return spelled;
             }
-            auto const list = detail::build_list(
-                store_,
-                store_.string(text->ref) | std::views::transform([](char c) {
-                    return value{value_character{c}};
-                }),
-                nil_value(known_), known_);
+            auto const list =
+                vector != nullptr
+                    ? detail::build_list(
+                          store_, store_.list(store_.vector_contents(*vector)),
+                          nil_value(known_), known_)
+                    : detail::build_list(store_,
+                                         store_.string(text->ref) |
+                                             std::views::transform([](char c) {
+                                                 return value{
+                                                     value_character{c}};
+                                             }),
+                                         nil_value(known_), known_);
             if (!list.has_value()) {
                 return list.error();
             }
@@ -3814,17 +3857,18 @@ machine<Limits, CoreTree, SymbolTable>::apply_concatenate(arg_list const &args)
     auto const *type = std::get_if<value_symbol>(&args[0]);
     std::string_view const name =
         type != nullptr ? symbols_.name(type->id) : "";
-    if (name != "STRING" && name != "LIST") {
-        signal_error(condition_type::error, nil_value(known_),
-                     nil_value(known_),
-                     "concatenate: the result type must be list or string");
+    bool const vector = name == "VECTOR" || name == "SIMPLE-VECTOR";
+    if (name != "STRING" && name != "LIST" && !vector) {
+        signal_error(
+            condition_type::error, nil_value(known_), nil_value(known_),
+            "concatenate: the result type must be list, string or vector");
         return;
     }
     auto const sequences = args | std::views::drop(1);
     if (!all_proper(sequences, true)) {
         return;
     }
-    auto const spelled = spell_strings(args, 1, args.size() - 1);
+    auto const spelled = spell_sequences(args, 1, args.size() - 1);
     if (!spelled.has_value()) {
         complete(outcome{spelled.error()});
         return;
@@ -3845,6 +3889,10 @@ machine<Limits, CoreTree, SymbolTable>::apply_concatenate(arg_list const &args)
         complete(outcome{joined.value()});
         return;
     }
+    if (vector) {
+        complete(to_outcome(store_.make_vector(joined.value())));
+        return;
+    }
     auto const elements = store_.list(joined.value());
     auto const stray = std::ranges::find_if_not(elements, detail::is_character);
     if (stray != std::ranges::end(elements)) {
@@ -3857,6 +3905,70 @@ machine<Limits, CoreTree, SymbolTable>::apply_concatenate(arg_list const &args)
             return std::get<value_character>(element).value;
         }))));
 }
+
+// f554b795-8760-42c6-bd11-e787330836a8
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::apply_make_array(arg_list const &args)
+    -> void {
+    // A dimension is a size, or a list of one size; more dimensions than
+    // one make an array that is not a vector, and there are none yet.
+    value const &dimension = args[0];
+    auto const *dimensions = std::get_if<value_cons>(&dimension);
+    bool const one = dimensions != nullptr &&
+                     is_false(store_.cell(dimensions->ref).cdr, known_);
+    if (dimensions != nullptr && !one) {
+        signal_error(condition_type::error, nil_value(known_),
+                     nil_value(known_),
+                     "make-array: only one dimension is supported");
+        return;
+    }
+    value const &given = one ? store_.cell(dimensions->ref).car : dimension;
+    auto const size = detail::as_index(given);
+    if (!size) {
+        signal_type_error(given, "INTEGER",
+                          "make-array needs a nonnegative size");
+        return;
+    }
+    auto const keys =
+        read_keys(args, 1, detail::make_array_keyword_names, 0b11U);
+    if (!keys || ((*keys)[0] && (*keys)[1])) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    if (!(*keys)[1]) {
+        value const fill = (*keys)[0].value_or(nil_value(known_));
+        complete(detail::make_vector_of(store_, std::views::repeat(fill, *size),
+                                        known_));
+        return;
+    }
+    value const &contents = *(*keys)[1];
+    if (!all_proper(std::views::single(contents), true)) {
+        return;
+    }
+    if (detail::sequence_length(store_, contents) != *size) {
+        signal_error(condition_type::error, nil_value(known_),
+                     nil_value(known_),
+                     "make-array: the initial contents are not the size");
+        return;
+    }
+    arg_list one_sequence;
+    one_sequence.push_back(contents);
+    auto const spelled = spell_sequences(one_sequence, 0, 1);
+    if (!spelled.has_value()) {
+        complete(outcome{spelled.error()});
+        return;
+    }
+    // A spelled string or vector is already a fresh list; a list is
+    // copied, so the vector shares no cell with the program's list.
+    value const &elements = spelled.value()[0];
+    complete(
+        detail::is_vector(contents)
+            ? to_outcome(store_.make_vector(elements))
+            : detail::make_vector_of(store_, store_.list(elements), known_));
+}
+// f554b795-8760-42c6-bd11-e787330836a8 end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_trim(
@@ -3876,10 +3988,11 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_trim(
         if (bag_text != nullptr) {
             return store_.string(bag_text->ref).contains(c);
         }
-        return std::ranges::any_of(store_.list(bag), [c](value const &v) {
-            auto const *character = std::get_if<value_character>(&v);
-            return character != nullptr && character->value == c;
-        });
+        return std::ranges::any_of(
+            store_.list(detail::listed(store_, bag)), [c](value const &v) {
+                auto const *character = std::get_if<value_character>(&v);
+                return character != nullptr && character->value == c;
+            });
     };
     int const length = static_cast<int>(text->size());
     int const start =
@@ -3970,7 +4083,7 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_match(
     if (!second) {
         return;
     }
-    auto const spelled = spell_strings(given, 0, 2);
+    auto const spelled = spell_sequences(given, 0, 2);
     if (!spelled.has_value()) {
         complete(outcome{spelled.error()});
         return;

@@ -953,10 +953,6 @@ smd::cl::macroexpand::detail::backquote(builder<Tree, Symbols> &ctx, int root)
                 return fragment{branch.children[0].node, true,
                                 branch.tag == tag::unquote_splice};
             }
-            if (branch.tag == tag::vector) {
-                return foundation::parse_error{
-                    {}, "vector backquote templates are not yet executable"};
-            }
             if (std::ranges::none_of(branch.children,
                                      [](fragment p) { return p.evaluated; })) {
                 return fragment{index};
@@ -985,22 +981,40 @@ smd::cl::macroexpand::detail::backquote(builder<Tree, Symbols> &ctx, int root)
                 return foundation::parse_error{
                     {}, "comma-splicing is not a dotted tail"};
             }
+            // A vector template builds the list of its elements as a list
+            // template does, and hands it to VECTOR.
+            auto const as_vector = [&](int list) -> foundation::result<int> {
+                if (branch.tag != tag::vector) {
+                    return list;
+                }
+                return foundation::and_then(ctx.named("VECTOR"), [&](int name) {
+                    return foundation::and_then(
+                        ctx.branch(tag::function, ctx.pack({name})),
+                        [&](int function) {
+                            return ctx.form("APPLY",
+                                            ctx.pack({function, list}));
+                        });
+                });
+            };
             return foundation::and_then(tail, [&](int final) {
                 return foundation::fmap(
                     [](int node) { return fragment{node, true}; },
-                    foundation::fold_left_short(
-                        elements |
-                            std::views::take(elements.size() -
-                                             (dotted ? 1 : 0)) |
-                            std::views::reverse,
-                        final, [&](int cdr, fragment car) {
-                            return foundation::and_then(
-                                expression(car), [&](int first) {
-                                    return ctx.form(car.splice ? "APPEND"
-                                                               : "CONS",
-                                                    ctx.pack({first, cdr}));
-                                });
-                        }));
+                    foundation::and_then(
+                        foundation::fold_left_short(
+                            elements |
+                                std::views::take(elements.size() -
+                                                 (dotted ? 1 : 0)) |
+                                std::views::reverse,
+                            final,
+                            [&](int cdr, fragment car) {
+                                return foundation::and_then(
+                                    expression(car), [&](int first) {
+                                        return ctx.form(car.splice ? "APPEND"
+                                                                   : "CONS",
+                                                        ctx.pack({first, cdr}));
+                                    });
+                            }),
+                        as_vector));
             });
         });
     return foundation::and_then(

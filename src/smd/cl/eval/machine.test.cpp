@@ -760,9 +760,37 @@ constexpr auto sequences_join_and_trim() -> bool {
            yields("(length (string-trim '(#\\x) \"xaxx\"))", 1) &&
            yields("(length (string-left-trim \"x\" \"xax\"))", 2);
 }
+
+// A vector literal evaluates to a fresh vector of its unevaluated elements,
+// and a walk visits a vector as it does a list.
+constexpr auto a_walk_visits_a_vector() -> bool {
+    return yields("(svref #(1 x 3) 2)", 3) &&
+           yields("(if (eq (svref #(x) 0) 'x) 1 0)", 1) &&
+           yields("(if (eq #() #()) 0 1)", 1) &&
+           yields("(position 3 #(1 2 3 3) :from-end t)", 3) &&
+           yields("(length (remove 1 (vector 1 2 1) :count 1))", 2) &&
+           yields("(if (simple-vector-p (delete 1 (vector 1))) 1 0)", 1) &&
+           yields("(reduce #'+ #((1) (2)) :key #'car)", 3) &&
+           yields("(search #(2) '(1 2))", 1);
+}
+
+// MAKE-ARRAY of one dimension fills a vector from its keywords, and
+// CONCATENATE makes a vector.
+constexpr auto make_array_fills_a_vector() -> bool {
+    return yields("(svref (make-array '(2) :initial-element 4) 1)", 4) &&
+           yields("(char-code (svref (make-array 2 :initial-contents "
+                  "\"ab\") 1))",
+                  98) &&
+           yields("(svref (make-array 1 :initial-contents #(7)) 0)", 7) &&
+           is_error("(make-array '(1 1))") &&
+           is_error("(make-array 1 :element-type t)") &&
+           yields("(length (concatenate 'simple-vector '(1) #(2) \"c\"))", 3);
+}
 } // namespace
 
 static_assert(strings_compare_on_the_machine());
+static_assert(a_walk_visits_a_vector());
+static_assert(make_array_fills_a_vector());
 static_assert(a_walk_visits_a_string());
 static_assert(a_match_compares_two_sequences());
 static_assert(sequences_join_and_trim());
@@ -775,6 +803,11 @@ TEST_CASE("MachineTest - StringsAreSequences") {
     CHECK(a_walk_visits_a_string());
     CHECK(a_match_compares_two_sequences());
     CHECK(sequences_join_and_trim());
+}
+
+TEST_CASE("MachineTest - Vectors") {
+    CHECK(a_walk_visits_a_vector());
+    CHECK(make_array_fills_a_vector());
 }
 
 TEST_CASE("MachineTest - ListLibrary") {

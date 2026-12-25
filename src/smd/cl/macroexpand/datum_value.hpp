@@ -38,9 +38,10 @@ namespace smd::cl::macroexpand {
 /// root, allocating its cells and strings in @p store.
 ///
 /// The quote family becomes the lists ANSI reads it as, so `'x` reaches a
-/// macro as `(QUOTE X)`. Backquote must already be normalized. Data with no
-/// executable object yet — vectors and numeric-tower literals other than
-/// fixnums — is diagnosed rather than approximated.
+/// macro as `(QUOTE X)`, and `#(...)` as a fresh vector. Backquote must
+/// already be normalized. Data with no executable object yet — the
+/// numeric-tower literals other than fixnums — is diagnosed rather than
+/// approximated.
 template <class Tree, class Heap, class SymbolTable>
 [[nodiscard]] constexpr auto to_value(Tree const &tree, Heap &store,
                                       SymbolTable &symbols,
@@ -69,6 +70,7 @@ struct reify_task {
     int width = 0;
     bool dotted = false;
     bool build = false;
+    bool vector = false; ///< Builds a vector, not a list.
 };
 
 /// The list prefix of a cons chain and the object that ends it.
@@ -170,8 +172,10 @@ constexpr auto smd::cl::macroexpand::to_value(Tree const &tree, Heap &store,
                     });
             }
             if (branch.tag == tag::vector) {
-                return foundation::parse_error{
-                    {}, "vector data is not yet executable"};
+                return foundation::and_then(
+                    cons_onto(branch.children, nil), [&](eval::value elements) {
+                        return store.make_vector(std::move(elements));
+                    });
             }
             return foundation::parse_error{{}, "comma outside backquote"};
         });
@@ -230,8 +234,9 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
                 st.done = kept;
                 return emit(st, [&] {
                     return st.out.add_branch(
-                        task.dotted ? reader::datum_branch::dotted_list
-                                    : reader::datum_branch::list,
+                        task.vector   ? reader::datum_branch::vector
+                        : task.dotted ? reader::datum_branch::dotted_list
+                                      : reader::datum_branch::list,
                         parts);
                 });
             }
@@ -258,12 +263,17 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
                 copy.length = static_cast<int>(chars.size());
                 return emit(st, leaf(copy));
             }
-            if (!std::holds_alternative<eval::value_cons>(v)) {
+            auto const *vector = std::get_if<eval::value_vector>(&v);
+            if (!std::holds_alternative<eval::value_cons>(v) &&
+                vector == nullptr) {
                 st.failure = foundation::parse_error{
                     {}, "macro expansion object has no source syntax"};
                 return foundation::step_status::done;
             }
-            auto const parts = detail::split_chain<max_list>(v, store);
+            // A vector is rebuilt from its list of elements, which is
+            // always proper.
+            auto const parts = detail::split_chain<max_list>(
+                vector != nullptr ? store.vector_contents(*vector) : v, store);
             if (parts.elements.size() > max_list) {
                 st.failure = foundation::parse_error{
                     {}, "macro expansion list too wide"};
@@ -276,8 +286,12 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
                 st.failure = full;
                 return foundation::step_status::done;
             }
-            st.work.push_back(detail::reify_task{
-                {}, static_cast<int>(parts.elements.size()), dotted, true});
+            st.work.push_back(
+                detail::reify_task{{},
+                                   static_cast<int>(parts.elements.size()),
+                                   dotted,
+                                   true,
+                                   vector != nullptr});
             if (dotted) {
                 st.work.push_back(detail::reify_task{parts.tail});
             }

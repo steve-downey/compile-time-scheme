@@ -174,7 +174,8 @@ The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-pla
 - [ ] nonlocal-control: `catch`/`throw`, `tagbody`/`go` — implemented; post and pin pending
 - [ ] multiple-values: `values`, binding and single-value contexts — implemented; post and pin pending
 - [ ] conditions-and-restarts: signaling, handlers, then restarts — both steps implemented; posts and pins pending
-- [ ] sequence-library: list operations, then the rest of the list library — both steps implemented; posts and pins pending; strings and vectors as sequences wait for their lanes
+- [ ] sequence-library: list operations, then the rest of the list library — both steps implemented; posts and pins pending; strings and vectors are sequences through their own lanes
 - [ ] strings-and-characters: executable characters and strings — implemented; post and pin pending
 - [ ] strings-as-sequences: the sequence functions on strings — implemented; post and pin pending
-- [ ] vectors: simple vectors as values and as sequences — briefed in `step-brief-language.md`, not dispatched
+- [ ] vectors: simple vectors as values and as sequences — implemented; post and pin pending
+- [ ] places-and-setf: SETF of the built-in places — briefed in `step-brief-language.md`, not dispatched
