@@ -79,9 +79,9 @@ constexpr auto folding_is_to_lowercase() -> bool {
 // ------------------------------------------------------------------
 
 constexpr auto a_true_comparison_returns_the_mismatch() -> bool {
-    return compare_text(text_order::less, false, "abc", "abd") == 2 &&
+    return compare_text(text_order::less, false, "abc", "abe") == 2 &&
            compare_text(text_order::less, false, "ab", "abc") == 2 &&
-           compare_text(text_order::not_equal, false, "abc", "abd") == 2 &&
+           compare_text(text_order::not_equal, false, "abc", "abe") == 2 &&
            compare_text(text_order::not_greater, false, "abc", "abc") == 3 &&
            compare_text(text_order::greater, false, "abc", "ab") == 2;
 }

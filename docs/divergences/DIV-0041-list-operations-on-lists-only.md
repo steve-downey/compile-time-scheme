@@ -77,3 +77,26 @@ The first step of the strings and characters lane (`step-brief-language.md`, bra
 Anything else given to either signals a `type-error` naming `SEQUENCE`, where LENGTH used to name `LIST`.
 Item 1 stays open for every other function this record lists: FIND, POSITION, COUNT, REMOVE and the rest still take lists only.
 DIV-0042 records what the strings lane leaves out.
+
+## 2026-12-24: the sequence functions take strings
+
+The second step of the strings and characters lane (`step-brief-language.md`, branch `cl-string-sequences`) makes a string a sequence to FIND, POSITION, COUNT, REMOVE, DELETE and their -IF and -IF-NOT forms, to REDUCE, SOME, EVERY, NOTANY and NOTEVERY, and to REVERSE, NREVERSE and SUBSEQ.
+It adds ELT, SEARCH, MISMATCH and CONCATENATE, which take lists and strings both.
+
+- **Item 1 is closed for strings, apart from SORT and STABLE-SORT.**
+  A function that returns a sequence returns a string for a string.
+  Anything that is neither a list nor a string signals a `type-error` naming `SEQUENCE`; an improper list still names `LIST`, as item 4 says.
+  SORT and STABLE-SORT still take lists only, and a string given to one signals a `type-error` naming `LIST`.
+  Vectors stay out until they have a carrier.
+  MEMBER, ASSOC, RASSOC, the MAP functions and the set functions take lists in ANSI too, so they are not part of this item.
+- **Item 3 narrows.**
+  SEARCH and MISMATCH are present, with `:test`, `:test-not`, `:key`, `:from-end` and the four bounds.
+  REMOVE-DUPLICATES, SUBSTITUTE, MERGE, FILL, REPLACE, MAP and the other sequence functions no step has named are still absent.
+- **CONCATENATE makes a list or a string only.**
+  A result type other than the symbols `list` and `string`, such as `vector`, `simple-string` or `(string 3)`, signals an `error` where SBCL makes the sequence asked for.
+  A `string` result whose elements include one that is not a character signals a `type-error` naming `CHARACTER`.
+- **NREVERSE and DELETE of a string make a fresh string.**
+  ANSI lets both reuse their argument, and no program may depend on whether they do; in `cl` a string cannot yet change (DIV-0042, item 2), so the argument is left as it was.
+- **Walking a string costs a cell per character.**
+  A function that walks a string first spells it as a fresh list of its characters, so each such call takes as many cons cells as the string has characters, and a string longer than the heap has room for is a plain error, as any other full heap is.
+  SEARCH and MISMATCH copy the bounded part of each of their arguments the same way, lists included.

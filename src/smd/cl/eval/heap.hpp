@@ -94,8 +94,10 @@ class heap {
         -> foundation::result<value>;
 
     /// Copies the characters of @p chars into the string pool as a fresh
-    /// string, as @ref make_string of a view does.
-    template <std::ranges::sized_range Chars>
+    /// string, as @ref make_string of a view does. The range is counted
+    /// before it is copied, so it is traversed twice; a list's characters
+    /// can be read this way without first being measured.
+    template <std::ranges::forward_range Chars>
         requires std::convertible_to<std::ranges::range_reference_t<Chars>,
                                      char> &&
                  (!std::convertible_to<Chars const &, std::string_view>)
@@ -252,13 +254,13 @@ heap<MaxCells, MaxStringChars, MaxClosures>::make_string(std::string_view text)
 }
 
 template <int MaxCells, int MaxStringChars, int MaxClosures>
-template <std::ranges::sized_range Chars>
+template <std::ranges::forward_range Chars>
     requires std::convertible_to<std::ranges::range_reference_t<Chars>, char> &&
              (!std::convertible_to<Chars const &, std::string_view>)
 constexpr auto
 heap<MaxCells, MaxStringChars, MaxClosures>::make_string(Chars const &text)
     -> foundation::result<value> {
-    int const length = static_cast<int>(std::ranges::size(text));
+    int const length = static_cast<int>(std::ranges::distance(text));
     if (chars_.size() + std::max(length, 1) > chars_.capacity()) {
         return foundation::parse_error{{}, "string storage is full"};
     }

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <iterator>
 #include <ranges>
+#include <string_view>
 
 using smd::cl::eval::as_cons;
 using smd::cl::eval::closure_ref;
@@ -103,8 +104,8 @@ constexpr auto strings_own_their_characters() -> bool {
            store.string(std::get<value_string>(second.value()).ref) == "cde";
 }
 
-// Any sized run of characters makes a string, such as a view that converts
-// the characters it reads.
+// Any run of characters makes a string, such as a view that converts the
+// characters it reads.
 constexpr auto a_range_of_characters_makes_a_string() -> bool {
     store_type store;
     auto const made = store.make_string(
@@ -112,6 +113,17 @@ constexpr auto a_range_of_characters_makes_a_string() -> bool {
         std::views::transform([](char c) { return static_cast<char>(c - 1); }));
     return made.has_value() &&
            store.string(std::get<value_string>(made.value()).ref) == "yyy";
+}
+
+// A range whose length is not known until it is walked, as a list's is not,
+// makes a string of just the characters it yields.
+constexpr auto an_unmeasured_range_makes_a_string() -> bool {
+    store_type store;
+    std::string_view const text = "abc123";
+    auto const made = store.make_string(
+        text | std::views::take_while([](char c) { return c >= 'a'; }));
+    return made.has_value() &&
+           store.string(std::get<value_string>(made.value()).ref) == "abc";
 }
 
 // A string's identity is its place in the pool, so two empty strings made
@@ -173,6 +185,7 @@ static_assert(a_dotted_list_drops_its_tail());
 static_assert(cons_returns_a_handle_to_what_it_stored());
 static_assert(strings_own_their_characters());
 static_assert(a_range_of_characters_makes_a_string());
+static_assert(an_unmeasured_range_makes_a_string());
 static_assert(empty_strings_are_distinct());
 static_assert(closures_remember_node_and_environment());
 static_assert(a_full_heap_is_diagnosed());
@@ -191,6 +204,7 @@ TEST_CASE("HeapTest - Allocation") {
     CHECK(cons_returns_a_handle_to_what_it_stored());
     CHECK(strings_own_their_characters());
     CHECK(a_range_of_characters_makes_a_string());
+    CHECK(an_unmeasured_range_makes_a_string());
     CHECK(empty_strings_are_distinct());
     CHECK(closures_remember_node_and_environment());
 }

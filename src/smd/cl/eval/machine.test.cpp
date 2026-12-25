@@ -728,12 +728,53 @@ constexpr auto strings_compare_on_the_machine() -> bool {
            yields("(char-code (char (make-string 2 :initial-element #\\z) 1))",
                   122);
 }
+
+// A walk visits a string by position as it does a list, and REMOVE of a
+// string makes a string of what it keeps.
+constexpr auto a_walk_visits_a_string() -> bool {
+    return yields("(position #\\a \"banana\" :from-end t)", 5) &&
+           yields("(count-if #'upper-case-p \"aBcD\")", 2) &&
+           yields("(length (remove #\\a \"banana\" :count 2))", 4) &&
+           yields("(if (stringp (delete #\\a \"aa\")) 1 0)", 1) &&
+           yields("(reduce #'+ \"ab\" :key #'char-code)", 195) &&
+           yields("(if (every #'char= \"ab\" \"abc\") 1 0)", 1);
+}
+
+// SEARCH and MISMATCH call their key and test as a walk does, on lists and
+// strings alike.
+constexpr auto a_match_compares_two_sequences() -> bool {
+    return yields("(search \"ab\" \"xabab\" :from-end t)", 3) &&
+           yields("(search '(2) '(1 2 3) :test #'=)", 1) &&
+           yields("(search \"\" \"abc\" :start2 1)", 1) &&
+           yields("(mismatch \"abcd\" '(#\\a #\\b))", 2) &&
+           yields("(mismatch \"xbc\" \"abc\" :from-end t)", 1) &&
+           yields("(mismatch '((1) (2)) '((1) (3)) :key #'car)", 1);
+}
+
+// CONCATENATE joins lists and strings, and the trims take a bag of either.
+constexpr auto sequences_join_and_trim() -> bool {
+    return yields("(length (concatenate 'list \"ab\" '(1)))", 3) &&
+           yields("(if (string= (concatenate 'string \"a\" '(#\\b)) "
+                  "\"ab\") 1 0)",
+                  1) &&
+           yields("(length (string-trim '(#\\x) \"xaxx\"))", 1) &&
+           yields("(length (string-left-trim \"x\" \"xax\"))", 2);
+}
 } // namespace
 
 static_assert(strings_compare_on_the_machine());
+static_assert(a_walk_visits_a_string());
+static_assert(a_match_compares_two_sequences());
+static_assert(sequences_join_and_trim());
 
 TEST_CASE("MachineTest - CharactersAndStrings") {
     CHECK(strings_compare_on_the_machine());
+}
+
+TEST_CASE("MachineTest - StringsAreSequences") {
+    CHECK(a_walk_visits_a_string());
+    CHECK(a_match_compares_two_sequences());
+    CHECK(sequences_join_and_trim());
 }
 
 TEST_CASE("MachineTest - ListLibrary") {

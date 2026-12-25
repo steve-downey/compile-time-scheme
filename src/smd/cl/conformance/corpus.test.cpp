@@ -273,3 +273,12 @@ TEST_CASE("CorpusTest - CharactersAndStrings") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - StringSequences") {
+    std::ranges::for_each(smd::cl::conformance::string_sequences,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}
