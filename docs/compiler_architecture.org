@@ -653,6 +653,47 @@ Every builtin's name is still installed before a program is read, and this step 
 The symbol tables the driver and the unit tests use grow from 192 entries and 1,536 characters to 256 and 2,048, and the fifty-parameter driver tests from 256 and 2,048 to 320 and 2,560.
 The largest of the 20 new conformance slices peaks at 2.19 GB under Asan, and the driver test at 8.88 GB, against 9.0 GB before.
 
+** Strings become sequences: a walk visits a string as a list of its characters
+:PROPERTIES:
+:CUSTOM_ID: cfc1a911-a02c-4a5f-b86f-cd87ad1c6fab
+:END:
+
+The list steps built FIND, REMOVE, REDUCE and the rest on one machine frame, the walk, whose cursor is a list cell.
+This step gives those functions strings, and adds ELT, SEARCH, MISMATCH, CONCATENATE and the three STRING-TRIM functions.
+
+The walk does not learn about strings.
+A string argument is spelled as a fresh list of its characters before the walk starts, and the walk visits that list exactly as it visits any other, so positions, bounds, =:from-end= and =:count= all mean what they meant.
+The cursor could have become a sum of a cell and an index, but then every step of every walk would ask which it held, and the walk would carry two copies of each way to advance.
+Spelling costs one cell per character for each call that walks a string, and the heap is append-only, so a program that walks long strings many times runs out of cells sooner; DIV-0041's note records that as a capacity, not a meaning.
+
+A function that returns a sequence returns one of its argument's type.
+REMOVE and DELETE of a string gather the characters they keep onto a list, as they do for a list, and the walk's last state makes a string of that list.
+The string pool is append-only and a string's characters must be contiguous, so the characters cannot be gathered in the pool as they are found; gathering them on a list and copying once at the end keeps the walk the same for both.
+The heap's =make_string= now takes any forward range of characters, counting it before copying, so the list of kept characters becomes a string through a view, with no buffer.
+REVERSE, NREVERSE and SUBSEQ of a string need no walk, so they make their string directly from a view of the original.
+NREVERSE and DELETE of a string make a fresh string, as DELETE already made a fresh list; nothing yet changes a string in place, so DIV-0042's item 2 stays open.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::961789b3-830f-49ab-8c6e-925b01575539]] :lines 2- :src cpp :end "961789b3-830f-49ab-8c6e-925b01575539 end"
+
+SEARCH and MISMATCH compare two sequences element by element and call a key and a test on each pair, so they are a frame of their own, =k_match=, beside the walk.
+Each sequence is copied to a fresh list of just the elements within its bounds, so the frame never looks at a bound again.
+MISMATCH compares the two once; with =:from-end= it copies them in reverse and compares from their last elements, and its answer counts back from the first sequence's end.
+SEARCH compares the first with the second at one offset after another, rising, or falling for =:from-end=, so the first offset to match is the answer either way.
+Each key and test call is a machine state, as in a walk, so a test can signal or exit nonlocally from the middle of a comparison.
+The frame reads its keywords with the walk's reader, and its names put =:test=, =:test-not= and =:key= where the walk's do, so the walk's =choose_test= serves both; a =static_assert= holds them there.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::f7088afc-fae0-407d-af63-54fb4b1584bf]] :lines 2- :src cpp :end "f7088afc-fae0-407d-af63-54fb4b1584bf end"
+
+CONCATENATE reads its result type by name, so it runs on the machine with the string builtins.
+It copies each sequence onto the front of the copies of those after it, and for a =string= result checks that every element is a character before copying them into the pool.
+The STRING-TRIM functions find the first character not in the bag from each end they trim, and copy what lies between.
+
+A sequence function given something that is neither a list nor a string signals a =type-error= naming =SEQUENCE=, where it named =LIST= before.
+SORT and STABLE-SORT still take lists only; they move cells, and a string has none to move.
+
+This step adds seven builtins, taking their number from 158 to 165 and their characters from 1,320 to 1,392, so the symbol tables stay at 256 entries and 2,048 characters.
+The largest of the 19 new conformance slices peaks at 2.99 GB under Asan, and the driver test at 8.91 GB, against 8.88 GB before.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

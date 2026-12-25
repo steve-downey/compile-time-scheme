@@ -176,4 +176,5 @@ The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-pla
 - [ ] conditions-and-restarts: signaling, handlers, then restarts — both steps implemented; posts and pins pending
 - [ ] sequence-library: list operations, then the rest of the list library — both steps implemented; posts and pins pending; strings and vectors as sequences wait for their lanes
 - [ ] strings-and-characters: executable characters and strings — implemented; post and pin pending
-- [ ] strings-as-sequences: the sequence functions on strings — briefed in `step-brief-language.md`, not dispatched
+- [ ] strings-as-sequences: the sequence functions on strings — implemented; post and pin pending
+- [ ] vectors: simple vectors as values and as sequences — briefed in `step-brief-language.md`, not dispatched

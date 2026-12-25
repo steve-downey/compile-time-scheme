@@ -54,3 +54,17 @@ A test may pin any of these items.
 Item 1 closes if a program needs Unicode, which would widen `value_character`.
 Items 2, 5 and 7 narrow as SETF and the sequence functions on strings land.
 Item 3 closes when literals are made once, when the program is elaborated.
+
+## 2026-12-24: strings are sequences
+
+The second step of the strings and characters lane (`step-brief-language.md`, branch `cl-string-sequences`) makes a string a sequence to the sequence functions; DIV-0041's note of the same date lists them.
+It also adds STRING-TRIM, STRING-LEFT-TRIM and STRING-RIGHT-TRIM, whose character bag may be a list or a string.
+
+- **Item 5's last sentence no longer holds.**
+  FIND, POSITION, REMOVE and the rest take a string; SORT and STABLE-SORT still do not.
+  Strings are still simple, and there are still no vectors.
+- **Item 7 narrows.**
+  STRING-TRIM and its relatives are present, and always return a fresh string, which ANSI allows.
+  A list bag's elements that are not characters match nothing.
+- **Item 2 stays open.**
+  This step needs no way to change a string: NREVERSE and DELETE of a string make a fresh one, as DIV-0041's note records.
