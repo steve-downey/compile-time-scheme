@@ -68,3 +68,9 @@ It also adds STRING-TRIM, STRING-LEFT-TRIM and STRING-RIGHT-TRIM, whose characte
   A list bag's elements that are not characters match nothing.
 - **Item 2 stays open.**
   This step needs no way to change a string: NREVERSE and DELETE of a string make a fresh one, as DIV-0041's note records.
+
+## 2026-12-25: vectors exist
+
+The first step of the vectors lane (`step-brief-language.md`, branch `cl-vectors`) adds simple vectors, which DIV-0043 records.
+Item 5's "no vectors" no longer holds: a string is now a vector, so VECTORP is true of it and AREF reads it, while SIMPLE-VECTOR-P is false of it and SVREF rejects it, as in SBCL.
+Strings are still simple, and there are still no other element types.

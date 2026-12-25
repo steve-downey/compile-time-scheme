@@ -100,3 +100,17 @@ It adds ELT, SEARCH, MISMATCH and CONCATENATE, which take lists and strings both
 - **Walking a string costs a cell per character.**
   A function that walks a string first spells it as a fresh list of its characters, so each such call takes as many cons cells as the string has characters, and a string longer than the heap has room for is a plain error, as any other full heap is.
   SEARCH and MISMATCH copy the bounded part of each of their arguments the same way, lists included.
+
+## 2026-12-25: the sequence functions take vectors
+
+The first step of the vectors lane (`step-brief-language.md`, branch `cl-vectors`) makes a simple vector a sequence to every function the strings note above lists, and to LENGTH, ELT, COPY-SEQ and CONCATENATE.
+DIV-0043 records what vectors leave out.
+
+- **Item 1 is closed for vectors, apart from SORT and STABLE-SORT.**
+  A function that returns a sequence returns a vector for a vector.
+  SORT and STABLE-SORT still take lists only.
+- **CONCATENATE makes a vector too.**
+  It accepts the result types `vector` and `simple-vector`, and both make a simple vector of any element.
+  Other result types still signal an `error`.
+- **NREVERSE and DELETE of a vector make a fresh vector**, as they do for a string, because a vector cannot yet change (DIV-0043, item 2).
+- **Walking a vector costs a cell per element**, as walking a string does: the walk visits a fresh copy of the vector's list of elements.
