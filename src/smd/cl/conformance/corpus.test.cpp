@@ -282,3 +282,11 @@ TEST_CASE("CorpusTest - StringSequences") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - Vectors") {
+    std::ranges::for_each(smd::cl::conformance::vectors, [](auto const &c) {
+        INFO(c.name);
+        INFO(c.source);
+        CHECK(satisfies(c));
+    });
+}

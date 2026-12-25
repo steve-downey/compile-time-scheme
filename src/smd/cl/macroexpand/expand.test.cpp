@@ -182,7 +182,7 @@ constexpr auto backquote_limits_and_data() -> bool {
     auto const small = smd::cl::macroexpand::expand<12>(input.value(), symbols);
     auto const good = smd::cl::macroexpand::expand<256>(input.value(), symbols);
     auto const vector = smd::cl::reader::read<64, 16>("`#(1 ,x)", symbols);
-    auto const unsupported =
+    auto const templated =
         smd::cl::macroexpand::expand<128>(vector.value(), symbols);
     auto const quoted = smd::cl::reader::read<64, 16>("'`(,x)", symbols);
     auto const data =
@@ -195,7 +195,7 @@ constexpr auto backquote_limits_and_data() -> bool {
     auto const narrow =
         smd::cl::macroexpand::expand<128>(narrow_input.value(), symbols);
     return !narrow.has_value() && !zero.has_value() && !small.has_value() &&
-           good.has_value() && !unsupported.has_value() && data.has_value() &&
+           good.has_value() && templated.has_value() && data.has_value() &&
            !fuel.has_value();
 }
 } // namespace

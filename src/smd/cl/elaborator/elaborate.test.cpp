@@ -38,6 +38,7 @@ using smd::cl::core::core_tag;
 using smd::cl::core::core_tree;
 using smd::cl::core::core_unwind_protect;
 using smd::cl::core::core_variable;
+using smd::cl::core::core_vector;
 using smd::cl::elaborator::elaborate;
 using smd::cl::elaborator::elaborate_into;
 using smd::cl::foundation::and_then;
@@ -161,7 +162,7 @@ constexpr auto tower_literals_are_readable_but_not_executable() -> bool {
 }
 
 constexpr auto deferred_syntax_is_diagnosed() -> bool {
-    return fails("#(1 2)") && fails("`x") && fails(",x");
+    return fails("`x") && fails(",x");
 }
 
 // ------------------------------------------------------------------
@@ -273,6 +274,28 @@ constexpr auto quoted_lists_are_hermetic_pairs() -> bool {
            t.leaf(inner.children[1]) == core_leaf{core_nil{}};
 }
 
+// A vector literal is a hermetic vector of data, quoted or not: its
+// symbols are quoted, not variables.
+constexpr auto vector_literals_are_hermetic_vectors() -> bool {
+    sym_table symbols;
+    auto const bare = elaborate_text("#(a 1)", symbols);
+    auto const quoted = elaborate_text("'#(a 1)", symbols);
+    auto const a = symbols.find("A");
+    if (!bare.has_value() || !quoted.has_value() || !a) {
+        return false;
+    }
+    auto const is_vector_of_a_and_1 = [&a](auto const &t) {
+        auto const &root = t.branch(t.root());
+        return std::holds_alternative<core_vector>(root.tag) &&
+               root.children.size() == 2 &&
+               t.leaf(root.children[0]) == core_leaf{core_quoted_symbol{*a}} &&
+               t.leaf(root.children[1]) == core_leaf{core_fixnum{1}};
+    };
+    return is_vector_of_a_and_1(bare.value()) &&
+           is_vector_of_a_and_1(quoted.value()) &&
+           !symbols.find("VECTOR").has_value();
+}
+
 // The pairs a quoted list builds are literal data, not a call to whatever
 // the function slot of CONS happens to hold.
 constexpr auto quoted_lists_do_not_call_cons() -> bool {
@@ -306,7 +329,7 @@ constexpr auto quote_takes_exactly_one_argument() -> bool {
 
 // Not yet representable as data, and said so rather than silently dropped.
 constexpr auto deferred_quoted_syntax_is_diagnosed() -> bool {
-    return fails("'#(1)") && fails("'`x") && fails("'1/2");
+    return fails("'`x") && fails("'1/2");
 }
 
 // ------------------------------------------------------------------
@@ -592,6 +615,7 @@ static_assert(quoted_lists_do_not_call_cons());
 static_assert(nested_quotation_materializes_the_operator());
 static_assert(quote_takes_exactly_one_argument());
 static_assert(deferred_quoted_syntax_is_diagnosed());
+static_assert(vector_literals_are_hermetic_vectors());
 static_assert(defun_nests_defun_lambda_block());
 static_assert(a_function_name_is_not_an_expression());
 static_assert(defun_takes_a_body_of_any_length());
@@ -641,6 +665,7 @@ TEST_CASE("ElaborateTest - Quotation") {
     CHECK(nested_quotation_materializes_the_operator());
     CHECK(quote_takes_exactly_one_argument());
     CHECK(deferred_quoted_syntax_is_diagnosed());
+    CHECK(vector_literals_are_hermetic_vectors());
 }
 
 TEST_CASE("ElaborateTest - Definitions") {

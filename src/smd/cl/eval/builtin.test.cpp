@@ -804,7 +804,64 @@ constexpr auto sequence_type_failures_name_the_type() -> bool {
 static_assert(characters_convert_and_compare());
 static_assert(character_type_failures_name_the_type());
 static_assert(strings_are_read_and_copied());
+// A vector is a sequence: its builtins read it, and those that return a
+// sequence return a fresh vector.
+constexpr auto vectors_are_sequences() -> bool {
+    store_type store;
+    auto const at = [&](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known);
+    };
+    auto const text = store.make_string("ab").value();
+    auto const v =
+        at(builtin_op::vector_, {number(1), number(2), number(3)}).as_value();
+    auto const length = [&](outcome const &made) {
+        return at(builtin_op::length, {made.as_value()}).as_value();
+    };
+    auto const reversed = at(builtin_op::reverse, {v});
+    auto const copied = at(builtin_op::copy_seq, {v});
+    auto const cut = at(builtin_op::subseq, {v, number(1)});
+    return length(outcome{v}) == number(3) &&
+           at(builtin_op::svref, {v, number(2)}).as_value() == number(3) &&
+           at(builtin_op::aref, {v, number(0)}).as_value() == number(1) &&
+           at(builtin_op::aref, {text, number(1)}).as_value() ==
+               character('b') &&
+           at(builtin_op::svref, {text, number(0)}).is_error() &&
+           at(builtin_op::svref, {v, number(3)}).is_error() &&
+           at(builtin_op::elt, {v, number(1)}).as_value() == number(2) &&
+           at(builtin_op::svref, {reversed.as_value(), number(0)}).as_value() ==
+               number(3) &&
+           at(builtin_op::svref, {v, number(0)}).as_value() == number(1) &&
+           copied.as_value() != v && length(copied) == number(3) &&
+           length(cut) == number(2) &&
+           at(builtin_op::vectorp, {v}).as_value() == truth() &&
+           at(builtin_op::vectorp, {text}).as_value() == truth() &&
+           at(builtin_op::simple_vector_p, {text}).as_value() == nil() &&
+           length(at(builtin_op::vector_, {})) == number(0);
+}
+
+// SVREF names SIMPLE-VECTOR and AREF names ARRAY for an object that is
+// neither, and both name INTEGER for a bad index.
+constexpr auto vector_type_failures_name_the_type() -> bool {
+    store_type store;
+    auto const v =
+        apply_builtin(builtin_op::vector_, args_of({number(1)}), store, known)
+            .as_value();
+    auto const failure = [&](builtin_op op, std::initializer_list<value> vs) {
+        return smd::cl::eval::argument_type_failure(op, args_of(vs), store,
+                                                    known);
+    };
+    auto const simple = failure(builtin_op::svref, {number(5), number(0)});
+    auto const array = failure(builtin_op::aref, {number(5), number(0)});
+    auto const index = failure(builtin_op::svref, {v, number(1)});
+    auto const reversed = failure(builtin_op::reverse, {v});
+    return simple && simple->expected == "SIMPLE-VECTOR" && array &&
+           array->expected == "ARRAY" && index &&
+           index->expected == "INTEGER" && !reversed;
+}
+
 static_assert(strings_are_sequences());
+static_assert(vectors_are_sequences());
+static_assert(vector_type_failures_name_the_type());
 static_assert(sequence_type_failures_name_the_type());
 TEST_CASE("BuiltinTest - CharactersAndStrings") {
     CHECK(characters_convert_and_compare());
@@ -814,4 +871,8 @@ TEST_CASE("BuiltinTest - CharactersAndStrings") {
 TEST_CASE("BuiltinTest - StringsAreSequences") {
     CHECK(strings_are_sequences());
     CHECK(sequence_type_failures_name_the_type());
+}
+TEST_CASE("BuiltinTest - VectorsAreSequences") {
+    CHECK(vectors_are_sequences());
+    CHECK(vector_type_failures_name_the_type());
 }
