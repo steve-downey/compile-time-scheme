@@ -161,6 +161,21 @@ constexpr auto a_vector_holds_its_list_and_length() -> bool {
            empty.value() != other.value();
 }
 
+// A store replaces one character of one string: another string with the
+// same characters keeps its own, and the string keeps its length.
+constexpr auto a_store_changes_one_string() -> bool {
+    store_type store;
+    auto const first = store.make_string("abc");
+    auto const second = store.make_string("abc");
+    if (!first.has_value() || !second.has_value()) {
+        return false;
+    }
+    auto const changed = std::get<value_string>(first.value()).ref;
+    store.set_char(changed, 1, 'z');
+    return store.string(changed) == "azc" &&
+           store.string(std::get<value_string>(second.value()).ref) == "abc";
+}
+
 constexpr auto closures_remember_node_and_environment() -> bool {
     store_type store;
     auto const made = store.make_closure(9, number(3));
@@ -210,6 +225,7 @@ static_assert(a_range_of_characters_makes_a_string());
 static_assert(an_unmeasured_range_makes_a_string());
 static_assert(empty_strings_are_distinct());
 static_assert(a_vector_holds_its_list_and_length());
+static_assert(a_store_changes_one_string());
 static_assert(closures_remember_node_and_environment());
 static_assert(a_full_heap_is_diagnosed());
 static_assert(a_full_string_pool_is_diagnosed());

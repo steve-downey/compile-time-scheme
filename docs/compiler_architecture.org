@@ -738,6 +738,45 @@ A template with no comma in it is the literal vector; one with a comma builds th
 This step adds six builtins, taking their number from 165 to 171 and their characters from 1,392 to 1,439, so the symbol tables stay at 256 entries and 2,048 characters.
 The largest of the 18 new conformance slices peaks at 2.26 GB under Asan, and the driver test at 8.95 GB, against 8.91 GB before.
 
+** SETF: storing forms that call functions
+:PROPERTIES:
+:CUSTOM_ID: 0ea0c110-0684-46e0-8881-1679bd03de1a
+:END:
+
+Until this step nothing in =cl= could change a string or a vector, and RPLACA and RPLACD were the only stores into a cons.
+This step adds SETF of the places the standard defines on the objects =cl= has: variables, CAR, CDR, FIRST through TENTH, REST, NTH, ELT, SVREF, AREF, CHAR and SCHAR.
+
+ANSI describes SETF of =(car x)= as a call of the function named =(setf car)=, and =cl= has no function names that are lists.
+So SETF is a host macro, and each place becomes a form that calls ordinary functions.
+A place on a list stores through RPLACA or RPLACD and reads the object back with CAR or CDR, since RPLACA returns the cons: =(setf (nth n list) v)= becomes =(car (rplaca (nthcdr n list) v))=.
+ELT, SVREF, AREF, CHAR and SCHAR become calls of a store builtin that takes the place's arguments and the object, and returns the object.
+Each pair becomes one such form, and several pairs a PROGN of them.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::7c8067c3-ba7d-452e-97b7-ce4b7eea7d8a]] :lines 2- :src cpp :end "7c8067c3-ba7d-452e-97b7-ce4b7eea7d8a end"
+
+Every form the expansion makes is a call, so the place's arguments and then the object are evaluated once, left to right, by the ordinary rule for a call, which is what CLHS 5.1.1.1 asks of SETF.
+No temporary is bound, so the expansion captures no name of the program's, and the uninterned symbols of DIV-0006's fix are not needed here.
+The cost is that the expansion names its functions, so a program can call the store builtins or redefine them, as it can =%HANDLER-BIND=; DIV-0044 records that with the places left out.
+
+A store builtin checks the object's type and the index before it stores, and signals a =type-error= that names the type, as reading does.
+A list's element and a vector's element are each the car of a cell, so both stores replace a car.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::3dd07104-488b-4cb6-ab1f-9819d0a081a7]] :lines 2- :src cpp :end "3dd07104-488b-4cb6-ab1f-9819d0a081a7 end"
+
+Neither representation changes.
+A vector's list was already its own: every builtin that makes a vector builds a fresh list for it, and a walk over a vector copies the list first, so no other object sees a store.
+A string owns its run of the heap's character pool, since every string is made by copying characters into the pool, so the heap replaces one character in place.
+The pool is still append-only in the sense that matters: nothing is freed or moved, and a string keeps its offset and length.
+
+#+transclude: [[file:../src/smd/cl/eval/heap.hpp::72b9271c-0092-4d72-80d0-5ea54d76a317]] :lines 2- :src cpp :end "72b9271c-0092-4d72-80d0-5ea54d76a317 end"
+
+ANSI makes storing into a literal undefined.
+In =cl= a string or vector literal is made fresh each time it is evaluated, so a store changes only that evaluation's object, and the step allows it rather than adding a check.
+NREVERSE and DELETE of a string or a vector still make a fresh one, which ANSI allows; nothing here needs them to work in place.
+
+This step adds four builtins, taking their number from 171 to 175 and their characters from 1,439 to 1,475, so the symbol tables stay at 256 entries and 2,048 characters.
+The largest of the 16 new conformance slices peaks at 2.87 GB under Asan, and the driver test at 8.98 GB, against 8.95 GB before.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

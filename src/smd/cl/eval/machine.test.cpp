@@ -786,8 +786,25 @@ constexpr auto make_array_fills_a_vector() -> bool {
            is_error("(make-array 1 :element-type t)") &&
            yields("(length (concatenate 'simple-vector '(1) #(2) \"c\"))", 3);
 }
+
+// Storing into a literal is undefined in ANSI (CLHS 3.7.1); here it is
+// allowed, and changes only the object that evaluation made, since a
+// string or vector literal is made fresh each time it is evaluated
+// (DIV-0044).
+constexpr auto a_store_into_a_literal_changes_one_object() -> bool {
+    return yields("(let ((f (lambda () \"ab\"))) (%set-char (funcall f) 0 "
+                  "#\\z) (char-code (char (funcall f) 0)))",
+                  97) &&
+           yields("(let ((s \"ab\")) (%set-char s 0 #\\z) (char-code (char s "
+                  "0)))",
+                  122) &&
+           yields("(let ((f (lambda () #(1)))) (%set-svref (funcall f) 0 5) "
+                  "(svref (funcall f) 0))",
+                  1);
+}
 } // namespace
 
+static_assert(a_store_into_a_literal_changes_one_object());
 static_assert(strings_compare_on_the_machine());
 static_assert(a_walk_visits_a_vector());
 static_assert(make_array_fills_a_vector());
@@ -803,6 +820,10 @@ TEST_CASE("MachineTest - StringsAreSequences") {
     CHECK(a_walk_visits_a_string());
     CHECK(a_match_compares_two_sequences());
     CHECK(sequences_join_and_trim());
+}
+
+TEST_CASE("MachineTest - Stores") {
+    CHECK(a_store_into_a_literal_changes_one_object());
 }
 
 TEST_CASE("MachineTest - Vectors") {
