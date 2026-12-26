@@ -78,8 +78,9 @@ Five classes:
 | DIV-0039 | malformed COND and CASE clauses are diagnosed | `scope-decision` | SBCL warns for some; revisit if a program needs that reading |
 | DIV-0040 | condition system is a fixed set of standard types, without restarts | `scope-decision` | no DEFINE-CONDITION, compound type specifiers or debugger; restarts since 2026-12-13, without condition association, reports or machine-established restarts; some machine errors stay unsignaled; may be pinned |
 | DIV-0041 | list operations take lists only, and a subset of the library | `scope-decision` | strings and vectors are sequences since 2026-12-24 and 2026-12-25, except to SORT; many sequence functions absent; improper lists rejected before a walk; may be pinned |
-| DIV-0042 | characters are bytes with ASCII meaning, and strings do not change | `scope-decision` | 256 codes, only ASCII letters and digits; no SETF of CHAR or destructive string functions; a literal is fresh each evaluation; strings are simple, and sequences since 2026-12-24; may be pinned |
-| DIV-0043 | vectors are simple, of one dimension, and do not change | `scope-decision` | no SETF of SVREF or AREF, no specialized or adjustable arrays; a literal is fresh each evaluation; reads walk a list; may be pinned |
+| DIV-0042 | characters are bytes with ASCII meaning, and strings do not change | `scope-decision` | 256 codes, only ASCII letters and digits; SETF of CHAR since 2026-12-25, but no destructive string functions; a literal is fresh each evaluation; strings are simple, and sequences since 2026-12-24; may be pinned |
+| DIV-0043 | vectors are simple, of one dimension, and do not change | `scope-decision` | SETF of SVREF and AREF since 2026-12-25, but no FILL or REPLACE; no specialized or adjustable arrays; a literal is fresh each evaluation; reads walk a list; may be pinned |
+| DIV-0044 | SETF stores only into the built-in places, through functions a program can see | `scope-decision` | no setf functions, DEFSETF or macro places; no PSETF, INCF, PUSH or POP; store builtins are visible; malformed SETF fails at expansion; stores into literals allowed; may be pinned |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.

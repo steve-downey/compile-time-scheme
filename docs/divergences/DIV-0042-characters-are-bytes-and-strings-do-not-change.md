@@ -74,3 +74,14 @@ It also adds STRING-TRIM, STRING-LEFT-TRIM and STRING-RIGHT-TRIM, whose characte
 The first step of the vectors lane (`step-brief-language.md`, branch `cl-vectors`) adds simple vectors, which DIV-0043 records.
 Item 5's "no vectors" no longer holds: a string is now a vector, so VECTORP is true of it and AREF reads it, while SIMPLE-VECTOR-P is false of it and SVREF rejects it, as in SBCL.
 Strings are still simple, and there are still no other element types.
+
+## 2026-12-25: SETF stores into a string
+
+The first step of the places lane (`step-brief-language.md`, branch `cl-setf`) adds SETF of CHAR, SCHAR, AREF and ELT, which DIV-0044 records.
+A store replaces one character in the string's own run of the pool, so it changes that string and no other, and the string keeps its length and its identity.
+
+- **Item 2 narrows.**
+  A string's characters can now change, through SETF.
+  The destructive string functions, such as NSTRING-UPCASE, FILL and REPLACE, are still absent, and NREVERSE and DELETE of a string still make a fresh one.
+- **Item 3 now matters to a store.**
+  Storing into a string literal changes only the string that evaluation made, as DIV-0044 item 5 says.
