@@ -117,6 +117,10 @@ enum class builtin_op : unsigned char {
     svref,             ///< `(svref simple-vector index)`
     aref,              ///< `(aref vector index)`, of one index only.
     make_array,        ///< `(make-array dimension &key ...)`, of one.
+    set_elt,           ///< `(%set-elt sequence index object)`: SETF of ELT.
+    set_svref,         ///< `(%set-svref vector index object)`: of SVREF.
+    set_aref,          ///< `(%set-aref vector index object)`: of AREF.
+    set_char,          ///< `(%set-char string index character)`: of CHAR.
     characterp,        ///< `(characterp object)`
     stringp,           ///< `(stringp object)`
     string,            ///< `(string designator)`; reads a symbol's name.
@@ -381,6 +385,10 @@ struct builtin_arity {
     case builtin_op::string_capitalize:
         return {1, -1};
     case builtin_op::acons:
+    case builtin_op::set_elt:
+    case builtin_op::set_svref:
+    case builtin_op::set_aref:
+    case builtin_op::set_char:
         return {3, 3};
     case builtin_op::subst:
         return {3, -1};
@@ -453,7 +461,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 171> builtins{{
+inline constexpr std::array<builtin_entry, 175> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -530,6 +538,10 @@ inline constexpr std::array<builtin_entry, 171> builtins{{
     {"SVREF", builtin_op::svref},
     {"AREF", builtin_op::aref},
     {"MAKE-ARRAY", builtin_op::make_array},
+    {"%SET-ELT", builtin_op::set_elt},
+    {"%SET-SVREF", builtin_op::set_svref},
+    {"%SET-AREF", builtin_op::set_aref},
+    {"%SET-CHAR", builtin_op::set_char},
     {"COPY-TREE", builtin_op::copy_tree},
     {"ACONS", builtin_op::acons},
     {"PAIRLIS", builtin_op::pairlis},
@@ -1531,6 +1543,59 @@ template <class Heap, class Args>
 }
 // b7287297-13b5-4a8b-890e-4662aed306aa end
 
+// 3dd07104-488b-4cb6-ab1f-9819d0a081a7
+/// Returns true if @p object is a sequence that the store @p op may change:
+/// a string for %SET-CHAR, a simple vector for %SET-SVREF, a vector or a
+/// string for %SET-AREF, and any sequence for %SET-ELT.
+[[nodiscard]] constexpr auto stores_into(builtin_op op, value const &object,
+                                         standard_symbols known) -> bool {
+    switch (op) {
+    case builtin_op::set_char:
+        return std::holds_alternative<value_string>(object);
+    case builtin_op::set_svref:
+        return std::holds_alternative<value_vector>(object);
+    case builtin_op::set_aref:
+        return is_vector(object);
+    default:
+        return is_sequence(object, known);
+    }
+}
+
+/// Stores the object @p args[2] at the index @p args[1] of the sequence
+/// @p args[0], and returns the object, as SETF of ELT, SVREF, AREF and
+/// CHAR does.
+///
+/// A list's element and a vector's element are the car of a cell, so a
+/// store replaces that car; a vector's list belongs to the vector alone,
+/// so no other object sees the change. A string's character is replaced
+/// in its own run of the pool, and a string holds only characters.
+template <class Heap, class Args>
+[[nodiscard]] constexpr auto store_element(builtin_op op, Args const &args,
+                                           Heap &store, standard_symbols known)
+    -> outcome {
+    if (!stores_into(op, args[0], known)) {
+        return foundation::parse_error{{}, "argument cannot hold the object"};
+    }
+    auto const index = as_index(args[1]);
+    if (!index || *index >= sequence_length(store, args[0])) {
+        return foundation::parse_error{{}, "sequence index out of range"};
+    }
+    if (auto const *text = std::get_if<value_string>(&args[0])) {
+        auto const c = as_character(args[2]);
+        if (!c) {
+            return foundation::parse_error{{},
+                                           "a string holds only characters"};
+        }
+        store.set_char(text->ref, *index, *c);
+        return outcome{args[2]};
+    }
+    store.set_car(
+        as_cons(follow_cdrs(store, listed(store, args[0]), *index).tail),
+        args[2]);
+    return outcome{args[2]};
+}
+// 3dd07104-488b-4cb6-ab1f-9819d0a081a7 end
+
 } // namespace detail
 
 } // namespace smd::cl::eval
@@ -1744,6 +1809,11 @@ template <class Heap, class Args>
         }
         return outcome{value{value_fixnum{
             static_cast<int>(std::ranges::distance(store.list(args[0])))}}};
+    case builtin_op::set_elt:
+    case builtin_op::set_svref:
+    case builtin_op::set_aref:
+    case builtin_op::set_char:
+        return detail::store_element(op, args, store, known);
     case builtin_op::add:
     case builtin_op::subtract:
     case builtin_op::multiply:
@@ -1911,6 +1981,23 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
             return type_failure{args[0], "CHARACTER"};
         }
         return type_failure{args[1], "INTEGER"};
+    case builtin_op::set_elt:
+    case builtin_op::set_svref:
+    case builtin_op::set_aref:
+    case builtin_op::set_char: {
+        if (!detail::stores_into(op, args[0], known)) {
+            constexpr std::array<std::string_view, 4> expected{
+                "SEQUENCE", "SIMPLE-VECTOR", "ARRAY", "STRING"};
+            return type_failure{
+                args[0], expected[static_cast<int>(op) -
+                                  static_cast<int>(builtin_op::set_elt)]};
+        }
+        auto const index = detail::as_index(args[1]);
+        if (!index || *index >= detail::sequence_length(store, args[0])) {
+            return type_failure{args[1], "INTEGER"};
+        }
+        return type_failure{args[2], "CHARACTER"};
+    }
     case builtin_op::restart_name:
         if (std::holds_alternative<value_restart>(args[0])) {
             return std::nullopt;

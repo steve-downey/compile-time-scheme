@@ -54,3 +54,15 @@ Item 2 closes with SETF of SVREF and AREF, which can replace an element of the l
 Item 6 closes if a program needs constant-time reads, which would put vectors in a pool of their own.
 Items 1 and 7 narrow as later steps add arrays of other kinds.
 Item 3 closes when literals are made once, when the program is elaborated, with DIV-0042 item 3.
+
+## 2026-12-25: SETF stores into a vector
+
+The first step of the places lane (`step-brief-language.md`, branch `cl-setf`) adds SETF of SVREF, AREF and ELT, which DIV-0044 records.
+A store replaces the car of the cell that holds the element in the vector's own list.
+Every builtin that makes a vector builds a fresh list for it, and a walk over a vector copies its list first, so no other object shares the list and none sees the change.
+
+- **Item 2 narrows.**
+  A vector's elements can now change, through SETF.
+  FILL, REPLACE, VECTOR-PUSH and VECTOR-POP are still absent, and NREVERSE and DELETE of a vector still make a fresh one.
+- **The reason a walk may read the list freely changes.**
+  It was that nothing could change the list; now it is that the walk reads a copy.
