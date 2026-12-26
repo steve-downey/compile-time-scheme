@@ -499,6 +499,79 @@ static_assert(expands_to("(setf (aref v 0 0) 1)", "error"));
 static_assert(expands_to("(setf (foo x) 1)", "error"));
 static_assert(expands_to("(setf 5 1)", "error"));
 
+static_assert(expands_to("(incf x)", "(SETQ X (+ X 1))"));
+static_assert(expands_to("(decf x d)", "(SETQ X (- X D))"));
+static_assert(expands_to("(incf (car p))",
+                         "(LET* ((PLACE P)) (CAR (RPLACA PLACE (+ (CAR "
+                         "PLACE) 1))))"));
+static_assert(expands_to("(incf (svref v i) d)",
+                         "(LET* ((PLACE V) (PLACE I)) (%SET-SVREF PLACE "
+                         "PLACE (+ (SVREF PLACE PLACE) D)))"));
+static_assert(expands_to("(push a x)", "(SETQ X (CONS A X))"));
+static_assert(expands_to("(push a (cdr p))",
+                         "(LET* ((ITEM A) (PLACE P)) (CDR (RPLACD PLACE "
+                         "(CONS ITEM (CDR PLACE)))))"));
+static_assert(expands_to("(pop x)",
+                         "(LET* ((LIST X)) (SETQ X (CDR LIST)) (CAR LIST))"));
+static_assert(expands_to("(psetf)", "NIL"));
+static_assert(expands_to("(psetf a b b a)",
+                         "(LET* ((NEW B)) (LET* ((NEW A)) (PROGN (SETQ A "
+                         "NEW) (SETQ B NEW)) NIL))"));
+static_assert(expands_to("(rotatef)", "NIL"));
+static_assert(expands_to("(rotatef a b)",
+                         "(LET* ((OLD A)) (LET* ((OLD B)) (PROGN (SETQ A "
+                         "OLD) (SETQ B OLD)) NIL))"));
+static_assert(expands_to("(shiftf a b)",
+                         "(LET* ((OLD A) (NEW B)) (SETQ A NEW) OLD)"));
+static_assert(expands_to("(quote (incf x))", "(QUOTE (INCF X))"));
+static_assert(expands_to("(incf)", "error"));
+static_assert(expands_to("(incf x 1 2)", "error"));
+static_assert(expands_to("(push a)", "error"));
+static_assert(expands_to("(pop)", "error"));
+static_assert(expands_to("(psetf a)", "error"));
+static_assert(expands_to("(shiftf a)", "error"));
+static_assert(expands_to("(rotatef (foo a))", "error"));
+static_assert(expands_to("(incf 5)", "error"));
+
+/// Each temporary of one expansion is a distinct uninterned symbol, even
+/// where the program uses a variable of the same name.
+constexpr auto temporaries_are_fresh() -> bool {
+    table symbols;
+    auto const input =
+        smd::cl::reader::read<64, 16>("(incf (svref place i))", symbols);
+    if (!input.has_value()) {
+        return false;
+    }
+    auto const output =
+        smd::cl::macroexpand::expand<128>(input.value(), symbols);
+    if (!output.has_value()) {
+        return false;
+    }
+    auto const &tree = output.value();
+    auto const &bindings =
+        tree.branch(tree.branch(tree.root()).children[1]).children;
+    auto const name = [&](int binding) {
+        return std::get<smd::cl::reader::datum_symbol>(
+                   tree.leaf(tree.branch(binding).children[0]))
+            .id;
+    };
+    auto const first = name(bindings[0]);
+    auto const second = name(bindings[1]);
+    return first != second && !symbols.is_interned(first) &&
+           !symbols.is_interned(second);
+}
+static_assert(temporaries_are_fresh());
+
+TEST_CASE("ExpandTest - PlaceMacros") {
+    CHECK(expands_to("(incf (car p))",
+                     "(LET* ((PLACE P)) (CAR (RPLACA PLACE (+ (CAR PLACE) "
+                     "1))))"));
+    CHECK(expands_to("(shiftf a b)",
+                     "(LET* ((OLD A) (NEW B)) (SETQ A NEW) OLD)"));
+    CHECK(expands_to("(psetf a)", "error"));
+    CHECK(temporaries_are_fresh());
+}
+
 TEST_CASE("ExpandTest - Setf") {
     CHECK(expands_to("(setf x 1 y 2)", "(PROGN (SETQ X 1) (SETQ Y 2))"));
     CHECK(expands_to("(setf (nth n p) v)", "(CAR (RPLACA (NTHCDR N P) V))"));

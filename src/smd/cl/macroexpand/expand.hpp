@@ -124,8 +124,55 @@ enum class host_macro {
     restart_bind,   ///< RESTART-BIND.
     restart_case,   ///< RESTART-CASE.
     simple_restart, ///< WITH-SIMPLE-RESTART.
-    places          ///< SETF.
+    places,         ///< SETF.
+    increment,      ///< INCF.
+    decrement,      ///< DECF.
+    push,           ///< PUSH.
+    pop,            ///< POP.
+    parallel_set,   ///< PSETF.
+    rotate,         ///< ROTATEF.
+    shift           ///< SHIFTF.
 };
+
+/// How a place on a list or a sequence stores an object.
+enum class place_kind {
+    first,  ///< RPLACA of the cell, then CAR.
+    rest,   ///< RPLACD of the cell, then CDR.
+    nth,    ///< RPLACA of the NTHCDR, then CAR.
+    builtin ///< A store builtin taking the arguments and the object.
+};
+
+/// A place written as a form: its operator, and how it stores.
+struct place_form {
+    std::string_view name;
+    place_kind how;
+    int arguments;
+    int ordinal = 0; ///< Which element FIRST to TENTH names.
+    std::string_view store = {};
+};
+
+/// The forms that are places (DIV-0044).
+inline constexpr std::array<place_form, 19> place_forms{{
+    {"CAR", place_kind::first, 1},
+    {"CDR", place_kind::rest, 1},
+    {"REST", place_kind::rest, 1},
+    {"FIRST", place_kind::first, 1},
+    {"SECOND", place_kind::first, 1, 1},
+    {"THIRD", place_kind::first, 1, 2},
+    {"FOURTH", place_kind::first, 1, 3},
+    {"FIFTH", place_kind::first, 1, 4},
+    {"SIXTH", place_kind::first, 1, 5},
+    {"SEVENTH", place_kind::first, 1, 6},
+    {"EIGHTH", place_kind::first, 1, 7},
+    {"NINTH", place_kind::first, 1, 8},
+    {"TENTH", place_kind::first, 1, 9},
+    {"NTH", place_kind::nth, 2},
+    {"ELT", place_kind::builtin, 2, 0, "%SET-ELT"},
+    {"SVREF", place_kind::builtin, 2, 0, "%SET-SVREF"},
+    {"AREF", place_kind::builtin, 2, 0, "%SET-AREF"},
+    {"CHAR", place_kind::builtin, 2, 0, "%SET-CHAR"},
+    {"SCHAR", place_kind::builtin, 2, 0, "%SET-CHAR"},
+}};
 enum class syntax {
     quote,
     declare,
@@ -250,6 +297,64 @@ struct builder {
     [[nodiscard]] constexpr auto setf(children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto store(int place, int object)
+        -> foundation::result<int>;
+
+    /// A place whose arguments are bound to fresh temporaries, so it can
+    /// be read and then stored without evaluating them again.
+    struct place_access {
+        std::optional<place_form> shape; ///< Empty for a variable.
+        /// The variable, or the temporary holding each argument.
+        foundation::static_vector<symbol::symbol_id, 2> names{};
+        children bindings{}; ///< `(temporary argument)` for each argument.
+    };
+    [[nodiscard]] constexpr auto shape_of(int place)
+        -> foundation::result<std::optional<place_form>>;
+    [[nodiscard]] constexpr auto
+    store_form(std::optional<place_form> const &shape, children operands,
+               int object) -> foundation::result<int>;
+    [[nodiscard]] constexpr auto access(int place)
+        -> foundation::result<place_access>;
+    [[nodiscard]] constexpr auto uses(place_access const &place)
+        -> foundation::result<children>;
+    [[nodiscard]] constexpr auto reading(place_access const &place)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto storing(place_access const &place, int object)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto binding(symbol::symbol_id name, int value)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto sequential(children const &bindings,
+                                            children const &body)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto
+    nested(foundation::static_vector<children, children{}.capacity()> const
+               &groups,
+           children const &body) -> foundation::result<int>;
+    [[nodiscard]] constexpr auto modify(host_macro op, children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto push(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto pop(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto parallel_set(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto exchange(host_macro op, children const &values)
+        -> foundation::result<int>;
+
+    using names_list =
+        foundation::static_vector<symbol::symbol_id, children{}.capacity()>;
+    /// The places of a PSETF, ROTATEF, SHIFTF or POP, in order: each one's
+    /// access, the LET* bindings of its group, and the temporary its group
+    /// binds last.
+    struct planned_places {
+        foundation::static_vector<children, children{}.capacity()> groups{};
+        foundation::static_vector<place_access, children{}.capacity()> places{};
+        names_list names{};
+    };
+    [[nodiscard]] constexpr auto plan(planned_places made, int place,
+                                      int object, std::string_view temporary)
+        -> foundation::result<planned_places>;
+    [[nodiscard]] constexpr auto stores(planned_places const &made,
+                                        names_list const &sources)
         -> foundation::result<int>;
 };
 
@@ -583,6 +688,21 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
     }
     if (op == host_macro::places) {
         return setf(values);
+    }
+    if (op == host_macro::increment || op == host_macro::decrement) {
+        return modify(op, values);
+    }
+    if (op == host_macro::push) {
+        return push(values);
+    }
+    if (op == host_macro::pop) {
+        return pop(values);
+    }
+    if (op == host_macro::parallel_set) {
+        return parallel_set(values);
+    }
+    if (op == host_macro::rotate || op == host_macro::shift) {
+        return exchange(op, values);
     }
     if (op == host_macro::handler_case) {
         if (values.size() < 2) {
@@ -1837,77 +1957,77 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::setf(
 template <class Tree, class Symbols>
 constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::store(
     int place, int object) -> foundation::result<int> {
+    return foundation::and_then(
+        shape_of(place), [&](std::optional<place_form> const &shape) {
+            children operands;
+            if (!shape) {
+                operands.push_back(place);
+            } else {
+                operands.append_range(out.branch(place).children |
+                                      std::views::drop(1));
+            }
+            return store_form(shape, std::move(operands), object);
+        });
+}
+
+/// The shape of @p place: empty for a variable, or the entry of
+/// @ref place_forms its operator names, after checking how many arguments
+/// it has.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::shape_of(int place)
+    -> foundation::result<std::optional<place_form>> {
     if (out.is_leaf(place)) {
         if (!symbol_at(out, place).valid()) {
             return foundation::parse_error{
                 {}, "setf place must be a variable or a form"};
         }
-        return form("SETQ", pack({place, object}));
+        return std::optional<place_form>{};
     }
-    // The kinds of place, and how many arguments each takes.
-    enum class kind { first, rest, nth, builtin };
-    struct place_form {
-        std::string_view name;
-        kind how;
-        int arguments;
-        int ordinal = 0; ///< Which element FIRST to TENTH names.
-        std::string_view store = {};
-    };
-    constexpr std::array<place_form, 19> forms{{
-        {"CAR", kind::first, 1},
-        {"CDR", kind::rest, 1},
-        {"REST", kind::rest, 1},
-        {"FIRST", kind::first, 1},
-        {"SECOND", kind::first, 1, 1},
-        {"THIRD", kind::first, 1, 2},
-        {"FOURTH", kind::first, 1, 3},
-        {"FIFTH", kind::first, 1, 4},
-        {"SIXTH", kind::first, 1, 5},
-        {"SEVENTH", kind::first, 1, 6},
-        {"EIGHTH", kind::first, 1, 7},
-        {"NINTH", kind::first, 1, 8},
-        {"TENTH", kind::first, 1, 9},
-        {"NTH", kind::nth, 2},
-        {"ELT", kind::builtin, 2, 0, "%SET-ELT"},
-        {"SVREF", kind::builtin, 2, 0, "%SET-SVREF"},
-        {"AREF", kind::builtin, 2, 0, "%SET-AREF"},
-        {"CHAR", kind::builtin, 2, 0, "%SET-CHAR"},
-        {"SCHAR", kind::builtin, 2, 0, "%SET-CHAR"},
-    }};
     auto const id = head_id(out, place);
     auto const names = [&](place_form const &candidate) {
         auto const found = symbols.find(candidate.name);
         return id.valid() && found && *found == id;
     };
-    auto const found = std::ranges::find_if(forms, names);
-    if (found == forms.end()) {
+    auto const found = std::ranges::find_if(place_forms, names);
+    if (found == place_forms.end()) {
         return foundation::parse_error{{}, "setf place is not supported"};
     }
-    place_form const &shape = *found;
-    children operands;
-    operands.append_range(out.branch(place).children | std::views::drop(1));
-    if (operands.size() != shape.arguments) {
+    if (static_cast<int>(out.branch(place).children.size()) - 1 !=
+        found->arguments) {
         return foundation::parse_error{
             {}, "setf place has the wrong number of arguments"};
     }
-    if (shape.how == kind::builtin) {
+    return std::optional<place_form>{*found};
+}
+
+/// The form that stores @p object in a place of shape @p shape whose
+/// arguments, or whose variable, are @p operands.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::store_form(
+    std::optional<place_form> const &shape, children operands, int object)
+    -> foundation::result<int> {
+    if (!shape) {
+        return form("SETQ", pack({operands[0], object}));
+    }
+    if (shape->how == place_kind::builtin) {
         operands.push_back(object);
-        return form(shape.store, std::move(operands));
+        return form(shape->store, std::move(operands));
     }
     auto const cell = [&]() -> foundation::result<int> {
-        if (shape.how == kind::nth) {
+        if (shape->how == place_kind::nth) {
             return form("NTHCDR", pack({operands[0], operands[1]}));
         }
-        if (shape.ordinal == 0) {
+        if (shape->ordinal == 0) {
             return operands[0];
         }
         return foundation::and_then(
-            leaf(reader::datum_atom{reader::datum_fixnum{shape.ordinal}}),
+            leaf(reader::datum_atom{reader::datum_fixnum{shape->ordinal}}),
             [&](int index) {
                 return form("NTHCDR", pack({index, operands[0]}));
             });
     };
-    bool const tail = shape.how == kind::rest;
+    bool const tail = shape->how == place_kind::rest;
     return foundation::and_then(cell(), [&](int at) {
         return foundation::and_then(
             form(tail ? "RPLACD" : "RPLACA", pack({at, object})),
@@ -1917,6 +2037,381 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::store(
     });
 }
 // 7c8067c3-ba7d-452e-97b7-ce4b7eea7d8a end
+
+// a9c4f5f4-a7e3-4eb7-ab19-7cd81a1b16c3
+/// Binds each argument of @p place to a fresh temporary.
+///
+/// A macro that reads a place and then stores into it uses the place's
+/// arguments twice, so it evaluates each once into an uninterned variable,
+/// left to right (CLHS 5.1.1.1), and both forms refer to the variables. A
+/// variable place needs none: reading and storing it evaluates nothing.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::access(int place)
+    -> foundation::result<place_access> {
+    return foundation::and_then(
+        shape_of(place),
+        [&](std::optional<place_form> const &shape)
+            -> foundation::result<place_access> {
+            if (!shape) {
+                place_access variable{};
+                variable.names.push_back(symbol_at(out, place));
+                return variable;
+            }
+            children arguments;
+            arguments.append_range(out.branch(place).children |
+                                   std::views::drop(1));
+            return foundation::fold_left_short(
+                arguments, place_access{shape},
+                [&](place_access made,
+                    int argument) -> foundation::result<place_access> {
+                    return foundation::and_then(
+                        fresh("PLACE"), [&](symbol::symbol_id name) {
+                            return foundation::fmap(
+                                [&](int bound) {
+                                    made.names.push_back(name);
+                                    made.bindings.push_back(bound);
+                                    return made;
+                                },
+                                binding(name, argument));
+                        });
+                });
+        });
+}
+
+/// A new leaf for each of @p place's names, for one reading or storing form.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::uses(
+    place_access const &place) -> foundation::result<children> {
+    return foundation::fold_left_short(
+        place.names, children{},
+        [&](children made,
+            symbol::symbol_id name) -> foundation::result<children> {
+            return foundation::fmap(
+                [&](int use) {
+                    made.push_back(use);
+                    return made;
+                },
+                symbol_node(name));
+        });
+}
+
+/// The form that reads @p place: the variable, or a call of the place's
+/// operator on its temporaries.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::reading(
+    place_access const &place) -> foundation::result<int> {
+    return foundation::and_then(
+        uses(place), [&](children operands) -> foundation::result<int> {
+            if (!place.shape) {
+                return operands[0];
+            }
+            return form(place.shape->name, std::move(operands));
+        });
+}
+
+/// The form that stores @p object in @p place and returns it: SETF's
+/// storing form, over the temporaries.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::storing(
+    place_access const &place, int object) -> foundation::result<int> {
+    return foundation::and_then(uses(place), [&](children operands) {
+        return store_form(place.shape, std::move(operands), object);
+    });
+}
+
+/// `(name value)`, one binding of LET*.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::binding(
+    symbol::symbol_id name, int value) -> foundation::result<int> {
+    return foundation::and_then(symbol_node(name), [&](int variable) {
+        return branch(reader::datum_branch::list, pack({variable, value}));
+    });
+}
+
+/// `(let* bindings . body)`, or the body alone with no bindings.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::sequential(
+    children const &bindings, children const &body) -> foundation::result<int> {
+    if (bindings.empty()) {
+        return body.size() == 1 ? foundation::result<int>{body[0]}
+                                : form("PROGN", body);
+    }
+    if (body.size() + 1 >= body.capacity()) {
+        return foundation::parse_error{{}, "macro expansion list too wide"};
+    }
+    return foundation::and_then(branch(reader::datum_branch::list, bindings),
+                                [&](int list) {
+                                    auto all = pack({list});
+                                    all.append_range(body);
+                                    return form("LET*", std::move(all));
+                                });
+}
+
+/// One LET* for each of @p groups, outermost first, around @p body.
+///
+/// Each place's temporaries get their own LET*, so no binding list is wider
+/// than one place's, and a later group's forms see the earlier ones.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::nested(
+    foundation::static_vector<children, children{}.capacity()> const &groups,
+    children const &body) -> foundation::result<int> {
+    auto const wrapped = foundation::fold_left_short(
+        groups | std::views::reverse, body,
+        [&](children inner,
+            children const &group) -> foundation::result<children> {
+            return foundation::fmap([](int node) { return pack({node}); },
+                                    sequential(group, inner));
+        });
+    return foundation::and_then(
+        wrapped, [&](children const &forms) { return sequential({}, forms); });
+}
+
+/// `(incf place [delta])` and `(decf place [delta])` store the place's
+/// value plus or minus @p delta, 1 by default, and return it.
+///
+/// `(incf (svref v i) d)` becomes
+/// `(let* ((#:place v) (#:place i)) (%set-svref #:place #:place
+/// (+ (svref #:place #:place) d)))`: the place's arguments, then its
+/// value, then the delta are evaluated once each, in that order.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::modify(
+    host_macro op, children const &values) -> foundation::result<int> {
+    bool const up = op == host_macro::increment;
+    if (values.size() < 2 || values.size() > 3) {
+        return foundation::parse_error{
+            {},
+            up ? "incf takes a place and an optional delta"
+               : "decf takes a place and an optional delta"};
+    }
+    return foundation::and_then(
+        access(values[1]), [&](place_access const &place) {
+            auto const delta =
+                values.size() == 3
+                    ? foundation::result<int>{values[2]}
+                    : leaf(reader::datum_atom{reader::datum_fixnum{1}});
+            return foundation::and_then(delta, [&](int by) {
+                return foundation::and_then(reading(place), [&](int old) {
+                    return foundation::and_then(
+                        form(up ? "+" : "-", pack({old, by})), [&](int sum) {
+                            return foundation::and_then(
+                                storing(place, sum), [&](int stored) {
+                                    return sequential(place.bindings,
+                                                      pack({stored}));
+                                });
+                        });
+                });
+            });
+        });
+}
+
+/// `(push item place)` stores `(cons item place)` in the place and returns
+/// it. The item is evaluated first, so it gets its own temporary when the
+/// place has arguments.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::push(
+    children const &values) -> foundation::result<int> {
+    if (values.size() != 3) {
+        return foundation::parse_error{{}, "push takes an item and a place"};
+    }
+    return foundation::and_then(
+        access(values[2]), [&](place_access const &place) {
+            auto const item = [&]() -> foundation::result<children> {
+                if (place.bindings.empty()) {
+                    return pack({values[1]});
+                }
+                return foundation::and_then(
+                    fresh("ITEM"), [&](symbol::symbol_id name) {
+                        return foundation::and_then(
+                            binding(name, values[1]), [&](int bound) {
+                                return foundation::fmap(
+                                    [&](int use) { return pack({bound, use}); },
+                                    symbol_node(name));
+                            });
+                    });
+            };
+            return foundation::and_then(item(), [&](children const &made) {
+                children bindings;
+                bindings.append_range(made | std::views::take(made.size() - 1));
+                bindings.append_range(place.bindings);
+                return foundation::and_then(reading(place), [&](int old) {
+                    return foundation::and_then(
+                        form("CONS", pack({made[made.size() - 1], old})),
+                        [&](int cell) {
+                            return foundation::and_then(
+                                storing(place, cell), [&](int stored) {
+                                    return sequential(bindings, pack({stored}));
+                                });
+                        });
+                });
+            });
+        });
+}
+
+/// `(pop place)` stores the CDR of the place's list and returns its CAR;
+/// from an empty list it returns `nil` and stores `nil`.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::pop(
+    children const &values) -> foundation::result<int> {
+    if (values.size() != 2) {
+        return foundation::parse_error{{}, "pop takes a place"};
+    }
+    auto const planned = plan({}, values[1], -1, "LIST");
+    return foundation::and_then(planned, [&](planned_places const &made) {
+        auto const call = [&](std::string_view name) {
+            return foundation::and_then(
+                symbol_node(made.names[0]),
+                [&](int list) { return form(name, pack({list})); });
+        };
+        return foundation::and_then(call("CDR"), [&](int rest) {
+            return foundation::and_then(
+                storing(made.places[0], rest), [&](int stored) {
+                    return foundation::and_then(call("CAR"), [&](int first) {
+                        return sequential(made.groups[0],
+                                          pack({stored, first}));
+                    });
+                });
+        });
+    });
+}
+
+/// Adds @p place to @p made: its access, and a fresh temporary bound after
+/// its arguments to @p object, or to the place's value if @p object is
+/// negative.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::plan(
+    planned_places made, int place, int object, std::string_view temporary)
+    -> foundation::result<planned_places> {
+    return foundation::and_then(
+        access(place), [&](place_access const &accessed) {
+            auto const value = object < 0 ? reading(accessed)
+                                          : foundation::result<int>{object};
+            return foundation::and_then(value, [&](int initial) {
+                return foundation::and_then(
+                    fresh(temporary), [&](symbol::symbol_id name) {
+                        return foundation::fmap(
+                            [&](int bound) {
+                                children group = accessed.bindings;
+                                group.push_back(bound);
+                                made.groups.push_back(group);
+                                made.places.push_back(accessed);
+                                made.names.push_back(name);
+                                return made;
+                            },
+                            binding(name, initial));
+                    });
+            });
+        });
+}
+
+/// Stores each of @p sources' variables in the matching place of @p made,
+/// in order, as one form.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::stores(
+    planned_places const &made, names_list const &sources)
+    -> foundation::result<int> {
+    auto const forms = foundation::fold_left_short(
+        std::views::zip(made.places, sources), children{},
+        [&](children done, auto const &pair) -> foundation::result<children> {
+            auto const &[place, source] = pair;
+            return foundation::and_then(symbol_node(source), [&](int use) {
+                return foundation::fmap(
+                    [&](int stored) {
+                        done.push_back(stored);
+                        return done;
+                    },
+                    storing(place, use));
+            });
+        });
+    return foundation::and_then(
+        forms, [&](children const &all) { return sequential({}, all); });
+}
+
+/// `(psetf place object...)` evaluates every place's arguments and every
+/// object, left to right, then stores each object, and returns `nil`.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::parallel_set(
+    children const &values) -> foundation::result<int> {
+    auto const pairs = values | std::views::drop(1);
+    if (pairs.size() % 2 != 0) {
+        return foundation::parse_error{
+            {}, "psetf takes places and objects in pairs"};
+    }
+    if (pairs.empty()) {
+        return named("NIL");
+    }
+    auto const planned = foundation::fold_left_short(
+        pairs | std::views::chunk(2), planned_places{},
+        [&](planned_places made, auto const &pair) {
+            return plan(std::move(made), pair[0], pair[1], "NEW");
+        });
+    return foundation::and_then(planned, [&](planned_places const &made) {
+        return foundation::and_then(stores(made, made.names), [&](int all) {
+            return foundation::and_then(named("NIL"), [&](int nil) {
+                return nested(made.groups, pack({all, nil}));
+            });
+        });
+    });
+}
+
+/// `(rotatef place...)` stores each place's old value in the place before
+/// it, the first's in the last, and returns `nil`. `(shiftf place...
+/// object)` stores each in the place before it, and the object in the
+/// last, and returns the first's old value.
+///
+/// Each place's arguments are evaluated and then its value read, place by
+/// place, left to right; SHIFTF's object comes after them all.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::exchange(
+    host_macro op, children const &values) -> foundation::result<int> {
+    bool const shift = op == host_macro::shift;
+    if (shift && values.size() < 3) {
+        return foundation::parse_error{{},
+                                       "shiftf takes places and a new value"};
+    }
+    if (values.size() == 1) {
+        return named("NIL");
+    }
+    auto const count = static_cast<int>(values.size()) - (shift ? 2 : 1);
+    auto const planned = foundation::fold_left_short(
+        values | std::views::drop(1) | std::views::take(count),
+        planned_places{}, [&](planned_places made, int place) {
+            return plan(std::move(made), place, -1, "OLD");
+        });
+    auto const completed = foundation::and_then(
+        planned,
+        [&](planned_places made) -> foundation::result<planned_places> {
+            if (!shift) {
+                return made;
+            }
+            return foundation::and_then(
+                fresh("NEW"), [&](symbol::symbol_id name) {
+                    return foundation::fmap(
+                        [&](int bound) {
+                            made.groups[made.groups.size() - 1].push_back(
+                                bound);
+                            made.names.push_back(name);
+                            return made;
+                        },
+                        binding(name, values[values.size() - 1]));
+                });
+        });
+    return foundation::and_then(completed, [&](planned_places const &made) {
+        names_list sources;
+        sources.append_range(made.names | std::views::drop(1));
+        if (!shift) {
+            sources.push_back(made.names[0]);
+        }
+        auto const result = shift ? symbol_node(made.names[0]) : named("NIL");
+        return foundation::and_then(result, [&](int value) {
+            return foundation::and_then(stores(made, sources), [&](int all) {
+                return nested(made.groups, pack({all, value}));
+            });
+        });
+    });
+}
+// a9c4f5f4-a7e3-4eb7-ab19-7cd81a1b16c3 end
 
 // fd714faf-0d6c-43e8-9936-d15b035255fc
 template <class Tree, class Symbols>
@@ -1958,7 +2453,14 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
                                "RESTART-BIND",
                                "RESTART-CASE",
                                "WITH-SIMPLE-RESTART",
-                               "SETF"};
+                               "SETF",
+                               "INCF",
+                               "DECF",
+                               "PUSH",
+                               "POP",
+                               "PSETF",
+                               "ROTATEF",
+                               "SHIFTF"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);
