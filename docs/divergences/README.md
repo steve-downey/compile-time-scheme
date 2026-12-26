@@ -80,7 +80,8 @@ Five classes:
 | DIV-0041 | list operations take lists only, and a subset of the library | `scope-decision` | strings and vectors are sequences since 2026-12-24 and 2026-12-25, except to SORT; many sequence functions absent; improper lists rejected before a walk; may be pinned |
 | DIV-0042 | characters are bytes with ASCII meaning, and strings do not change | `scope-decision` | 256 codes, only ASCII letters and digits; SETF of CHAR since 2026-12-25, but no destructive string functions; a literal is fresh each evaluation; strings are simple, and sequences since 2026-12-24; may be pinned |
 | DIV-0043 | vectors are simple, of one dimension, and do not change | `scope-decision` | SETF of SVREF and AREF since 2026-12-25, but no FILL or REPLACE; no specialized or adjustable arrays; a literal is fresh each evaluation; reads walk a list; may be pinned |
-| DIV-0044 | SETF stores only into the built-in places, through functions a program can see | `scope-decision` | no setf functions, DEFSETF or macro places; no PSETF, INCF, PUSH or POP; store builtins are visible; malformed SETF fails at expansion; stores into literals allowed; may be pinned |
+| DIV-0044 | SETF stores only into the built-in places, through functions a program can see | `scope-decision` | no setf functions, DEFSETF or macro places; no PUSHNEW or DEFINE-MODIFY-MACRO; store builtins are visible; malformed SETF fails at expansion; stores into literals allowed; may be pinned |
+| DIV-0045 | fixnum arithmetic outside `int` is undefined | `defect` | `+`, `-`, `*` overflow C++ `int` unchecked; wraps at run time, fails to compile in a constant evaluation; INCF and DECF inherit it; must not be pinned |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.

@@ -179,4 +179,5 @@ The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-pla
 - [ ] strings-as-sequences: the sequence functions on strings — implemented; post and pin pending
 - [ ] vectors: simple vectors as values and as sequences — implemented; post and pin pending
 - [ ] places-and-setf: SETF of the built-in places — implemented; post and pin pending
-- [ ] place-macros: PSETF, INCF, DECF, PUSH, POP, ROTATEF and SHIFTF — briefed in `step-brief-language.md`, not dispatched
+- [ ] place-macros: PSETF, INCF, DECF, PUSH, POP, ROTATEF and SHIFTF — implemented; post and pin pending
+- [ ] destructive-sequences: FILL, REPLACE, NSTRING-UPCASE, in-place SORT of strings and vectors, PUSHNEW — briefed in `step-brief-language.md`, not dispatched

@@ -52,3 +52,17 @@ A test may pin any of these items.
 Item 2 closes for the macros with the next step, which has to bind a place's arguments to fresh temporaries.
 Item 1 narrows if a place is needed that cannot be written as a call, or when `cl` has setf functions.
 Item 5 closes with DIV-0042 item 3, when a literal is made once.
+
+## 2026-12-25: the macros that read and write a place
+
+The second step of the places lane (`step-brief-language.md`, branch `cl-place-macros`) adds INCF, DECF, PUSH, POP, PSETF, ROTATEF and SHIFTF, over the places SETF stores into.
+
+- **Item 2 narrows.**
+  Those seven macros now exist.
+  PUSHNEW, DEFINE-MODIFY-MACRO, FILL, REPLACE and the destructive string functions are still absent.
+- **Item 3 covers them.**
+  Each expands into SETF's storing form and a call of the place's own reader, so a program that redefines CAR, RPLACA or a store builtin changes what they do too.
+- **Item 4 covers them.**
+  A wrong number of arguments to any of them, an odd number to PSETF, or a place that is not supported is an error when the program is expanded, and HANDLER-CASE cannot catch it.
+  The messages name the macro where the macro's own arguments are wrong, and SETF where the place is.
+- INCF and DECF of a sum outside `int` are undefined, as `+` and `-` are; DIV-0045 records that.
