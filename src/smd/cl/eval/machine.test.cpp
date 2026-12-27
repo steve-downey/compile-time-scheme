@@ -965,3 +965,59 @@ static_assert(dynamic_bindings_do_not_survive_a_failed_invocation());
 TEST_CASE("MachineTest - DynamicRestorationBeforeFreshInvocation") {
     CHECK(dynamic_bindings_do_not_survive_a_failed_invocation());
 }
+
+namespace {
+// The machine runs no macro expander, so these tests establish their handlers
+// with the %HANDLER-BIND builtin and leave by THROW, as HANDLER-CASE would.
+
+// A result outside the fixnum range signals an ARITHMETIC-ERROR, whose
+// operation and operands name the call; so does a quotient that is a ratio.
+// SBCL gives a bignum and a ratio; `cl` has neither yet (DIV-0046).
+constexpr auto an_unrepresentable_result_signals() -> bool {
+    return yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
+                  "(c) (throw 'k 7))) (lambda () (+ 2147483647 1))))",
+                  7) &&
+           yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
+                  "(c) (throw 'k (length (arithmetic-error-operands c))))) "
+                  "(lambda () (* 65536 65536))))",
+                  2) &&
+           yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
+                  "(c) (throw 'k (if (eq (arithmetic-error-operation c) '1+) "
+                  "7 0)))) (lambda () (1+ 2147483647))))",
+                  7) &&
+           yields("(catch 'k (%handler-bind (list 'division-by-zero (lambda "
+                  "(c) (throw 'k 1)) 'arithmetic-error (lambda (c) (throw 'k "
+                  "7))) (lambda () (/ 1 2))))",
+                  7) &&
+           yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
+                  "(c) (throw 'k 7))) (lambda () (floor -2147483648 -1))))",
+                  7) &&
+           is_error("(- -2147483648)");
+}
+
+// A zero divisor signals DIVISION-BY-ZERO even when the dividend is zero, as
+// ANSI says; SBCL returns 0 for (/ 0 0).
+constexpr auto zero_by_zero_signals() -> bool {
+    return yields("(catch 'k (%handler-bind (list 'division-by-zero (lambda "
+                  "(c) (throw 'k 7))) (lambda () (/ 0 0))))",
+                  7);
+}
+
+// TYPEP answers the numeric type names, and a numeric name is not a
+// condition type.
+constexpr auto typep_knows_the_numeric_types() -> bool {
+    return yields("(if (typep 3 'fixnum) 7 0)", 7) &&
+           yields("(if (typep 'a 'integer) 0 7)", 7) &&
+           yields("(if (typep (make-condition 'error) 'number) 0 7)", 7);
+}
+} // namespace
+
+static_assert(an_unrepresentable_result_signals());
+static_assert(zero_by_zero_signals());
+static_assert(typep_knows_the_numeric_types());
+
+TEST_CASE("MachineTest - IntegerArithmetic") {
+    CHECK(an_unrepresentable_result_signals());
+    CHECK(zero_by_zero_signals());
+    CHECK(typep_knows_the_numeric_types());
+}

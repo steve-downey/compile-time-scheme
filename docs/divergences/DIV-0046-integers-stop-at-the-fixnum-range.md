@@ -1,0 +1,47 @@
+# DIV-0046: integers stop at the fixnum range, and `/` gives no ratios
+
+- **Status:** open
+- **Date:** 2026-12-26
+- **Step:** numeric tower, first step: integer arithmetic and the shared numeric policy (`step-brief-language.md`)
+- **Class:** `scope-decision`
+- **Authority diverged from:** ANSI Common Lisp, 12.1
+
+## What diverged
+
+1. **Integers are fixnums, and a fixnum is a C++ `int`.**
+   The range is -2147483648 to 2147483647.
+   A result outside it signals an `arithmetic-error`, whose operation is the function and whose operands are its arguments.
+   ANSI makes the result an integer of any size: SBCL returns a bignum.
+   Each partial result of `+`, `-` and `*` is checked, so `(+ 2147483647 1 -1)` signals too, where SBCL returns 2147483647.
+2. **`/` of integers gives an integer or signals.**
+   When the quotient is not an integer, `/` signals an `arithmetic-error`; ANSI makes it a ratio.
+   `(/ 2)` is a ratio too, so only `(/ 1)` and `(/ -1)` succeed with one argument.
+   A zero divisor signals `division-by-zero` before any ratio is found, wherever it falls among the arguments.
+3. **MOST-POSITIVE-FIXNUM and MOST-NEGATIVE-FIXNUM are not defined.**
+   Their values would be 2147483647 and -2147483648.
+4. **Integer syntax outside the fixnum range is read but not evaluated.**
+   The reader keeps it as a bignum datum, and evaluating one is an error, as it was before this step.
+5. **TYPEP knows NUMBER, REAL, RATIONAL, INTEGER and FIXNUM, and no other numeric type.**
+   Each holds of exactly the fixnums, since a fixnum is the only number there is.
+   BIT, UNSIGNED-BYTE, compound specifiers such as `(integer 0 9)`, and the type names of floats and ratios are not answered.
+6. **Absent integer functions.**
+   GCD, LCM, ISQRT, EXPT, SIGNUM, the bit and byte functions such as LOGAND and ASH, and the radix printer are not implemented.
+
+ANSI says `/` should signal `division-by-zero` for a zero divisor, and `cl` does so for `(/ 0 0)`.
+SBCL 2.6.0's interpreter returns 0 there, so that case is pinned by a unit test rather than checked against SBCL.
+
+## Why
+
+The numeric tower lane in `docs/cl-language-plan.md` gives bignums, ratios and floats a step each, after the shared policy that this step writes in `docs/compiler_architecture.org`, section "The numeric policy and integer arithmetic".
+Until the bignum step, there is no integer wider than a fixnum to produce, and until the ratio step, no ratio.
+An error the program can handle is the closest answer that is not wrong.
+
+## Consequences
+
+A test may pin each item.
+The bignum step changes item 1 from an error to the right integer, and items 3 and 4 with it; the ratio step changes item 2.
+Neither changes an answer that `cl` gives today without an error, which is what the policy requires of them.
+
+## Revisit condition
+
+Items 1, 3 and 4 close with the bignum step, item 2 with the ratio step, item 5 as each numeric type arrives and with compound type specifiers, and item 6 when a step adds those functions.

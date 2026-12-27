@@ -134,11 +134,13 @@ enum class condition_type : unsigned char {
     program_error,
     cell_error,
     unbound_variable,
-    undefined_function
+    undefined_function,
+    arithmetic_error,
+    division_by_zero
 };
 
 /// How many standard condition types there are.
-inline constexpr int condition_type_count = 13;
+inline constexpr int condition_type_count = 15;
 
 /// The standard condition slots, each named for its reader.
 enum class condition_slot : unsigned char {
@@ -146,11 +148,13 @@ enum class condition_slot : unsigned char {
     format_arguments,
     datum,
     expected_type,
-    name
+    name,
+    operation,
+    operands
 };
 
 /// How many standard condition slots there are.
-inline constexpr int condition_slot_count = 5;
+inline constexpr int condition_slot_count = 7;
 
 /// A condition object: its type, and a handle to the cons cell that holds
 /// its slots.

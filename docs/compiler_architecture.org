@@ -857,6 +857,93 @@ They stay in the call, after the place is read, so they are evaluated after the 
 The 133 cases are checked at compile time in 17 slices of 8, and the largest slice peaks at 3.34 GB under Asan.
 The conformance driver test peaks at 9.06 GB, against 9.03 GB before this step.
 
+** The numeric policy and integer arithmetic
+:PROPERTIES:
+:CUSTOM_ID: 7e614e55-bb28-4a30-a01c-760cad477fe2
+:END:
+
+=cl= has had one kind of number, a fixnum held in a C++ =int=, and six functions on it.
+The numeric tower arrives one type at a time, so the rules that decide how two types combine are fixed here, before the second type exists.
+Each later step then implements a stated rule, and none of them changes an answer an earlier step gave without an error.
+
+*** The types, and the order they arrive in
+
+The integers come first: fixnums now, and bignums in the next numeric step.
+A bignum is an integer outside the fixnum range, and never one inside it, so an integer has one representation and EQL of two integers compares their values (CLHS 12.1.4.1.2, 12.1.3).
+Ratios come after bignums, because a ratio's numerator and denominator are integers of any size.
+A ratio is always in lowest terms with a positive denominator, and one whose denominator would be 1 is an integer instead (CLHS 12.1.3.2), so a ratio, too, has one representation.
+Floats come last.
+There are two representations, as in SBCL: SINGLE-FLOAT is a C++ =float= and DOUBLE-FLOAT a C++ =double=, SHORT-FLOAT is SINGLE-FLOAT and LONG-FLOAT is DOUBLE-FLOAT, which CLHS 12.1.4.2 permits.
+=*read-default-float-format*= is SINGLE-FLOAT, so =1.0= reads as a single float, as it does in SBCL.
+Complex numbers are not planned.
+
+*** How an operation on two types chooses its result
+
+An operation on two rationals gives a rational, exact and canonical: integers give an integer, and an integer and a ratio, or two ratios, give a ratio or, if it reduces to one, an integer.
+An operation on a rational and a float converts the rational to the float's format first, and gives a float of that format (CLHS 12.1.4.1).
+An operation on two floats gives a float of the larger of their formats (CLHS 12.1.4.4).
+These are the contagion rules of ANSI, and they are applied pairwise, left to right, as the arithmetic folds over its arguments.
+
+*** How numbers of different types compare
+
+The ordering functions and ~=~ compare exactly.
+Comparing a rational and a float converts the float to a rational, not the other way, so no precision is lost in the comparison (CLHS 12.1.4.1.1): =(= 1 1.0)= is true, and a float compares equal only to the one rational it is.
+EQL is true of two numbers of the same type with the same value, and false across types: =(eql 1 1.0)= is false, and so is =(eql 0.0 -0.0)=, since their representations differ.
+EQUAL compares numbers as EQL does.
+EQUALP compares them with ~=~, so =(equalp 1 1.0)= is true.
+
+*** What an operation does with a result its types cannot hold
+
+An integer result is never too large once bignums exist.
+Until then, a result outside the fixnum range signals an =arithmetic-error=, whose operation is the function and whose operands are its arguments (DIV-0046).
+A quotient that is not an integer signals the same until ratios exist.
+A zero divisor signals =division-by-zero=, an =arithmetic-error=, for any type.
+A float operation whose result overflows, or that divides by zero, signals =floating-point-overflow= or =division-by-zero=, as SBCL does with its default traps, so no infinity and no NaN is ever a value.
+
+*** Where each type's value lives
+
+No runtime value type is parameterised on a capacity (decision D14).
+A fixnum and a float are immediate: each fits in =value= beside the other alternatives.
+A bignum is a handle, an offset, a length and a sign, into a pool of the heap that holds its digits, as a string is a handle into the pool of characters.
+A ratio is a handle to a cons cell of the heap that holds its numerator and its denominator, as a condition is a handle to the cell that holds its slots.
+
+*** Integer arithmetic in this step
+
+Each integer function computes its result in =long long=, which holds the product of two fixnums, and checks the result against the fixnum range before it narrows it to =int=.
+No step of the arithmetic can then overflow =int= or =long long=, so there is no undefined behaviour to reach, and the same code runs in a constant evaluation, where an overflow in =int= would fail to compile, as it runs at run time.
+=+=, =-= and =*= fold over their arguments and check each partial result.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::1ff49ac6-fc5b-4c9b-89db-bc86919ce612]] :lines 2- :src cpp :end "1ff49ac6-fc5b-4c9b-89db-bc86919ce612 end"
+
+FLOOR, CEILING, TRUNCATE and ROUND share one division.
+C++ division truncates, so TRUNCATE is C++'s answer, and the others adjust it by one: FLOOR down when the remainder's sign is not the divisor's, CEILING up when it is.
+ROUND starts from FLOOR and moves up when twice the remainder passes the divisor, or reaches it with an odd quotient, which rounds a tie to even.
+MOD and REM are the remainders of FLOOR and TRUNCATE.
+The four return two values, the quotient and the remainder, through the same carrier VALUES uses.
+The one quotient that can leave the fixnum range is the smallest fixnum divided by -1, and it signals like any other overflow.
+
+=/= of integers gives an integer when the division is exact, and signals otherwise, until ratios exist.
+It looks for a zero divisor among all its arguments before it divides, so a zero divisor signals =division-by-zero= even where an earlier quotient would have been a ratio.
+ANSI says =/= should signal =division-by-zero= for a zero divisor, and =cl= does so for =(/ 0 0)=; SBCL's interpreter returns 0 there.
+
+A builtin reports its failure as a diagnostic, and the machine turns that into a condition by reading the arguments again.
+A failure on a non-number is a =type-error=, whose expected type is the one the function's arguments must have: INTEGER for EVENP and ODDP, REAL for the functions that order or round, NUMBER for the rest.
+A failure on numbers is a =division-by-zero= if a divisor is zero, and an =arithmetic-error= otherwise.
+The machine makes the condition with the symbol that names the function as its operation and a fresh list of the arguments as its operands.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::68f38180-f921-478c-8a50-bf9277209c72]] :lines 2- :src cpp :end "68f38180-f921-478c-8a50-bf9277209c72 end"
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::79ad3abc-f720-4987-8106-9ac17ff2a382]] :lines 2- :src cpp :end "79ad3abc-f720-4987-8106-9ac17ff2a382 end"
+
+=arithmetic-error= and =division-by-zero= join the standard condition types, with the two slots OPERATION and OPERANDS and their readers.
+TYPEP answers NUMBER, REAL, RATIONAL, INTEGER and FIXNUM, each of which holds of exactly the fixnums for now.
+
+There are now 204 builtins, whose names take 1,676 characters, in symbol tables of 256 entries and 2,048 characters, which do not grow.
+
+Compile memory under Asan: the largest of the 15 new conformance slices peaks at 3.64 GB.
+The driver test peaks at 9.31 GB and the machine test at 3.57 GB, against 9.06 GB and 3.41 GB before.
+The machine and macro expander tests share the conformance compiles' job pool, so the worst pair that compiles at once is the driver test with the expander test, about 13.6 GB.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

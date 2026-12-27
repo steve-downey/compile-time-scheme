@@ -98,6 +98,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     cl_corpus_slices(places 8 16)
     cl_corpus_slices(place_macros 8 16)
     cl_corpus_slices(destructive_sequences 8 17)
+    cl_corpus_slices(integer_arithmetic 10 15)
 
     include(Catch)
     catch_discover_tests(cl_conformance_test)

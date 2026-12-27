@@ -110,6 +110,17 @@ inline constexpr std::array<condition_type_entry, condition_type_count>
                        condition_type::serious_condition,
                        condition_type::condition),
          "unhandled undefined-function"},
+        {"ARITHMETIC-ERROR", condition_type::arithmetic_error,
+         condition_set(condition_type::arithmetic_error, condition_type::error,
+                       condition_type::serious_condition,
+                       condition_type::condition),
+         "unhandled arithmetic-error"},
+        {"DIVISION-BY-ZERO", condition_type::division_by_zero,
+         condition_set(condition_type::division_by_zero,
+                       condition_type::arithmetic_error, condition_type::error,
+                       condition_type::serious_condition,
+                       condition_type::condition),
+         "unhandled division-by-zero"},
     }};
 
 /// Returns true if a condition of type @p type is also of type @p super.
@@ -143,6 +154,10 @@ inline constexpr std::array<condition_slot_entry, condition_slot_count>
         {":EXPECTED-TYPE", "TYPE-ERROR-EXPECTED-TYPE",
          condition_type::type_error, true},
         {":NAME", "CELL-ERROR-NAME", condition_type::cell_error, false},
+        {":OPERATION", "ARITHMETIC-ERROR-OPERATION",
+         condition_type::arithmetic_error, false},
+        {":OPERANDS", "ARITHMETIC-ERROR-OPERANDS",
+         condition_type::arithmetic_error, true},
     }};
 // ec82520e-1eee-4ee4-90d2-10aafb11e37b end
 
