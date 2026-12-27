@@ -943,7 +943,9 @@ There are now 204 builtins, whose names take 1,676 characters, in symbol tables 
 Compile memory under Asan: the largest of the 15 new conformance slices peaks at 3.64 GB.
 The machine test peaks at 3.57 GB, against 3.41 GB before.
 The driver test reached 9.31 GB, so its checks are now split across four files, which peak at 5.32, 4.77, 5.26 and 3.09 GB.
-The machine and macro expander tests share the conformance compiles' job pool, so the worst pair that compiles at once is the first driver file with the expander test, about 9.6 GB.
+A Debug build needs more than Asan for some slices: CI ran out of memory on the special variables slice, which peaks at 11.7 GB in Debug.
+The eleven older tables whose slices passed 4 GB in Debug now compile 16 cases to a slice, or 12 for special variables, and no slice measured in Debug peaks above 4.1 GB.
+The machine and macro expander tests share the conformance compiles' job pool, so the worst pair that compiles at once is the first driver file with the expander test, about 9.6 GB under Asan.
 
 ** The interned symbol table survives into the runtime program
 
