@@ -32,6 +32,9 @@ if(SCHEMEPOC_ENABLE_TESTING)
         PRIVATE
             corpus.test.cpp
             driver.test.cpp
+            driver_keyword_lists.test.cpp
+            driver_lambda_lists.test.cpp
+            driver_macros.test.cpp
             reader_differential.test.cpp
             sbcl_differential.test.cpp
     )
