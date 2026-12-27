@@ -511,6 +511,15 @@ static_assert(expands_to("(push a x)", "(SETQ X (CONS A X))"));
 static_assert(expands_to("(push a (cdr p))",
                          "(LET* ((ITEM A) (PLACE P)) (CDR (RPLACD PLACE "
                          "(CONS ITEM (CDR PLACE)))))"));
+static_assert(expands_to("(pushnew a x)", "(SETQ X (ADJOIN A X))"));
+static_assert(expands_to("(pushnew a x :test f :key g)",
+                         "(SETQ X (ADJOIN A X :TEST F :KEY G))"));
+static_assert(expands_to("(pushnew a (car p) :test f)",
+                         "(LET* ((ITEM A) (PLACE P)) (CAR (RPLACA PLACE "
+                         "(ADJOIN ITEM (CAR PLACE) :TEST F))))"));
+static_assert(expands_to("(pushnew a)", "error"));
+static_assert(expands_to("(pushnew a x :test)", "error"));
+static_assert(expands_to("(pushnew a (foo x))", "error"));
 static_assert(expands_to("(pop x)",
                          "(LET* ((LIST X)) (SETQ X (CDR LIST)) (CAR LIST))"));
 static_assert(expands_to("(psetf)", "NIL"));

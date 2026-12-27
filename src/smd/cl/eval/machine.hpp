@@ -311,6 +311,10 @@ enum class sort_stage : unsigned char {
 /// the pass's output. The cells moved are the argument's own, so a sort
 /// makes no cell and needs no storage beyond this frame. A tie keeps the
 /// left element first, which is what makes the sort stable.
+///
+/// A string or a vector is sorted as a fresh list of its elements, which
+/// are then stored back into it, so it keeps its identity, and the
+/// predicate sees the sequence whole for as long as the sort runs.
 struct k_sort {
     sort_stage stage{}; ///< What the pending call answers.
     value predicate{};  ///< The ordering predicate.
@@ -321,6 +325,7 @@ struct k_sort {
     value left{};       ///< The left run of the merge in progress.
     value right{};      ///< The right run of the merge in progress.
     value right_key{};  ///< The key of the right run's first element.
+    value target{};     ///< The string or vector sorted, or `nil`.
     int width = 1;      ///< The length of the runs this pass merges.
     int length = 0;     ///< The length of the whole list.
 };
@@ -687,6 +692,20 @@ class machine {
     /// CONCATENATE: joins the sequences after the result type in @p args.
     constexpr auto apply_concatenate(arg_list const &args) -> void;
 
+    /// FILL: stores the item in @p args at each position of the sequence
+    /// between its bounds.
+    constexpr auto apply_fill(arg_list const &args) -> void;
+
+    /// REPLACE: stores the elements of the second sequence in @p args, from
+    /// its start, into the first, from its start, for as many positions as
+    /// the shorter of the two bounded regions holds.
+    constexpr auto apply_replace(arg_list const &args) -> void;
+
+    /// NSTRING-UPCASE and its relatives: converts the string in @p args to
+    /// @p wanted between its bounds, in place.
+    constexpr auto apply_case_in_place(text_case wanted, arg_list const &args)
+        -> void;
+
     /// MAKE-ARRAY of one dimension: makes a vector of the size in @p args,
     /// filled from its keyword arguments.
     constexpr auto apply_make_array(arg_list const &args) -> void;
@@ -768,6 +787,10 @@ class machine {
 
     /// Compares the first elements of @p f's two runs.
     constexpr auto sort_compare(detail::k_sort &f) -> void;
+
+    /// Returns @p f's sorted list, or stores its elements back into the
+    /// string or vector @p f sorts and returns that.
+    constexpr auto sort_finish(detail::k_sort &f) -> void;
 
     /// Acts on what @p f's key or predicate returned.
     constexpr auto sort_answer(detail::k_sort &f, value const &answer) -> void;
@@ -3275,7 +3298,7 @@ template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto
 machine<Limits, CoreTree, SymbolTable>::begin_sort(arg_list const &args)
     -> void {
-    if (!all_proper(args | std::views::take(1))) {
+    if (!all_proper(args | std::views::take(1), true)) {
         return;
     }
     auto const keys = read_walk_keys(builtin_op::sort, args, 2);
@@ -3284,16 +3307,24 @@ machine<Limits, CoreTree, SymbolTable>::begin_sort(arg_list const &args)
                      nil_value(known_), "bad keyword arguments");
         return;
     }
-    int const length = detail::list_end(store_, args[0]).cells;
+    int const length = detail::sequence_length(store_, args[0]);
     if (length < 2) {
         complete(outcome{args[0]});
+        return;
+    }
+    bool const spelled_out = std::holds_alternative<value_string>(args[0]) ||
+                             std::holds_alternative<value_vector>(args[0]);
+    auto const spelled = spell_sequences(args, 0, 1);
+    if (!spelled.has_value()) {
+        complete(outcome{spelled.error()});
         return;
     }
     detail::k_sort f{};
     f.predicate = args[1];
     f.key = (*keys)[detail::key_keyword].value_or(nil_value(known_));
-    f.pending = args[0];
+    f.pending = spelled.value()[0];
     f.merged = nil_value(known_);
+    f.target = spelled_out ? args[0] : nil_value(known_);
     f.length = length;
     if (push(frame{std::move(f)})) {
         sort_next(std::get<detail::k_sort>(konts_[konts_.size() - 1]));
@@ -3330,7 +3361,7 @@ machine<Limits, CoreTree, SymbolTable>::sort_next(detail::k_sort &f) -> void {
         // A pass has ended, and its runs are twice as long.
         f.width *= 2;
         if (f.width >= f.length) {
-            walk_return(f.merged);
+            sort_finish(f);
             return;
         }
         f.pending = f.merged;
@@ -3348,6 +3379,27 @@ machine<Limits, CoreTree, SymbolTable>::sort_next(detail::k_sort &f) -> void {
     }
     f.right = take_run();
     sort_compare(f);
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::sort_finish(detail::k_sort &f) -> void {
+    if (auto const *text = std::get_if<value_string>(&f.target)) {
+        std::ranges::transform(
+            store_.list(f.merged), store_.characters(text->ref).begin(),
+            [](value const &element) {
+                return std::get<value_character>(element).value;
+            });
+        walk_return(f.target);
+        return;
+    }
+    if (auto const *vector = std::get_if<value_vector>(&f.target)) {
+        detail::store_elements(store_, store_.vector_contents(*vector),
+                               store_.list(f.merged));
+        walk_return(f.target);
+        return;
+    }
+    walk_return(f.merged);
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>
@@ -3713,6 +3765,18 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(
         apply_concatenate(args);
         return;
     }
+    if (op == builtin_op::fill) {
+        apply_fill(args);
+        return;
+    }
+    if (op == builtin_op::replace) {
+        apply_replace(args);
+        return;
+    }
+    if (converts_in_place(op)) {
+        apply_case_in_place(*case_conversion_of(op), args);
+        return;
+    }
     if (auto const ends = trimmed_ends_of(op)) {
         apply_trim(*ends, args);
         return;
@@ -3811,6 +3875,195 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(
                            : nil_value(known_)});
 }
 // b2972979-fc8c-4837-aee0-b436a39fcfe4 end
+
+// 8b8be8a2-3457-4e5b-af6f-8e50ceb7e097
+namespace detail {
+
+/// The characters of @p text as objects, as a list or a vector holds them.
+[[nodiscard]] constexpr auto character_objects(std::string_view text) {
+    return text | std::views::transform(
+                      [](char c) { return value{value_character{c}}; });
+}
+
+} // namespace detail
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::apply_fill(arg_list const &args)
+    -> void {
+    if (!all_proper(args | std::views::take(1), true)) {
+        return;
+    }
+    auto const keys = read_keys(args, 2, detail::bound_keyword_names, 0b11U);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    auto const bounds = read_bounds((*keys)[0], (*keys)[1],
+                                    detail::sequence_length(store_, args[0]));
+    if (!bounds) {
+        return;
+    }
+    auto const [start, end] = *bounds;
+    if (auto const *text = std::get_if<value_string>(&args[0])) {
+        auto const c = detail::as_character(args[1]);
+        if (!c) {
+            signal_type_error(args[1], "CHARACTER",
+                              "a string holds only characters");
+            return;
+        }
+        std::ranges::fill(
+            store_.characters(text->ref).subspan(start, end - start), *c);
+        complete(outcome{args[0]});
+        return;
+    }
+    detail::store_elements(
+        store_,
+        detail::follow_cdrs(store_, detail::listed(store_, args[0]), start)
+            .tail,
+        std::views::repeat(args[1], end - start));
+    complete(outcome{args[0]});
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::apply_replace(arg_list const &args)
+    -> void {
+    if (!all_proper(args | std::views::take(2), true)) {
+        return;
+    }
+    auto const keys =
+        read_keys(args, 2, detail::compare_keyword_names, 0b1111U);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    auto const into = read_bounds((*keys)[0], (*keys)[1],
+                                  detail::sequence_length(store_, args[0]));
+    if (!into) {
+        return;
+    }
+    auto const from = read_bounds((*keys)[2], (*keys)[3],
+                                  detail::sequence_length(store_, args[1]));
+    if (!from) {
+        return;
+    }
+    int const count =
+        std::min(into->second - into->first, from->second - from->first);
+    auto const *target = std::get_if<value_string>(&args[0]);
+    auto const *source = std::get_if<value_string>(&args[1]);
+    if (target != nullptr && source != nullptr) {
+        // Two strings overlap only if they are the same string, and then
+        // copying away from the overlap reads each character before it is
+        // overwritten, as if the source were copied first (CLHS REPLACE).
+        auto const to =
+            store_.characters(target->ref).subspan(into->first, count);
+        auto const read =
+            store_.characters(source->ref).subspan(from->first, count);
+        if (to.data() <= read.data()) {
+            std::ranges::copy(read, to.begin());
+        } else {
+            std::ranges::copy_backward(read, to.end());
+        }
+        complete(outcome{args[0]});
+        return;
+    }
+    auto const elements = [&] {
+        return store_.list(detail::listed(store_, args[1])) |
+               std::views::drop(from->first) | std::views::take(count);
+    };
+    if (target != nullptr) {
+        // The source is a list or a vector, so not the target: each element
+        // is checked to be a character before any is stored.
+        auto checked = elements();
+        auto const bad = std::ranges::find_if(checked, [](value const &v) {
+            return !detail::as_character(v).has_value();
+        });
+        if (bad != std::ranges::end(checked)) {
+            signal_type_error(*bad, "CHARACTER",
+                              "a string holds only characters");
+            return;
+        }
+        std::ranges::transform(
+            elements(), store_.characters(target->ref).begin() + into->first,
+            [](value const &v) { return *detail::as_character(v); });
+        complete(outcome{args[0]});
+        return;
+    }
+    value const &list = detail::listed(store_, args[0]);
+    value const start = detail::follow_cdrs(store_, list, into->first).tail;
+    if (source != nullptr) {
+        detail::store_elements(
+            store_, start,
+            detail::character_objects(
+                store_.string(source->ref).substr(from->first, count)));
+        complete(outcome{args[0]});
+        return;
+    }
+    value const &other = detail::listed(store_, args[1]);
+    bool const same = detail::is_cons(list) && detail::is_cons(other) &&
+                      as_cons(list) == as_cons(other);
+    if (!same || into->first <= from->first) {
+        // Reading ahead of the stores, or from another list, reads each
+        // element before it is overwritten.
+        detail::store_elements(store_, start, elements());
+        complete(outcome{args[0]});
+        return;
+    }
+    // The same list, copied to later positions: each element is moved from
+    // the last back, so no element is overwritten before it is read. Each
+    // move reads one position and writes another, a scatter, so it is
+    // indexed.
+    std::ranges::for_each(
+        std::views::iota(0, count) | std::views::reverse, [&](int offset) {
+            value const moved =
+                store_
+                    .cell(as_cons(
+                        detail::follow_cdrs(store_, list, from->first + offset)
+                            .tail))
+                    .car;
+            store_.set_car(
+                as_cons(detail::follow_cdrs(store_, list, into->first + offset)
+                            .tail),
+                moved);
+        });
+    complete(outcome{args[0]});
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_case_in_place(
+    text_case wanted, arg_list const &args) -> void {
+    auto const *text = std::get_if<value_string>(&args[0]);
+    if (text == nullptr) {
+        signal_type_error(args[0], "STRING", "argument must be a string");
+        return;
+    }
+    auto const keys = read_keys(args, 1, detail::bound_keyword_names, 0b11U);
+    if (!keys) {
+        signal_error(condition_type::program_error, nil_value(known_),
+                     nil_value(known_), "bad keyword arguments");
+        return;
+    }
+    auto const bounds = read_bounds((*keys)[0], (*keys)[1], text->ref.length);
+    if (!bounds) {
+        return;
+    }
+    auto const chars = store_.characters(text->ref);
+    std::string_view const view{chars.data(), chars.size()};
+    // Each character is converted after the one before it, which
+    // capitalizing reads; converting case keeps a letter a letter and a
+    // digit a digit, so what it reads still says where a word starts.
+    std::ranges::transform(std::views::iota(bounds->first, bounds->second),
+                           chars.begin() + bounds->first, [&](int index) {
+                               return converted_char(wanted, view,
+                                                     bounds->first,
+                                                     bounds->second, index);
+                           });
+    complete(outcome{args[0]});
+}
+// 8b8be8a2-3457-4e5b-af6f-8e50ceb7e097 end
 
 // 961789b3-830f-49ab-8c6e-925b01575539
 template <limits Limits, class CoreTree, class SymbolTable>

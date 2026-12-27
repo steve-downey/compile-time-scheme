@@ -307,3 +307,12 @@ TEST_CASE("CorpusTest - PlaceMacros") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - DestructiveSequences") {
+    std::ranges::for_each(smd::cl::conformance::destructive_sequences,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

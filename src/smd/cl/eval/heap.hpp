@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <iterator>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -115,6 +116,15 @@ class heap {
     /// @pre 0 <= index < ref.length, and ref names a string of this heap
     constexpr auto set_char(string_ref ref, int index, char c) -> void;
 
+    /// Returns the characters of the string @p ref names, to change in
+    /// place, as FILL, REPLACE, NREVERSE and SORT of a string do.
+    ///
+    /// The span covers the string's own run of the pool, so a change
+    /// through it changes that string and no other, and the string keeps
+    /// its length and its identity.
+    /// @pre ref names a string of this heap
+    [[nodiscard]] constexpr auto characters(string_ref ref) -> std::span<char>;
+
     /// Makes a fresh vector whose elements are the proper list @p elements,
     /// or diagnoses a full heap.
     ///
@@ -134,6 +144,13 @@ class heap {
     /// @pre vector names a vector of this heap
     [[nodiscard]] constexpr auto vector_contents(value_vector vector) const
         -> value const &;
+
+    /// Makes the proper list @p elements the elements of @p vector, which
+    /// keeps its header cell and so its identity, as NREVERSE of a vector
+    /// does after relinking the vector's own list.
+    /// @pre elements has the vector's length, and nothing else holds it
+    constexpr auto set_vector_contents(value_vector vector, value elements)
+        -> void;
 
     /// Allocates a closure over @p lambda_node capturing @p env and @p blocks,
     /// or diagnoses a full heap.
@@ -316,6 +333,15 @@ heap<MaxCells, MaxStringChars, MaxClosures>::set_char(string_ref ref, int index,
            ref.offset + ref.length <= chars_.size());
     chars_[ref.offset + index] = c;
 }
+
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures>::characters(string_ref ref)
+    -> std::span<char> {
+    assert(ref.offset + ref.length <= chars_.size());
+    return std::span<char>{chars_.begin() + ref.offset,
+                           static_cast<std::size_t>(ref.length)};
+}
 // 72b9271c-0092-4d72-80d0-5ea54d76a317 end
 
 // 06633b1c-9134-489b-b099-e87ca33d30d3
@@ -341,6 +367,12 @@ template <int MaxCells, int MaxStringChars, int MaxClosures>
 constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::vector_contents(
     value_vector vector) const -> value const & {
     return cell(vector.cell).cdr;
+}
+
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::set_vector_contents(
+    value_vector vector, value elements) -> void {
+    set_cdr(vector.cell, std::move(elements));
 }
 // 06633b1c-9134-489b-b099-e87ca33d30d3 end
 
