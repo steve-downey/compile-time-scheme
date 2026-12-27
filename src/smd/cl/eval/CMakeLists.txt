@@ -40,6 +40,11 @@ if(SCHEMEPOC_ENABLE_TESTING)
         cl_eval_test
         PRIVATE cl.elaborator cl.eval cl.reader Catch2::Catch2WithMain
     )
+    # machine.test.cpp is one of the heavy compiles; see ../CMakeLists.txt.
+    set_property(
+        TARGET cl_eval_test
+        PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
+    )
 
     include(Catch)
     catch_discover_tests(cl_eval_test)

@@ -40,10 +40,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
         PRIVATE cl.conformance Catch2::Catch2WithMain
     )
 
-    # Constant evaluation holds several gigabytes per translation unit until
-    # the unit ends.  Ninja runs at most two of these compiles at once, so a
-    # build fits in the memory of a CI runner.  Other generators ignore pools.
-    set_property(GLOBAL APPEND PROPERTY JOB_POOLS cl_constexpr_heavy=2)
+    # The heaviest compile of all; see ../CMakeLists.txt.
     set_property(
         TARGET cl_conformance_test
         PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
