@@ -121,15 +121,15 @@ struct core_string {
         -> bool = default;
 };
 
-/// An integer literal outside the fixnum range, carrying its spelling.
+/// A rational literal a fixnum cannot hold, an integer outside the fixnum
+/// range or a ratio, carrying its spelling.
 ///
 /// The core holds the digits as the source spelled them, in their radix,
-/// and the machine reads them into a bignum when it evaluates the literal,
-/// so the core needs no integer type of its own. The storage is fixed for
-/// the reason @ref core_string's is, and the length and the radix fit in
-/// the space of its `int` length, so this leaf is no larger than a
-/// string's.
-struct core_bignum {
+/// and the machine reads them into a bignum or a ratio when it evaluates
+/// the literal, so the core needs no number type of its own. The storage is
+/// fixed for the reason @ref core_string's is, and the length and the radix fit
+/// in the space of its `int` length, so this leaf is no larger than a string's.
+struct core_rational {
     std::array<char, max_string_chars> storage{}; ///< The spelling.
     short length = 0;         ///< Number of valid characters in storage.
     unsigned char radix = 10; ///< The radix the digits are spelled in.
@@ -142,8 +142,8 @@ struct core_bignum {
     }
 
     // HIDDEN FRIEND
-    friend constexpr auto operator==(core_bignum const &, core_bignum const &)
-        -> bool = default;
+    friend constexpr auto operator==(core_rational const &,
+                                     core_rational const &) -> bool = default;
 };
 
 /// A symbol used as *data* rather than as a variable reference: what
@@ -160,9 +160,10 @@ struct core_quoted_symbol {
 };
 
 /// A core-tree leaf: one expression that has no subexpressions.
-using core_leaf = std::variant<core_fixnum, core_variable, core_keyword,
-                               core_nil, core_t, core_character, core_string,
-                               core_quoted_symbol, core_function, core_bignum>;
+using core_leaf =
+    std::variant<core_fixnum, core_variable, core_keyword, core_nil, core_t,
+                 core_character, core_string, core_quoted_symbol, core_function,
+                 core_rational>;
 // 01c40466-6b6c-4651-b7b6-98c7a289ef5d end
 
 // 60da8def-db67-496e-9b36-6c544c60bc1e

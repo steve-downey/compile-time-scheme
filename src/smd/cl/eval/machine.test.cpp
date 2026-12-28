@@ -970,21 +970,22 @@ namespace {
 // The machine runs no macro expander, so these tests establish their handlers
 // with the %HANDLER-BIND builtin and leave by THROW, as HANDLER-CASE would.
 
-// A quotient that is a ratio signals an ARITHMETIC-ERROR, whose operation
-// and operands name the call, until ratios exist (DIV-0046).
-constexpr auto a_ratio_quotient_signals() -> bool {
-    return yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
-                  "(c) (throw 'k (length (arithmetic-error-operands c))))) "
-                  "(lambda () (/ 1 2))))",
-                  2) &&
-           yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
-                  "(c) (throw 'k (if (eq (arithmetic-error-operation c) '/) "
-                  "7 0)))) (lambda () (/ 7 2))))",
-                  7) &&
+// A quotient that is not an integer is a ratio, in lowest terms, and EQL
+// to every other ratio with its value; a ratio literal evaluates to the
+// same ratio, quoted or not, and arithmetic that reaches an integer gives
+// one.
+constexpr auto a_ratio_quotient_is_a_ratio() -> bool {
+    return yields("(numerator (/ 6 4))", 3) &&
+           yields("(denominator (/ 6 -4))", 2) &&
+           yields("(if (eql (/ 1 2) 2/4) 7 0)", 7) &&
+           yields("(if (eql '3/6 (/ 1 2)) 7 0)", 7) &&
+           yields("(* 2/3 3/2)", 1) &&
+           yields("(if (typep (/ 1 3) 'ratio) 7 0)", 7) &&
+           yields("(floor 7/2)", 3) &&
            yields("(catch 'k (%handler-bind (list 'division-by-zero (lambda "
-                  "(c) (throw 'k 1)) 'arithmetic-error (lambda (c) (throw 'k "
-                  "7))) (lambda () (/ 1 2))))",
-                  7);
+                  "(c) (throw 'k (length (arithmetic-error-operands c))))) "
+                  "(lambda () (/ 1/2 0))))",
+                  2);
 }
 
 // An integer has no size limit: a result outside the fixnum range is a
@@ -1021,13 +1022,13 @@ constexpr auto typep_knows_the_numeric_types() -> bool {
 }
 } // namespace
 
-static_assert(a_ratio_quotient_signals());
+static_assert(a_ratio_quotient_is_a_ratio());
 static_assert(integers_have_no_size_limit());
 static_assert(zero_by_zero_signals());
 static_assert(typep_knows_the_numeric_types());
 
 TEST_CASE("MachineTest - IntegerArithmetic") {
-    CHECK(a_ratio_quotient_signals());
+    CHECK(a_ratio_quotient_is_a_ratio());
     CHECK(integers_have_no_size_limit());
     CHECK(zero_by_zero_signals());
     CHECK(typep_knows_the_numeric_types());

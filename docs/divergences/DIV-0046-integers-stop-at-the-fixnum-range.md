@@ -55,3 +55,11 @@ Item 3 closes: MOST-POSITIVE-FIXNUM is 2147483647 and MOST-NEGATIVE-FIXNUM is -2
 Item 4 closes: integer syntax outside the fixnum range evaluates to its bignum, in code, in quoted data and in a macro's arguments and expansion.
 Item 5 narrows: TYPEP also knows BIGNUM, and FIXNUM now holds of the fixnums only.
 Items 2 and 6 stand: `/` still gives no ratios, and the integer functions it lists are still absent.
+
+## 2026-12-28: item 2 closed
+
+The ratio step of the numeric tower (`step-brief-language.md`, branch `cl-ratios`) adds ratios.
+Item 2 closes: `/` of integers whose quotient is not an integer gives the ratio in lowest terms, `(/ 2)` is 1/2, and `/` takes ratios too.
+A zero divisor still signals `division-by-zero`, wherever it falls among the arguments.
+Item 5 narrows: TYPEP also knows RATIO, and NUMBER, REAL and RATIONAL hold of ratios as well as integers.
+Item 6 stands: the integer functions it lists are still absent.

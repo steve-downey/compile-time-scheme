@@ -39,3 +39,10 @@ A program that computes many large distinct integers needs a larger `limits::dig
 ## Revisit condition
 
 Item 1 closes if the heap gains reclamation; item 2 when `cl` has constants, with DEFCONSTANT; item 3 if the reader's token capacity grows.
+
+## 2026-12-28: ratios are interned in a fixed list too
+
+The ratio step (`step-brief-language.md`, branch `cl-ratios`) stores each ratio in a heap cons cell, and the heap keeps a list of those cells so that every ratio with one value has one cell.
+The list holds `limits::ratios` cells, 32 by default, and is never reclaimed, so item 1 covers ratios as it covers bignums.
+A program that makes more distinct ratios than the list holds fails with the plain error "ratio storage is full".
+Item 3 covers ratio literals too: a ratio's spelling is at most 64 characters.

@@ -18,7 +18,6 @@
 #include <string_view>
 #include <variant>
 
-using smd::cl::core::core_bignum;
 using smd::cl::core::core_block;
 using smd::cl::core::core_call;
 using smd::cl::core::core_character;
@@ -32,6 +31,7 @@ using smd::cl::core::core_leaf;
 using smd::cl::core::core_nil;
 using smd::cl::core::core_progn;
 using smd::cl::core::core_quoted_symbol;
+using smd::cl::core::core_rational;
 using smd::cl::core::core_return_from;
 using smd::cl::core::core_string;
 using smd::cl::core::core_t;
@@ -157,25 +157,28 @@ constexpr auto string_literals_carry_their_own_characters() -> bool {
 
 // Decision D19: readable is not executable. The reader accepts the whole
 // tower's syntax; the elaborator says so when the semantics are missing,
-// which they are for ratios and floats.
+// which they are for floats.
 constexpr auto tower_literals_are_readable_but_not_executable() -> bool {
-    return fails("1/2") && fails("1.5") && fails("(+ 1 1/2)");
+    return fails("1.5") && fails("(+ 1 1.5)") && fails("'1.5");
 }
 
-// A bignum literal carries its spelling and its radix to the machine, which
-// reads the digits.
-constexpr auto bignum_literals_carry_their_spelling() -> bool {
+// A bignum or ratio literal carries its spelling and its radix to the
+// machine, which reads the digits.
+constexpr auto rational_literals_carry_their_spelling() -> bool {
     sym_table symbols;
     auto const hex = elaborate_text("#xFFFFFFFFFFFF", symbols);
     auto const decimal = elaborate_text("-4294967296", symbols);
-    if (!hex.has_value() || !decimal.has_value()) {
+    auto const ratio = elaborate_text("#x10/3", symbols);
+    if (!hex.has_value() || !decimal.has_value() || !ratio.has_value()) {
         return false;
     }
-    auto const *wide = std::get_if<core_bignum>(&hex.value().leaf(0));
-    auto const *negative = std::get_if<core_bignum>(&decimal.value().leaf(0));
+    auto const *wide = std::get_if<core_rational>(&hex.value().leaf(0));
+    auto const *negative = std::get_if<core_rational>(&decimal.value().leaf(0));
+    auto const *third = std::get_if<core_rational>(&ratio.value().leaf(0));
     return wide != nullptr && wide->view() == "FFFFFFFFFFFF" &&
            wide->radix == 16 && negative != nullptr &&
-           negative->view() == "-4294967296" && negative->radix == 10;
+           negative->view() == "-4294967296" && negative->radix == 10 &&
+           third != nullptr && third->view() == "10/3" && third->radix == 16;
 }
 
 constexpr auto deferred_syntax_is_diagnosed() -> bool {
@@ -346,7 +349,7 @@ constexpr auto quote_takes_exactly_one_argument() -> bool {
 
 // Not yet representable as data, and said so rather than silently dropped.
 constexpr auto deferred_quoted_syntax_is_diagnosed() -> bool {
-    return fails("'`x") && fails("'1/2");
+    return fails("'`x");
 }
 
 // ------------------------------------------------------------------
@@ -618,7 +621,7 @@ static_assert(self_evaluating_atoms());
 static_assert(keywords_and_variables_carry_their_ids());
 static_assert(string_literals_carry_their_own_characters());
 static_assert(tower_literals_are_readable_but_not_executable());
-static_assert(bignum_literals_carry_their_spelling());
+static_assert(rational_literals_carry_their_spelling());
 static_assert(deferred_syntax_is_diagnosed());
 static_assert(calls_put_the_callee_in_the_tag());
 static_assert(calls_may_take_no_arguments());
@@ -663,7 +666,7 @@ TEST_CASE("ElaborateTest - Atoms") {
     CHECK(keywords_and_variables_carry_their_ids());
     CHECK(string_literals_carry_their_own_characters());
     CHECK(tower_literals_are_readable_but_not_executable());
-    CHECK(bignum_literals_carry_their_spelling());
+    CHECK(rational_literals_carry_their_spelling());
     CHECK(deferred_syntax_is_diagnosed());
 }
 
