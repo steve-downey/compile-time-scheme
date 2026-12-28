@@ -9,6 +9,7 @@ target_sources(
             TYPE HEADERS
             BASE_DIRS ${PROJECT_SOURCE_DIR}/src
             FILES
+                bignum.hpp
                 builtin.hpp
                 condition.hpp
                 environment.hpp
@@ -27,6 +28,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     target_sources(
         cl_eval_test
         PRIVATE
+            bignum.test.cpp
             builtin.test.cpp
             condition.test.cpp
             environment.test.cpp

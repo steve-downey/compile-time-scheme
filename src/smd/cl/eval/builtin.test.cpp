@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <limits>
 #include <ranges>
+#include <string>
 #include <string_view>
 #include <variant>
 
@@ -30,6 +31,7 @@ using smd::cl::eval::outcome;
 using smd::cl::eval::standard_symbols;
 using smd::cl::eval::symbol_table;
 using smd::cl::eval::value;
+using smd::cl::eval::value_bignum;
 using smd::cl::eval::value_fixnum;
 using smd::cl::eval::value_string;
 using smd::cl::foundation::static_vector;
@@ -222,25 +224,66 @@ constexpr auto arithmetic_on_a_non_number_is_diagnosed() -> bool {
 constexpr int largest = std::numeric_limits<int>::max();
 constexpr int smallest = std::numeric_limits<int>::min();
 
-// A result outside the fixnum range is diagnosed, never wrapped and never
-// undefined; this is a constant evaluation, where an overflow in `int` would
-// fail to compile. Each partial result is checked, so a sum that leaves the
-// range and comes back is diagnosed too (DIV-0046).
-constexpr auto overflow_is_diagnosed() -> bool {
-    return yields(builtin_op::add, {number(largest - 1), number(1)},
+// A result outside the fixnum range is a bignum, and one inside it is a
+// fixnum, however it was computed: each operation gives the integer ANSI
+// gives, past the range of `int` or back inside it.
+constexpr auto results_past_the_fixnum_range_are_bignums() -> bool {
+    store_type store;
+    auto const run = [&store](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known);
+    };
+    auto const decimal = [&store](outcome const &result) -> std::string {
+        if (!result.is_value()) {
+            return "error";
+        }
+        return smd::cl::eval::detail::integer_of(result.as_value(), store)
+            .decimal();
+    };
+    auto const past = run(builtin_op::add, {number(largest), number(1)});
+    auto const square =
+        run(builtin_op::multiply, {number(65536), number(65536)});
+    return std::holds_alternative<value_bignum>(past.as_value()) &&
+           decimal(past) == "2147483648" &&
+           decimal(run(builtin_op::subtract, {number(smallest), number(1)})) ==
+               "-2147483649" &&
+           decimal(run(builtin_op::subtract, {number(smallest)})) ==
+               "2147483648" &&
+           decimal(square) == "4294967296" &&
+           decimal(run(builtin_op::one_plus, {number(largest)})) ==
+               "2147483648" &&
+           decimal(run(builtin_op::one_minus, {number(smallest)})) ==
+               "-2147483649" &&
+           decimal(run(builtin_op::abs, {number(smallest)})) == "2147483648" &&
+           decimal(run(builtin_op::floor, {number(smallest), number(-1)})) ==
+               "2147483648" &&
+           decimal(run(builtin_op::divide, {number(smallest), number(-1)})) ==
+               "2147483648" &&
+           yields(builtin_op::add, {number(largest), number(1), number(-1)},
                   number(largest)) &&
-           yields(builtin_op::subtract, {number(smallest + 1), number(1)},
-                  number(smallest)) &&
-           fails(builtin_op::add, {number(largest), number(1)}) &&
-           fails(builtin_op::add, {number(largest), number(1), number(-1)}) &&
-           fails(builtin_op::subtract, {number(smallest), number(1)}) &&
-           fails(builtin_op::subtract, {number(smallest)}) &&
-           fails(builtin_op::multiply, {number(65536), number(65536)}) &&
-           fails(builtin_op::one_plus, {number(largest)}) &&
-           fails(builtin_op::one_minus, {number(smallest)}) &&
-           fails(builtin_op::abs, {number(smallest)}) &&
-           fails(builtin_op::floor, {number(smallest), number(-1)}) &&
-           fails(builtin_op::divide, {number(smallest), number(-1)});
+           run(builtin_op::subtract, {past.as_value(), number(1)}).as_value() ==
+               number(largest) &&
+           decimal(run(builtin_op::multiply,
+                       {square.as_value(), square.as_value()})) ==
+               "18446744073709551616";
+}
+
+// Equal bignums are one bignum: the heap gives every bignum with one value
+// the same handle, so EQL, which compares values, compares handles.
+constexpr auto equal_bignums_share_a_handle() -> bool {
+    store_type store;
+    auto const run = [&store](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known).as_value();
+    };
+    auto const sum = run(builtin_op::add, {number(largest), number(1)});
+    auto const product =
+        run(builtin_op::multiply, {number(2), number(1073741824)});
+    auto const other = run(builtin_op::add, {number(largest), number(2)});
+    // The negation is the smallest fixnum, so it is a fixnum.
+    auto const negated = run(builtin_op::subtract, {sum});
+    return sum == product && sum != other && negated == number(smallest) &&
+           run(builtin_op::eql, {sum, product}) == truth() &&
+           run(builtin_op::eql, {sum, other}) == nil() &&
+           run(builtin_op::less, {negated, sum, other}) == truth();
 }
 
 // The four roundings, checked against their definitions over a grid of
@@ -313,30 +356,42 @@ constexpr auto division_is_exact_or_diagnosed() -> bool {
            fails(builtin_op::divide, {number(0)}) &&
            fails(builtin_op::divide, {number(0), number(0)}) &&
            smd::cl::eval::arithmetic_failure(
-               builtin_op::divide,
-               args_of({number(1), number(2), number(0)})) ==
-               condition_type::division_by_zero;
+               builtin_op::divide, args_of({number(1), number(2), number(0)}),
+               store_type{}) == condition_type::division_by_zero;
 }
 
 // The machine signals a division-by-zero for a zero divisor and an
-// arithmetic-error for any other failure on numbers; a failure on a
-// non-number is a type error, not either of these.
+// arithmetic-error for a quotient that is a ratio. Any other failure on
+// integers is a full digit pool, a capacity failure, and a failure on a
+// non-number is a type error; neither is one of these.
 constexpr auto arithmetic_failures_are_classified() -> bool {
     using smd::cl::eval::arithmetic_failure;
+    store_type const store;
     return arithmetic_failure(builtin_op::floor,
-                              args_of({number(1), number(0)})) ==
-               condition_type::division_by_zero &&
-           arithmetic_failure(builtin_op::divide, args_of({number(0)})) ==
-               condition_type::division_by_zero &&
-           arithmetic_failure(builtin_op::add,
-                              args_of({number(largest), number(1)})) ==
-               condition_type::arithmetic_error &&
+                              args_of({number(1), number(0)}),
+                              store) == condition_type::division_by_zero &&
+           arithmetic_failure(builtin_op::divide, args_of({number(0)}),
+                              store) == condition_type::division_by_zero &&
            arithmetic_failure(builtin_op::divide,
-                              args_of({number(1), number(2)})) ==
-               condition_type::arithmetic_error &&
+                              args_of({number(1), number(2)}),
+                              store) == condition_type::arithmetic_error &&
+           !arithmetic_failure(builtin_op::divide,
+                               args_of({number(4), number(2)}), store) &&
            !arithmetic_failure(builtin_op::add,
-                               args_of({number(1), truth()})) &&
-           !arithmetic_failure(builtin_op::car, args_of({number(1)}));
+                               args_of({number(largest), number(1)}), store) &&
+           !arithmetic_failure(builtin_op::add, args_of({number(1), truth()}),
+                               store) &&
+           !arithmetic_failure(builtin_op::car, args_of({number(1)}), store);
+}
+
+// Running out of the digit pool is a capacity failure, as a full heap is.
+constexpr auto a_full_digit_pool_is_diagnosed() -> bool {
+    smd::cl::eval::heap<4, 4, 1, 1> store;
+    auto const result = apply_builtin(
+        builtin_op::multiply,
+        args_of({number(65536), number(65536), number(65536)}), store, known);
+    return result.is_error() && std::string_view{result.as_error().message} ==
+                                    "bignum storage is full";
 }
 
 // /= compares every pair, not only adjacent ones; the others compare
@@ -473,7 +528,9 @@ static_assert(n_ary_arithmetic_has_identities());
 static_assert(subtraction_negates_one_argument());
 static_assert(comparisons_are_n_ary());
 static_assert(arithmetic_on_a_non_number_is_diagnosed());
-static_assert(overflow_is_diagnosed());
+static_assert(results_past_the_fixnum_range_are_bignums());
+static_assert(equal_bignums_share_a_handle());
+static_assert(a_full_digit_pool_is_diagnosed());
 static_assert(integer_division_rounds_four_ways());
 static_assert(division_returns_two_values());
 static_assert(division_is_exact_or_diagnosed());
@@ -513,7 +570,9 @@ TEST_CASE("BuiltinTest - Arithmetic") {
     CHECK(subtraction_negates_one_argument());
     CHECK(comparisons_are_n_ary());
     CHECK(arithmetic_on_a_non_number_is_diagnosed());
-    CHECK(overflow_is_diagnosed());
+    CHECK(results_past_the_fixnum_range_are_bignums());
+    CHECK(equal_bignums_share_a_handle());
+    CHECK(a_full_digit_pool_is_diagnosed());
     CHECK(integer_division_rounds_four_ways());
     CHECK(division_returns_two_values());
     CHECK(division_is_exact_or_diagnosed());

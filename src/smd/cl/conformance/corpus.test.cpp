@@ -325,3 +325,11 @@ TEST_CASE("CorpusTest - IntegerArithmetic") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - Bignums") {
+    std::ranges::for_each(smd::cl::conformance::bignums, [](auto const &c) {
+        INFO(c.name);
+        INFO(c.source);
+        CHECK(satisfies(c));
+    });
+}

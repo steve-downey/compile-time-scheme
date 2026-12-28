@@ -3,6 +3,7 @@
 #ifndef SRC_SMD_CL_EVAL_HEAP_HPP
 #define SRC_SMD_CL_EVAL_HEAP_HPP
 
+#include <smd/cl/eval/bignum.hpp>
 #include <smd/cl/eval/value.hpp>
 #include <smd/cl/foundation/parse_error.hpp>
 #include <smd/cl/foundation/result.hpp>
@@ -50,7 +51,7 @@ struct closure {
 };
 
 /// Storage for every object a running program builds: cons cells, string
-/// characters, and closures.
+/// characters, bignum digits, and closures.
 ///
 /// Allocation is diagnosed, never asserted: a program that is merely too
 /// big for the arena gets a @ref foundation::parse_error, the discipline
@@ -63,8 +64,9 @@ struct closure {
 /// @tparam MaxCells       Maximum cons cells.
 /// @tparam MaxStringChars Maximum characters across all string objects.
 /// @tparam MaxClosures    Maximum closures.
+/// @tparam MaxDigits      Maximum digits across all bignums.
 // 6a2fbb0b-6b7b-4b0e-9cb9-1a25f9f6a3d2
-template <int MaxCells, int MaxStringChars, int MaxClosures>
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits = 64>
 class heap {
   public:
     constexpr heap() = default;
@@ -152,6 +154,29 @@ class heap {
     constexpr auto set_vector_contents(value_vector vector, value elements)
         -> void;
 
+    /// Returns the bignum whose sign is @p negative and whose magnitude has
+    /// the digits @p magnitude, least significant first, or diagnoses a
+    /// full digit pool.
+    ///
+    /// Bignums are interned: the handle names the first run of the pool
+    /// that holds these digits, appending them only if no run does. A run
+    /// found later is never earlier than one found now, because the pool
+    /// only grows at its end, so every bignum with one value has one
+    /// handle, and comparing handles compares values. Digits are never
+    /// reclaimed, as characters are not, but a value is stored once however
+    /// often it is computed.
+    /// @pre magnitude is trimmed, and is outside the fixnum range with
+    ///      the sign @p negative
+    [[nodiscard]] constexpr auto
+    make_bignum(bool negative, std::span<bignum_digit const> magnitude)
+        -> foundation::result<value>;
+
+    /// Returns the digits of the bignum @p ref names, least significant
+    /// first.
+    /// @pre ref names a bignum of this heap
+    [[nodiscard]] constexpr auto bignum_digits(bignum_ref ref) const
+        -> std::span<bignum_digit const>;
+
     /// Allocates a closure over @p lambda_node capturing @p env and @p blocks,
     /// or diagnoses a full heap.
     [[nodiscard]] constexpr auto make_closure(int lambda_node, value env,
@@ -179,6 +204,7 @@ class heap {
   private:
     foundation::static_vector<cons_cell, MaxCells> cells_{};
     foundation::static_vector<char, MaxStringChars> chars_{};
+    foundation::static_vector<bignum_digit, MaxDigits> digits_{};
     foundation::static_vector<closure, MaxClosures> closures_{};
 };
 // 6a2fbb0b-6b7b-4b0e-9cb9-1a25f9f6a3d2 end
@@ -191,8 +217,8 @@ class heap {
 }
 
 // b5e6c9e7-7f4e-4a52-8a3a-2f1d0c7a4b90
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-class heap<MaxCells, MaxStringChars, MaxClosures>::list_view
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+class heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::list_view
     : public std::ranges::view_interface<list_view> {
   public:
     /// Walks the chain one cell at a time.
@@ -255,10 +281,9 @@ class heap<MaxCells, MaxStringChars, MaxClosures>::list_view
 };
 // b5e6c9e7-7f4e-4a52-8a3a-2f1d0c7a4b90 end
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::cons(value car,
-                                                                 value cdr)
-    -> foundation::result<value> {
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::cons(
+    value car, value cdr) -> foundation::result<value> {
     if (cells_.size() >= cells_.capacity()) {
         return foundation::parse_error{{}, "heap is full"};
     }
@@ -266,44 +291,42 @@ constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::cons(value car,
     return value{value_cons{cons_ref{cells_.size() - 1}}};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
 constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::cell(cons_ref ref) const
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::cell(cons_ref ref) const
     -> cons_cell const & {
     assert(ref.valid() && ref.index < cells_.size());
     return cells_[ref.index];
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::set_cdr(cons_ref ref, value bound)
-    -> void {
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::set_cdr(
+    cons_ref ref, value bound) -> void {
     assert(ref.valid() && ref.index < cells_.size());
     cells_[ref.index].cdr = std::move(bound);
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::set_car(cons_ref ref, value bound)
-    -> void {
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::set_car(
+    cons_ref ref, value bound) -> void {
     assert(ref.valid() && ref.index < cells_.size());
     cells_[ref.index].car = std::move(bound);
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
 constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::make_string(std::string_view text)
-    -> foundation::result<value> {
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::make_string(
+    std::string_view text) -> foundation::result<value> {
     return make_string(std::ranges::subrange(text.begin(), text.end()));
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
 template <std::ranges::forward_range Chars>
     requires std::convertible_to<std::ranges::range_reference_t<Chars>, char> &&
              (!std::convertible_to<Chars const &, std::string_view>)
 constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::make_string(Chars const &text)
-    -> foundation::result<value> {
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::make_string(
+    Chars const &text) -> foundation::result<value> {
     int const length = static_cast<int>(std::ranges::distance(text));
     if (chars_.size() + std::max(length, 1) > chars_.capacity()) {
         return foundation::parse_error{{}, "string storage is full"};
@@ -316,28 +339,26 @@ heap<MaxCells, MaxStringChars, MaxClosures>::make_string(Chars const &text)
     return value{value_string{ref}};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::string(string_ref ref) const
-    -> std::string_view {
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::string(
+    string_ref ref) const -> std::string_view {
     return std::string_view{chars_.begin() + ref.offset,
                             static_cast<std::size_t>(ref.length)};
 }
 
 // 72b9271c-0092-4d72-80d0-5ea54d76a317
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::set_char(string_ref ref, int index,
-                                                      char c) -> void {
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::set_char(
+    string_ref ref, int index, char c) -> void {
     assert(index >= 0 && index < ref.length &&
            ref.offset + ref.length <= chars_.size());
     chars_[ref.offset + index] = c;
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
 constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::characters(string_ref ref)
-    -> std::span<char> {
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::characters(
+    string_ref ref) -> std::span<char> {
     assert(ref.offset + ref.length <= chars_.size());
     return std::span<char>{chars_.begin() + ref.offset,
                            static_cast<std::size_t>(ref.length)};
@@ -345,10 +366,10 @@ heap<MaxCells, MaxStringChars, MaxClosures>::characters(string_ref ref)
 // 72b9271c-0092-4d72-80d0-5ea54d76a317 end
 
 // 06633b1c-9134-489b-b099-e87ca33d30d3
-template <int MaxCells, int MaxStringChars, int MaxClosures>
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
 constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::make_vector(value elements)
-    -> foundation::result<value> {
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::make_vector(
+    value elements) -> foundation::result<value> {
     int const length = static_cast<int>(std::ranges::distance(list(elements)));
     auto header = cons(value{value_fixnum{length}}, std::move(elements));
     if (!header.has_value()) {
@@ -357,27 +378,65 @@ heap<MaxCells, MaxStringChars, MaxClosures>::make_vector(value elements)
     return value{value_vector{as_cons(header.value())}};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::vector_length(
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::vector_length(
     value_vector vector) const -> int {
     return std::get<value_fixnum>(cell(vector.cell).car).value;
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::vector_contents(
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::vector_contents(
     value_vector vector) const -> value const & {
     return cell(vector.cell).cdr;
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::set_vector_contents(
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::set_vector_contents(
     value_vector vector, value elements) -> void {
     set_cdr(vector.cell, std::move(elements));
 }
 // 06633b1c-9134-489b-b099-e87ca33d30d3 end
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::make_closure(
+// 7275ce28-d649-4f0b-9f5c-c084d6ba6b38
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::make_bignum(
+    bool negative, std::span<bignum_digit const> magnitude)
+    -> foundation::result<value> {
+    assert(!magnitude.empty() && magnitude.back() != 0);
+    auto found = std::ranges::search(digits_, magnitude);
+    if (found.empty()) {
+        if (digits_.size() + std::ssize(magnitude) > digits_.capacity()) {
+            return foundation::parse_error{{}, "bignum storage is full"};
+        }
+        digits_.append_range(magnitude);
+        // The appended digits are one run that holds them, but an earlier
+        // run may now hold them too, starting before the append and ending
+        // in it; the handle names the first.
+        found = std::ranges::search(digits_, magnitude);
+    }
+    int const length = static_cast<int>(magnitude.size());
+    return value{value_bignum{
+        bignum_ref{static_cast<int>(found.begin() - digits_.begin()),
+                   negative ? -length : length}}};
+}
+
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::bignum_digits(
+    bignum_ref ref) const -> std::span<bignum_digit const> {
+    assert(ref.offset + ref.length() <= digits_.size());
+    return std::span<bignum_digit const>{
+        digits_.begin() + ref.offset, static_cast<std::size_t>(ref.length())};
+}
+// 7275ce28-d649-4f0b-9f5c-c084d6ba6b38 end
+
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::make_closure(
     int lambda_node, value env, value blocks)
     -> foundation::result<closure_ref> {
     if (closures_.size() >= closures_.capacity()) {
@@ -388,18 +447,17 @@ constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::make_closure(
     return closure_ref{closures_.size() - 1};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
 constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::closure_at(closure_ref ref) const
-    -> closure const & {
+heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::closure_at(
+    closure_ref ref) const -> closure const & {
     assert(ref.valid() && ref.index < closures_.size());
     return closures_[ref.index];
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures>::list(value const &head) const
-    -> list_view {
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits>::list(
+    value const &head) const -> list_view {
     return list_view{this, as_cons(head)};
 }
 

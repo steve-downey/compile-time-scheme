@@ -970,29 +970,38 @@ namespace {
 // The machine runs no macro expander, so these tests establish their handlers
 // with the %HANDLER-BIND builtin and leave by THROW, as HANDLER-CASE would.
 
-// A result outside the fixnum range signals an ARITHMETIC-ERROR, whose
-// operation and operands name the call; so does a quotient that is a ratio.
-// SBCL gives a bignum and a ratio; `cl` has neither yet (DIV-0046).
-constexpr auto an_unrepresentable_result_signals() -> bool {
+// A quotient that is a ratio signals an ARITHMETIC-ERROR, whose operation
+// and operands name the call, until ratios exist (DIV-0046).
+constexpr auto a_ratio_quotient_signals() -> bool {
     return yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
-                  "(c) (throw 'k 7))) (lambda () (+ 2147483647 1))))",
-                  7) &&
-           yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
                   "(c) (throw 'k (length (arithmetic-error-operands c))))) "
-                  "(lambda () (* 65536 65536))))",
+                  "(lambda () (/ 1 2))))",
                   2) &&
            yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
-                  "(c) (throw 'k (if (eq (arithmetic-error-operation c) '1+) "
-                  "7 0)))) (lambda () (1+ 2147483647))))",
+                  "(c) (throw 'k (if (eq (arithmetic-error-operation c) '/) "
+                  "7 0)))) (lambda () (/ 7 2))))",
                   7) &&
            yields("(catch 'k (%handler-bind (list 'division-by-zero (lambda "
                   "(c) (throw 'k 1)) 'arithmetic-error (lambda (c) (throw 'k "
                   "7))) (lambda () (/ 1 2))))",
+                  7);
+}
+
+// An integer has no size limit: a result outside the fixnum range is a
+// bignum, a bignum literal evaluates to one, quoted or not, and a result back
+// inside the range is a fixnum again.
+constexpr auto integers_have_no_size_limit() -> bool {
+    return yields("(- (+ 2147483647 1) 1)", 2147483647) &&
+           yields("(if (= (* 65536 65536) 4294967296) 7 0)", 7) &&
+           yields("(if (eql (* 4294967296 4294967296) "
+                  "18446744073709551616) 7 0)",
                   7) &&
-           yields("(catch 'k (%handler-bind (list 'arithmetic-error (lambda "
-                  "(c) (throw 'k 7))) (lambda () (floor -2147483648 -1))))",
-                  7) &&
-           is_error("(- -2147483648)");
+           yields("(if (eql '#x100000000 4294967296) 7 0)", 7) &&
+           yields("(floor 4294967296 3)", 1431655765) &&
+           yields("(if (typep (1+ most-positive-fixnum) 'bignum) 7 0)", 7) &&
+           yields("(if (typep 4294967296 'fixnum) 0 7)", 7) &&
+           yields("(+ most-positive-fixnum most-negative-fixnum)", -1) &&
+           yields("(if (= (- most-negative-fixnum) 2147483648) 7 0)", 7);
 }
 
 // A zero divisor signals DIVISION-BY-ZERO even when the dividend is zero, as
@@ -1012,12 +1021,14 @@ constexpr auto typep_knows_the_numeric_types() -> bool {
 }
 } // namespace
 
-static_assert(an_unrepresentable_result_signals());
+static_assert(a_ratio_quotient_signals());
+static_assert(integers_have_no_size_limit());
 static_assert(zero_by_zero_signals());
 static_assert(typep_knows_the_numeric_types());
 
 TEST_CASE("MachineTest - IntegerArithmetic") {
-    CHECK(an_unrepresentable_result_signals());
+    CHECK(a_ratio_quotient_signals());
+    CHECK(integers_have_no_size_limit());
     CHECK(zero_by_zero_signals());
     CHECK(typep_knows_the_numeric_types());
 }

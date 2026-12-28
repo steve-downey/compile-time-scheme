@@ -54,12 +54,48 @@ struct closure_ref {
         -> bool = default;
 };
 
-/// A fixnum, the one numeric-tower member that is executable today.
+/// A fixnum: an integer in the range of a C++ `int`.
 struct value_fixnum {
     int value = 0; ///< The integer.
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(value_fixnum, value_fixnum)
+        -> bool = default;
+};
+
+/// A handle to a bignum's digits in a @ref heap's digit pool, and its sign.
+///
+/// The sign is the sign of the length, so the handle is two `int`s, the
+/// size of a string's, and adding bignums does not widen every value.
+struct bignum_ref {
+    int offset = 0;        ///< First digit's index in the pool.
+    int signed_length = 0; ///< Number of digits, negated for a negative bignum.
+
+    /// Returns the number of digits.
+    [[nodiscard]] constexpr auto length() const -> int {
+        return signed_length < 0 ? -signed_length : signed_length;
+    }
+
+    /// Returns true if the bignum is negative.
+    [[nodiscard]] constexpr auto negative() const -> bool {
+        return signed_length < 0;
+    }
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(bignum_ref, bignum_ref) -> bool = default;
+};
+
+/// An integer outside the fixnum range, by handle into the heap's digit
+/// pool.
+///
+/// The heap keeps one copy of each bignum's digits and gives every bignum
+/// with that value the same handle, so comparing handles compares values,
+/// as EQL of two integers must. An integer inside the fixnum range is never
+/// a bignum, so an integer has one representation.
+struct value_bignum {
+    bignum_ref ref{}; ///< The digits and the sign.
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_bignum, value_bignum)
         -> bool = default;
 };
 
@@ -206,9 +242,10 @@ struct value_function {
 };
 
 /// One Common Lisp object. Capacities belong to the owning storage.
-using value = std::variant<value_fixnum, value_character, value_symbol,
-                           value_string, value_cons, value_function,
-                           value_condition, value_restart, value_vector>;
+using value =
+    std::variant<value_fixnum, value_character, value_symbol, value_string,
+                 value_cons, value_function, value_condition, value_restart,
+                 value_vector, value_bignum>;
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38 end
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11 end
 

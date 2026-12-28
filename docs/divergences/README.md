@@ -82,7 +82,8 @@ Five classes:
 | DIV-0043 | vectors are simple, of one dimension, and do not change | `scope-decision` | SETF of SVREF and AREF since 2026-12-25, and FILL, REPLACE and in-place SORT and NREVERSE since 2026-12-26; no fill pointers, specialized or adjustable arrays; a literal is fresh each evaluation; reads walk a list; may be pinned |
 | DIV-0044 | SETF stores only into the built-in places, through functions a program can see | `scope-decision` | no setf functions, DEFSETF or macro places; no DEFINE-MODIFY-MACRO; store builtins are visible; malformed SETF fails at expansion; stores into literals allowed; may be pinned |
 | DIV-0045 | fixnum arithmetic outside `int` is undefined | `defect` | closed 2026-12-26: every integer result is computed wide and checked, and one outside the fixnum range signals an `arithmetic-error` (DIV-0046) |
-| DIV-0046 | integers stop at the fixnum range, and `/` gives no ratios | `scope-decision` | a result outside `int` signals `arithmetic-error`, as does a non-integer quotient; no MOST-POSITIVE-FIXNUM; integer syntax past the range is not evaluated; TYPEP knows five numeric names; GCD, EXPT, LOGAND and others absent; may be pinned |
+| DIV-0046 | integers stop at the fixnum range, and `/` gives no ratios | `scope-decision` | items 1, 3 and 4 closed 2026-12-27 by bignums; still open: a non-integer quotient signals `arithmetic-error`, TYPEP knows six numeric names, GCD, EXPT, LOGAND and others absent; may be pinned |
+| DIV-0047 | bignums live in a fixed pool, and the fixnum constants are not constant variables | `scope-decision` | the digit pool is never reclaimed and a full one is a plain error; MOST-POSITIVE-FIXNUM and MOST-NEGATIVE-FIXNUM can be assigned and bound; literals are at most 64 characters; may be pinned |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.

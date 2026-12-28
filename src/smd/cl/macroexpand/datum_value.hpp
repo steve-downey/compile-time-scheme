@@ -3,6 +3,7 @@
 #ifndef SRC_SMD_CL_MACROEXPAND_DATUM_VALUE_HPP
 #define SRC_SMD_CL_MACROEXPAND_DATUM_VALUE_HPP
 
+#include <smd/cl/eval/bignum.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/value.hpp>
 #include <smd/cl/foundation/fold_left_short.hpp>
@@ -124,6 +125,17 @@ constexpr auto smd::cl::macroexpand::to_value(Tree const &tree, Heap &store,
             return eval::value{eval::value_character{c->value}};
         if (auto const *text = std::get_if<reader::datum_string>(&leaf))
             return store.make_string(text->view());
+        if (auto const *tower = std::get_if<reader::datum_tower>(&leaf);
+            tower != nullptr && tower->kind == reader::tower_kind::bignum) {
+            // The reader found an integer outside the fixnum range, so it
+            // reads, and it is a bignum.
+            auto const n =
+                eval::bignum::parse(tower->spelling.view(), tower->radix);
+            if (!n) {
+                return foundation::parse_error{{}, "malformed integer literal"};
+            }
+            return store.make_bignum(n->negative(), n->magnitude());
+        }
         return foundation::parse_error{
             {}, "numeric literal is not yet executable data"};
     };
@@ -243,6 +255,23 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
             auto const &v = task.object;
             if (auto const *n = std::get_if<eval::value_fixnum>(&v))
                 return emit(st, leaf(reader::datum_fixnum{n->value}));
+            if (auto const *big = std::get_if<eval::value_bignum>(&v)) {
+                // A bignum goes back to source as the reader keeps one: its
+                // decimal spelling.
+                auto const spelling =
+                    eval::bignum::from_digits(big->ref.negative(),
+                                              store.bignum_digits(big->ref))
+                        .decimal();
+                if (std::ssize(spelling) > reader::max_token_chars) {
+                    st.failure = foundation::parse_error{
+                        {}, "macro expansion integer too long"};
+                    return foundation::step_status::done;
+                }
+                reader::datum_tower tower{reader::tower_kind::bignum, 10, {}};
+                std::ranges::copy(spelling, tower.spelling.storage.begin());
+                tower.spelling.length = static_cast<int>(spelling.size());
+                return emit(st, leaf(tower));
+            }
             if (auto const *c = std::get_if<eval::value_character>(&v))
                 return emit(st, leaf(reader::datum_character{c->value}));
             if (auto const *s = std::get_if<eval::value_symbol>(&v)) {
