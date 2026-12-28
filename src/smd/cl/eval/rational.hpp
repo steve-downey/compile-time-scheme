@@ -151,6 +151,14 @@ class rational {
 };
 // 533f28cf-8855-4d64-b5ff-25ed669800cc end
 
+/// Returns @p base to the integer power @p exponent: each part of the base
+/// to the size of the power, and the reciprocal of that if the power is
+/// negative. Powers of parts with no common divisor have none, so the
+/// result is already in lowest terms.
+/// @pre !base.is_zero() || exponent >= 0
+[[nodiscard]] constexpr auto power(rational const &base, long long exponent)
+    -> rational;
+
 namespace detail {
 
 /// Returns the magnitude of @p n as a 64-bit integer, if it fits.
@@ -211,6 +219,26 @@ constexpr auto rational::quotient(bignum const &numerator,
         return flip ? -reduced : reduced;
     };
     return rational{reduce(numerator), reduce(denominator)};
+}
+
+constexpr auto power(rational const &base, long long exponent) -> rational {
+    // The size of the power in unsigned arithmetic, so the smallest
+    // `long long` has one too.
+    auto const size = exponent < 0
+                          ? 0ULL - static_cast<unsigned long long>(exponent)
+                          : static_cast<unsigned long long>(exponent);
+    auto numerator = power(base.numerator(), size);
+    auto denominator = power(base.denominator(), size);
+    if (exponent >= 0) {
+        return rational::in_lowest_terms(std::move(numerator),
+                                         std::move(denominator));
+    }
+    // The reciprocal keeps the sign on the numerator.
+    if (numerator.negative()) {
+        return rational::in_lowest_terms(-denominator, -numerator);
+    }
+    return rational::in_lowest_terms(std::move(denominator),
+                                     std::move(numerator));
 }
 
 constexpr auto rational::parse(std::string_view spelling, int radix)

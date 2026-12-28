@@ -87,6 +87,20 @@ enum class builtin_op : unsigned char {
     round,             ///< `(round number [divisor])`
     mod,               ///< `(mod number divisor)`, the remainder of FLOOR.
     rem,               ///< `(rem number divisor)`, the remainder of TRUNCATE.
+    gcd,               ///< `(gcd integer...)`; GCD to LOGBITP adjacent.
+    lcm,               ///< `(lcm integer...)`
+    isqrt,             ///< `(isqrt natural)`
+    expt,              ///< `(expt base power)`, an integer power.
+    signum,            ///< `(signum number)`
+    logand,            ///< `(logand integer...)`; LOGAND to LOGEQV adjacent.
+    logior,            ///< `(logior integer...)`
+    logxor,            ///< `(logxor integer...)`
+    logeqv,            ///< `(logeqv integer...)`
+    lognot,            ///< `(lognot integer)`
+    ash,               ///< `(ash integer count)`
+    integer_length,    ///< `(integer-length integer)`
+    logcount,          ///< `(logcount integer)`
+    logbitp,           ///< `(logbitp index integer)`
     divide,            ///< `(/ number...)`; the last numeric function.
     funcall,           ///< Invoked by the machine, without C++ recursion.
     apply,             ///< Spreads a proper list and schedules another call.
@@ -280,6 +294,14 @@ enum class builtin_op : unsigned char {
            static_cast<int>(op) <= static_cast<int>(builtin_op::divide);
 }
 
+/// Returns true if @p op is one of the integer functions, GCD through
+/// LOGBITP, which @ref detail::apply_integer_function applies. EXPT and
+/// SIGNUM are among them although they also take ratios.
+[[nodiscard]] constexpr auto is_integer_function(builtin_op op) -> bool {
+    return static_cast<int>(op) >= static_cast<int>(builtin_op::gcd) &&
+           static_cast<int>(op) <= static_cast<int>(builtin_op::logbitp);
+}
+
 /// How an integer division rounds its quotient: toward negative infinity,
 /// toward positive infinity, toward zero, or to the nearest integer with
 /// ties to even. The order is that of FLOOR, CEILING, TRUNCATE and ROUND.
@@ -458,6 +480,9 @@ struct builtin_arity {
         return {1, 2};
     case builtin_op::mod:
     case builtin_op::rem:
+    case builtin_op::expt:
+    case builtin_op::ash:
+    case builtin_op::logbitp:
         return {2, 2};
     case builtin_op::char_:
     case builtin_op::schar:
@@ -488,6 +513,12 @@ struct builtin_arity {
     case builtin_op::vector_:
     case builtin_op::add:
     case builtin_op::multiply:
+    case builtin_op::gcd:
+    case builtin_op::lcm:
+    case builtin_op::logand:
+    case builtin_op::logior:
+    case builtin_op::logxor:
+    case builtin_op::logeqv:
     case builtin_op::values:
     case builtin_op::nconc:
         return {0, -1};
@@ -563,7 +594,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 209> builtins{{
+inline constexpr std::array<builtin_entry, 223> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -612,6 +643,20 @@ inline constexpr std::array<builtin_entry, 209> builtins{{
     {"ROUND", builtin_op::round},
     {"MOD", builtin_op::mod},
     {"REM", builtin_op::rem},
+    {"GCD", builtin_op::gcd},
+    {"LCM", builtin_op::lcm},
+    {"ISQRT", builtin_op::isqrt},
+    {"EXPT", builtin_op::expt},
+    {"SIGNUM", builtin_op::signum},
+    {"LOGAND", builtin_op::logand},
+    {"LOGIOR", builtin_op::logior},
+    {"LOGXOR", builtin_op::logxor},
+    {"LOGEQV", builtin_op::logeqv},
+    {"LOGNOT", builtin_op::lognot},
+    {"ASH", builtin_op::ash},
+    {"INTEGER-LENGTH", builtin_op::integer_length},
+    {"LOGCOUNT", builtin_op::logcount},
+    {"LOGBITP", builtin_op::logbitp},
     {"/", builtin_op::divide},
     {"VALUES", builtin_op::values},
     {"VALUES-LIST", builtin_op::values_list},
@@ -2052,16 +2097,209 @@ template <class Args, class Heap>
     return foundation::parse_error{{}, "not a numeric operation"};
 }
 
-/// Returns the test each argument of @p op must pass: being an integer for
-/// EVENP and ODDP, and a rational for every other numeric function that
-/// takes numbers. Every number `cl` has is a rational, so a rational is
-/// also what a function that takes a real or a number needs.
-[[nodiscard]] constexpr auto numeric_argument_test(builtin_op op)
-    -> bool (*)(value const &) {
-    if (op == builtin_op::evenp || op == builtin_op::oddp) {
-        return is_integer;
+/// Returns true if @p v is an integer that is not negative.
+[[nodiscard]] constexpr auto is_natural(value const &v) -> bool {
+    if (auto const *small = std::get_if<value_fixnum>(&v)) {
+        return small->value >= 0;
     }
-    return is_rational;
+    auto const *big = std::get_if<value_bignum>(&v);
+    return big != nullptr && !big->ref.negative();
+}
+
+/// Returns the test argument @p position of @p op must pass.
+///
+/// EVENP, ODDP and the integer functions take integers, ISQRT and the index
+/// of LOGBITP integers that are not negative, and EXPT a power that is an
+/// integer. Every other argument of a numeric function must be a rational:
+/// every number `cl` has is one, so a rational is also what a function that
+/// takes a real or a number needs.
+[[nodiscard]] constexpr auto numeric_argument_test(builtin_op op,
+                                                   std::size_t position)
+    -> bool (*)(value const &) {
+    switch (op) {
+    case builtin_op::isqrt:
+        return is_natural;
+    case builtin_op::logbitp:
+        return position == 0 ? is_natural : is_integer;
+    case builtin_op::expt:
+        return position == 0 ? is_rational : is_integer;
+    case builtin_op::signum:
+        return is_rational;
+    case builtin_op::evenp:
+    case builtin_op::oddp:
+        return is_integer;
+    default:
+        return is_integer_function(op) ? is_integer : is_rational;
+    }
+}
+
+/// Returns the position of the first of @p args that @p op cannot take, if
+/// one is.
+template <class Args>
+[[nodiscard]] constexpr auto unfit_numeric_argument(builtin_op op,
+                                                    Args const &args)
+    -> std::optional<std::size_t> {
+    auto const indexed = std::views::enumerate(args);
+    auto const unfit = std::ranges::find_if(indexed, [op](auto const &each) {
+        auto const &[position, v] = each;
+        return !numeric_argument_test(op,
+                                      static_cast<std::size_t>(position))(v);
+    });
+    if (unfit == std::ranges::end(indexed)) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(std::get<0>(*unfit));
+}
+
+/// Returns the size of @p n as a `long long`, if it has one.
+[[nodiscard]] constexpr auto small_size(bignum const &n)
+    -> std::optional<long long> {
+    auto const size = small_magnitude(n);
+    if (!size || *size > static_cast<std::uint64_t>(
+                             std::numeric_limits<long long>::max())) {
+        return std::nullopt;
+    }
+    return static_cast<long long>(*size);
+}
+
+/// The diagnosis of an integer too large for the digit pool, made before
+/// the integer is computed.
+[[nodiscard]] constexpr auto too_large_integer() -> outcome {
+    return foundation::parse_error{{}, "bignum storage is full"};
+}
+
+/// Applies EXPT to @p args, a rational base and an integer power.
+///
+/// Zero, one and minus one to any power are answered without computing it.
+/// Any other base has at least two bits in its numerator or denominator, so
+/// its power has at least the power's size in bits, and a power too large
+/// for @p store's digit pool is refused before repeated squaring starts.
+template <class Args, class Heap>
+[[nodiscard]] constexpr auto apply_expt(Args const &args, Heap &store)
+    -> outcome {
+    auto const base = rational_of(args[0], store);
+    auto const exponent = integer_of(args[1], store);
+    auto const answer = [&store](rational const &r) {
+        return to_outcome(rational_value(r, store));
+    };
+    if (exponent.is_zero()) {
+        return outcome{value{value_fixnum{1}}};
+    }
+    if (base.is_zero()) {
+        if (exponent.negative()) {
+            return foundation::parse_error{{}, "division by zero"};
+        }
+        return outcome{args[0]};
+    }
+    auto const size_of = [](bignum const &n) { return n.negative() ? -n : n; };
+    auto const bits = std::max(integer_length(size_of(base.numerator())),
+                               integer_length(base.denominator()));
+    if (bits == 1) {
+        // One or minus one, whose powers are one, except an odd power of
+        // minus one.
+        return answer(base.negative() && !exponent.is_odd() ? -base : base);
+    }
+    long long const capacity_bits =
+        static_cast<long long>(Heap::digit_capacity()) * bignum_digit_bits;
+    auto const size = small_size(size_of(exponent));
+    if (!size || *size > capacity_bits / (bits - 1)) {
+        return too_large_integer();
+    }
+    return answer(power(base, exponent.negative() ? -*size : *size));
+}
+
+/// Applies one of the integer functions, GCD through LOGBITP, to @p args.
+///
+/// Each computes with bignums. A result whose size can be known first, a
+/// shift up or a power, is refused before it is computed if @p store's
+/// digit pool could not hold it.
+template <class Args, class Heap>
+[[nodiscard]] constexpr auto
+apply_integer_function(builtin_op op, Args const &args, Heap &store,
+                       standard_symbols known) -> outcome {
+    auto const answer = [&store](bignum const &n) {
+        return to_outcome(integer_value(n, store));
+    };
+    if (op == builtin_op::expt) {
+        return apply_expt(args, store);
+    }
+    if (op == builtin_op::signum) {
+        auto const r = rational_of(args[0], store);
+        return answer(bignum{r.is_zero() ? 0 : r.negative() ? -1 : 1});
+    }
+    auto const numbers = args | std::views::transform([&store](value const &v) {
+                             return integer_of(v, store);
+                         }) |
+                         std::ranges::to<std::vector>();
+    auto const bitwise_fold = [&](bitwise how, long long identity) {
+        return answer(std::ranges::fold_left(
+            numbers, bignum{identity}, [how](bignum const &a, bignum const &b) {
+                return logical(how, a, b);
+            }));
+    };
+    switch (op) {
+    case builtin_op::gcd:
+        return answer(std::ranges::fold_left(
+            numbers, bignum{},
+            [](bignum const &a, bignum const &b) { return gcd(a, b); }));
+    case builtin_op::lcm:
+        return answer(std::ranges::fold_left(
+            numbers, bignum{1}, [](bignum const &a, bignum const &b) {
+                if (a.is_zero() || b.is_zero()) {
+                    return bignum{};
+                }
+                auto const multiple = truncate_divide(a, gcd(a, b)).first * b;
+                return multiple.negative() ? -multiple : multiple;
+            }));
+    case builtin_op::logand:
+        return bitwise_fold(bitwise::and_, -1);
+    case builtin_op::logior:
+        return bitwise_fold(bitwise::ior, 0);
+    case builtin_op::logxor:
+        return bitwise_fold(bitwise::xor_, 0);
+    case builtin_op::logeqv:
+        return bitwise_fold(bitwise::eqv, -1);
+    case builtin_op::lognot:
+        return answer(lognot(numbers[0]));
+    case builtin_op::integer_length:
+        return answer(bignum{integer_length(numbers[0])});
+    case builtin_op::logcount:
+        return answer(bignum{logcount(numbers[0])});
+    case builtin_op::isqrt:
+        return answer(isqrt(numbers[0]));
+    case builtin_op::logbitp: {
+        // An index too large for a `long long` is above every digit.
+        auto const index = small_size(numbers[0]);
+        return outcome{boolean_value(index ? logbitp(*index, numbers[1])
+                                           : numbers[1].negative(),
+                                     known)};
+    }
+    case builtin_op::ash: {
+        auto const &n = numbers[0];
+        auto const &count = numbers[1];
+        if (n.is_zero()) {
+            return answer(n);
+        }
+        auto const size = small_size(count.negative() ? -count : count);
+        if (!count.negative()) {
+            long long const capacity_bits =
+                static_cast<long long>(Heap::digit_capacity()) *
+                bignum_digit_bits;
+            if (!size || *size > capacity_bits - integer_length(n)) {
+                return too_large_integer();
+            }
+            return answer(arithmetic_shift(n, *size));
+        }
+        // A shift down past every bit leaves the sign alone.
+        if (!size || *size > integer_length(n)) {
+            return answer(bignum{n.negative() ? -1 : 0});
+        }
+        return answer(arithmetic_shift(n, -*size));
+    }
+    default:
+        break;
+    }
+    return foundation::parse_error{{}, "not an integer function"};
 }
 
 /// Applies an arithmetic, comparison or predicate operation on numbers to
@@ -2086,8 +2324,11 @@ template <class Args, class Heap>
     default:
         break;
     }
-    if (!std::ranges::all_of(args, numeric_argument_test(op))) {
+    if (unfit_numeric_argument(op, args)) {
         return foundation::parse_error{{}, "argument must be a number"};
+    }
+    if (is_integer_function(op)) {
+        return apply_integer_function(op, args, store, known);
     }
     switch (op) {
     case builtin_op::numerator:
@@ -2554,8 +2795,12 @@ template <class Heap, class Args>
 /// rational, so NUMBER, REAL and RATIONAL each hold of exactly the
 /// rationals, which INTEGER and RATIO divide, and FIXNUM and BIGNUM divide
 /// the integers; the float steps add the types that tell the rest apart.
-inline constexpr std::array<std::string_view, 7> numeric_type_names{
-    "NUMBER", "REAL", "RATIONAL", "INTEGER", "FIXNUM", "BIGNUM", "RATIO"};
+/// SIGNED-BYTE is INTEGER, UNSIGNED-BYTE the integers that are not
+/// negative, and BIT zero and one; their compound forms, with a size, are
+/// not type specifiers `cl` has.
+inline constexpr std::array<std::string_view, 10> numeric_type_names{
+    "NUMBER", "REAL",  "RATIONAL",      "INTEGER",     "FIXNUM",
+    "BIGNUM", "RATIO", "UNSIGNED-BYTE", "SIGNED-BYTE", "BIT"};
 
 /// TYPEP for a type specifier that is one of @ref numeric_type_names, or
 /// nothing if @p specifier is not one of them.
@@ -2578,18 +2823,36 @@ template <class Symbols>
     if (names_standard(specifier, "RATIO", symbols)) {
         return detail::is_ratio(object);
     }
-    if (names_standard(specifier, "INTEGER", symbols)) {
+    if (names_standard(specifier, "INTEGER", symbols) ||
+        names_standard(specifier, "SIGNED-BYTE", symbols)) {
         return detail::is_integer(object);
+    }
+    if (names_standard(specifier, "UNSIGNED-BYTE", symbols)) {
+        return detail::is_natural(object);
+    }
+    if (names_standard(specifier, "BIT", symbols)) {
+        auto const *bit = std::get_if<value_fixnum>(&object);
+        return bit != nullptr && (bit->value == 0 || bit->value == 1);
     }
     return detail::is_rational(object);
 }
 
-/// Returns the type a numeric function's arguments must have: an integer for
-/// EVENP and ODDP, a real for the functions that order numbers or round
-/// them, and a number for the rest.
-[[nodiscard]] constexpr auto numeric_argument_type(builtin_op op)
+/// Returns the type argument @p position of a numeric function must have:
+/// an integer for EVENP, ODDP and the integer functions, an integer that is
+/// not negative for ISQRT and the index of LOGBITP, a real for the
+/// functions that order numbers or round them, and a number for the rest.
+[[nodiscard]] constexpr auto numeric_argument_type(builtin_op op,
+                                                   std::size_t position)
     -> std::string_view {
     switch (op) {
+    case builtin_op::isqrt:
+        return "UNSIGNED-BYTE";
+    case builtin_op::logbitp:
+        return position == 0 ? "UNSIGNED-BYTE" : "INTEGER";
+    case builtin_op::expt:
+        return position == 0 ? "NUMBER" : "INTEGER";
+    case builtin_op::signum:
+        return "NUMBER";
     case builtin_op::evenp:
     case builtin_op::oddp:
         return "INTEGER";
@@ -2608,6 +2871,9 @@ template <class Symbols>
     case builtin_op::minusp:
         return "REAL";
     default:
+        if (is_integer_function(op)) {
+            return "INTEGER";
+        }
         return rounding_of(op) ? "REAL" : "NUMBER";
     }
 }
@@ -2628,6 +2894,11 @@ template <class Args>
     }
     bool const divides = op == builtin_op::divide || rounding_of(op);
     if (divides && detail::divides_by_zero(op, args)) {
+        return condition_type::division_by_zero;
+    }
+    // Zero to a negative power divides one by zero.
+    if (op == builtin_op::expt && detail::is_zero(args[0]) &&
+        !detail::is_natural(args[1])) {
         return condition_type::division_by_zero;
     }
     return std::nullopt;
@@ -2665,12 +2936,11 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
                             condition_types[static_cast<int>(owner)].name};
     }
     if (is_numeric(op)) {
-        auto const bad =
-            std::ranges::find_if_not(args, detail::numeric_argument_test(op));
-        if (bad == std::ranges::end(args)) {
+        auto const bad = detail::unfit_numeric_argument(op, args);
+        if (!bad) {
             return std::nullopt;
         }
-        return type_failure{*bad, numeric_argument_type(op)};
+        return type_failure{args[*bad], numeric_argument_type(op, *bad)};
     }
     switch (op) {
     case builtin_op::car:

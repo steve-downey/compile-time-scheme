@@ -9,14 +9,24 @@
 #include <algorithm>
 #include <array>
 #include <compare>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <ranges>
 #include <string_view>
 #include <vector>
 
+using smd::cl::eval::arithmetic_shift;
 using smd::cl::eval::bignum;
 using smd::cl::eval::bignum_digit;
+using smd::cl::eval::bitwise;
+using smd::cl::eval::integer_length;
+using smd::cl::eval::isqrt;
+using smd::cl::eval::logbitp;
+using smd::cl::eval::logcount;
+using smd::cl::eval::logical;
+using smd::cl::eval::lognot;
+using smd::cl::eval::power;
 using smd::cl::eval::truncate_divide;
 
 namespace {
@@ -193,6 +203,114 @@ constexpr auto parity_is_the_lowest_bit() -> bool {
            bignum{-3}.is_odd();
 }
 
+// The bitwise operations agree with C++'s on two's complement `long long`,
+// for small integers of both signs, where C++ defines them.
+constexpr auto bitwise_agrees_with_twos_complement() -> bool {
+    std::array const samples{0LL,           1LL,         -1LL,  5LL,
+                             -6LL,          12LL,        -13LL, 4294967295LL,
+                             -4294967296LL, 4294967296LL};
+    auto const agrees = [](long long a, long long b) {
+        bignum const x{a};
+        bignum const y{b};
+        return logical(bitwise::and_, x, y) == bignum{a & b} &&
+               logical(bitwise::ior, x, y) == bignum{a | b} &&
+               logical(bitwise::xor_, x, y) == bignum{a ^ b} &&
+               logical(bitwise::eqv, x, y) == bignum{~(a ^ b)} &&
+               lognot(x) == bignum{~a};
+    };
+    return std::ranges::all_of(samples, [&](long long a) {
+        return std::ranges::all_of(samples,
+                                   [&](long long b) { return agrees(a, b); });
+    });
+}
+
+// Past 64 bits: -2^70 is ones from bit 70 up, so it keeps 2^70 and a low
+// mask of it keeps nothing, and a word-wide borrow reaches every digit.
+constexpr auto bitwise_spans_digits() -> bool {
+    auto const two_70 = arithmetic_shift(bignum{1}, 70);
+    auto const minus_two_70 = -two_70;
+    return logical(bitwise::and_, minus_two_70, two_70) == two_70 &&
+           logical(bitwise::and_, minus_two_70, two_70 - bignum{1}) ==
+               bignum{} &&
+           logical(bitwise::ior, minus_two_70, bignum{1}) ==
+               minus_two_70 + bignum{1} &&
+           logical(bitwise::xor_, two_70, two_70) == bignum{} &&
+           logical(bitwise::and_, bignum{1} - arithmetic_shift(bignum{1}, 80),
+                   bignum{255}) == bignum{1};
+}
+
+// INTEGER-LENGTH and LOGCOUNT read a negative integer's complement.
+constexpr auto lengths_and_counts() -> bool {
+    auto const two_100 = arithmetic_shift(bignum{1}, 100);
+    return integer_length(bignum{}) == 0 && integer_length(bignum{-1}) == 0 &&
+           integer_length(bignum{8}) == 4 && integer_length(bignum{-8}) == 3 &&
+           integer_length(bignum{-9}) == 4 && integer_length(two_100) == 101 &&
+           integer_length(-two_100) == 100 && logcount(bignum{13}) == 3 &&
+           logcount(bignum{-13}) == 2 && logcount(bignum{-1}) == 0 &&
+           logcount(two_100 - bignum{1}) == 100 && logcount(-two_100) == 100;
+}
+
+// Above its magnitude, a negative integer's bits are ones.
+constexpr auto bits_of_both_signs() -> bool {
+    auto const two_70 = arithmetic_shift(bignum{1}, 70);
+    return logbitp(2, bignum{6}) && !logbitp(0, bignum{6}) &&
+           !logbitp(1000, bignum{5}) && logbitp(1000, bignum{-1}) &&
+           !logbitp(0, bignum{-2}) && logbitp(70, two_70) &&
+           logbitp(70, -two_70) && !logbitp(69, -two_70);
+}
+
+// A shift up is a product with a power of two, and a shift down is a floor
+// division by one, for either sign, whole digits and part digits alike.
+constexpr auto shifts_multiply_and_floor() -> bool {
+    auto const floor_shift = [](long long n, int bits) {
+        long long const divisor = 1LL << bits;
+        long long const quotient = n / divisor;
+        return n % divisor != 0 && n < 0 ? quotient - 1 : quotient;
+    };
+    std::array const samples{0LL,    1LL,     -1LL,         5LL,          -5LL,
+                             1024LL, -1023LL, 4294967296LL, -4294967297LL};
+    std::array const counts{0, 1, 3, 31, 32, 33};
+    return std::ranges::all_of(samples, [&](long long n) {
+        return std::ranges::all_of(counts,
+                                   [&](int c) {
+                                       return arithmetic_shift(bignum{n}, -c) ==
+                                              bignum{floor_shift(n, c)};
+                                   }) &&
+               arithmetic_shift(bignum{n}, 64) ==
+                   bignum{n} * arithmetic_shift(bignum{1}, 64) &&
+               arithmetic_shift(bignum{n}, 7) == bignum{n} * bignum{128};
+    });
+}
+
+// The root's square is no more than the number, and the next integer's is
+// more.
+constexpr auto square_roots_are_floors() -> bool {
+    auto const ten_40 = power(bignum{10}, 40);
+    auto const is_root = [](bignum const &n) {
+        auto const r = isqrt(n);
+        auto const next = r + bignum{1};
+        return r * r <= n && next * next > n;
+    };
+    return isqrt(bignum{}) == bignum{} && isqrt(bignum{143}) == bignum{11} &&
+           isqrt(bignum{144}) == bignum{12} &&
+           isqrt(ten_40) == power(bignum{10}, 20) &&
+           is_root(ten_40 - bignum{1}) && is_root(bignum{2147483647}) &&
+           is_root(arithmetic_shift(bignum{1}, 99));
+}
+
+// Repeated squaring agrees with repeated multiplication.
+constexpr auto powers_are_repeated_products() -> bool {
+    auto const product = [](bignum const &base, int times) {
+        return std::ranges::fold_left(std::views::repeat(base, times),
+                                      bignum{1}, std::multiplies<>{});
+    };
+    return power(bignum{5}, 0) == bignum{1} &&
+           power(bignum{0}, 0) == bignum{1} &&
+           power(bignum{-2}, 3) == bignum{-8} &&
+           power(bignum{3}, 100) == product(bignum{3}, 100) &&
+           power(bignum{-7}, 21) == product(bignum{-7}, 21);
+}
+
 } // namespace
 
 static_assert(addition_is_a_commutative_group());
@@ -209,6 +327,13 @@ static_assert(non_integers_are_not_read());
 static_assert(products_carry_across_digits());
 static_assert(long_division_uses_every_bit());
 static_assert(parity_is_the_lowest_bit());
+static_assert(bitwise_agrees_with_twos_complement());
+static_assert(bitwise_spans_digits());
+static_assert(lengths_and_counts());
+static_assert(bits_of_both_signs());
+static_assert(shifts_multiply_and_floor());
+static_assert(square_roots_are_floors());
+static_assert(powers_are_repeated_products());
 
 TEST_CASE("BignumTest - Laws") {
     CHECK(addition_is_a_commutative_group());
@@ -234,4 +359,14 @@ TEST_CASE("BignumTest - Arithmetic") {
     CHECK(products_carry_across_digits());
     CHECK(long_division_uses_every_bit());
     CHECK(parity_is_the_lowest_bit());
+}
+
+TEST_CASE("BignumTest - IntegerFunctions") {
+    CHECK(bitwise_agrees_with_twos_complement());
+    CHECK(bitwise_spans_digits());
+    CHECK(lengths_and_counts());
+    CHECK(bits_of_both_signs());
+    CHECK(shifts_multiply_and_floor());
+    CHECK(square_roots_are_floors());
+    CHECK(powers_are_repeated_products());
 }

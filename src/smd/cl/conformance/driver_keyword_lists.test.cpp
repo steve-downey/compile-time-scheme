@@ -59,7 +59,7 @@ constexpr auto initialized_terms(std::string_view marker, int count)
 constexpr auto wide_program_yields(std::string_view source, int expected)
     -> bool {
     auto const report =
-        evaluate_program<smd::cl::eval::limits{}, 192, 64, 96, 64, 320, 2560>(
+        evaluate_program<smd::cl::eval::limits{}, 192, 64, 96, 64, 384, 3072>(
             source);
     return report.how.is_value() &&
            report.how.as_value() ==

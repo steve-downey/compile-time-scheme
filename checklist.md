@@ -184,4 +184,5 @@ The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-pla
 - [ ] numeric-policy: integer arithmetic and the shared numeric policy — implemented; post and pin pending
 - [ ] bignums: integers of any size — implemented; post and pin pending
 - [ ] ratios: ratios in lowest terms, and `/` that gives them — implemented; post and pin pending
-- [ ] integer-functions: GCD, LCM, ISQRT, EXPT, SIGNUM, the bit functions and the radix printer — briefed in `step-brief-language.md`, not dispatched
+- [ ] integer-functions: GCD, LCM, ISQRT, EXPT, SIGNUM and the bit functions — implemented; post and pin pending
+- [ ] floats: SINGLE-FLOAT and DOUBLE-FLOAT, float contagion, FLOAT and floating-point conditions — briefed in `step-brief-language.md`, not dispatched

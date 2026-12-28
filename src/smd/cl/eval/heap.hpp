@@ -179,6 +179,13 @@ class heap {
     [[nodiscard]] constexpr auto bignum_digits(bignum_ref ref) const
         -> std::span<bignum_digit const>;
 
+    /// Returns how many digits the bignum pool holds in all, which bounds
+    /// the size of any one bignum, so that an operation can refuse a result
+    /// too large to keep before it computes one.
+    [[nodiscard]] static constexpr auto digit_capacity() -> int {
+        return MaxDigits;
+    }
+
     /// Returns the ratio @p numerator / @p denominator: the ratio this heap
     /// already holds with that value, or a new one in a cell of its own.
     /// Diagnoses a full heap or a full ratio pool.
