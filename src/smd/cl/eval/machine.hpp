@@ -10,6 +10,7 @@
 #include <smd/cl/eval/floating.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/outcome.hpp>
+#include <smd/cl/eval/print.hpp>
 #include <smd/cl/eval/value.hpp>
 #include <smd/cl/foundation/fold_left_short.hpp>
 #include <smd/cl/foundation/parse_error.hpp>
@@ -699,6 +700,17 @@ class machine {
     /// conversions.
     constexpr auto apply_text(builtin_op op, arg_list const &args) -> void;
 
+    /// PRIN1-TO-STRING, PRINC-TO-STRING, WRITE-TO-STRING and FORMAT: write
+    /// text with the printer, in the style the printer variables give, and
+    /// return it as a fresh string.
+    constexpr auto apply_print(builtin_op op, arg_list const &args) -> void;
+
+    /// The style `*print-base*` and `*print-radix*` give now, with escaping
+    /// as @p escape says, or nothing after signaling a `type-error` for a
+    /// base that is not an integer from 2 to 36.
+    [[nodiscard]] constexpr auto current_style(bool escape)
+        -> std::optional<print_style>;
+
     /// CONCATENATE: joins the sequences after the result type in @p args.
     constexpr auto apply_concatenate(arg_list const &args) -> void;
 
@@ -955,6 +967,10 @@ struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
         }
         if (!bound) {
             bound = detail::unbound_constant(self->symbols_.name(leaf.id));
+        }
+        if (!bound) {
+            bound = print_variable_default(self->symbols_.name(leaf.id),
+                                           self->known_);
         }
         if (!bound) {
             // Signaling pushes a frame and leaves the machine's own pending
@@ -1775,6 +1791,10 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         }
         if (reads_names(*op)) {
             apply_text(*op, args);
+            return;
+        }
+        if (prints(*op)) {
+            apply_print(*op, args);
             return;
         }
         auto applied = apply_builtin(*op, args, store_, known_);
@@ -3772,6 +3792,10 @@ inline constexpr std::array<std::string_view, 4> compare_keyword_names{
 inline constexpr std::array<std::string_view, 2> bound_keyword_names{":START",
                                                                      ":END"};
 
+/// The keywords WRITE-TO-STRING accepts, in order.
+inline constexpr std::array<std::string_view, 3> write_keyword_names{
+    ":ESCAPE", ":BASE", ":RADIX"};
+
 /// The keywords MAKE-STRING accepts, in order. The element type is
 /// accepted and not read: every string holds characters.
 inline constexpr std::array<std::string_view, 2> make_string_keyword_names{
@@ -3820,6 +3844,107 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::read_bounds(
     }
     return std::pair{*start, *end};
 }
+
+// 3638f518-4aa1-4847-8552-e1b12840d6d6
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::current_style(bool escape)
+    -> std::optional<print_style> {
+    auto const value_of = [this](std::string_view name) {
+        auto const id = symbols_.find(name);
+        return id ? symbols_.value(*id) : std::nullopt;
+    };
+    print_style style{escape, 10, false};
+    if (auto const base = value_of("*PRINT-BASE*")) {
+        auto const *n = std::get_if<value_fixnum>(&*base);
+        if (n == nullptr || n->value < 2 || n->value > 36) {
+            signal_type_error(*base, "(INTEGER 2 36)",
+                              "*print-base* must be an integer from 2 to 36");
+            return std::nullopt;
+        }
+        style.base = n->value;
+    }
+    if (auto const radix = value_of("*PRINT-RADIX*")) {
+        style.radix = !is_false(*radix, known_);
+    }
+    return style;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_print(
+    builtin_op op, arg_list const &args) -> void {
+    int const limit = decltype(store_)::string_capacity();
+    auto const keep = [this](std::string const &text) {
+        complete(to_outcome(store_.make_string(std::string_view{text})));
+    };
+    auto style = current_style(op != builtin_op::princ_to_string);
+    if (!style) {
+        return;
+    }
+    if (op == builtin_op::format_) {
+        if (!is_false(args[0], known_)) {
+            signal_error(condition_type::error, args[0], nil_value(known_),
+                         "format: only a destination of nil is implemented");
+            return;
+        }
+        auto const *control = std::get_if<value_string>(&args[1]);
+        if (control == nullptr) {
+            signal_type_error(args[1], "STRING",
+                              "format needs a control string");
+            return;
+        }
+        // The control string is copied, since writing the text cannot
+        // change the pool but the view must not outlive this step.
+        std::string const spelled{store_.string(control->ref)};
+        std::vector<value> const arguments(std::next(args.begin(), 2),
+                                           args.end());
+        auto const text =
+            format_text(spelled, arguments, store_, symbols_, *style, limit);
+        if (!text) {
+            if (text.error().storage) {
+                complete(
+                    outcome{foundation::parse_error{{}, text.error().message}});
+                return;
+            }
+            signal_error(condition_type::error, args[1], nil_value(known_),
+                         text.error().message);
+            return;
+        }
+        keep(*text);
+        return;
+    }
+    if (op == builtin_op::write_to_string) {
+        auto const keys =
+            read_keys(args, 1, detail::write_keyword_names, 0b111U);
+        if (!keys) {
+            signal_error(condition_type::program_error, nil_value(known_),
+                         nil_value(known_), "bad keyword arguments");
+            return;
+        }
+        if ((*keys)[0]) {
+            style->escape = !is_false(*(*keys)[0], known_);
+        }
+        if ((*keys)[1]) {
+            auto const *n = std::get_if<value_fixnum>(&*(*keys)[1]);
+            if (n == nullptr || n->value < 2 || n->value > 36) {
+                signal_type_error(*(*keys)[1], "(INTEGER 2 36)",
+                                  "the base must be an integer from 2 to 36");
+                return;
+            }
+            style->base = n->value;
+        }
+        if ((*keys)[2]) {
+            style->radix = !is_false(*(*keys)[2], known_);
+        }
+    }
+    auto const text = print_value(args[0], store_, symbols_, *style, limit);
+    if (!text.has_value()) {
+        complete(outcome{text.error()});
+        return;
+    }
+    keep(text.value());
+}
+// 3638f518-4aa1-4847-8552-e1b12840d6d6 end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(

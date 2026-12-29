@@ -78,3 +78,8 @@ The float step of the numeric tower (`step-brief-language.md`, branch `cl-floats
 Item 6 narrows: EXPT of a rational power gives a float, as ANSI says, and no longer signals a `type-error`; a power that would be complex is recorded in DIV-0048.
 Item 5 narrows: TYPEP also knows FLOAT, SINGLE-FLOAT, DOUBLE-FLOAT, SHORT-FLOAT and LONG-FLOAT, and NUMBER and REAL hold of floats; compound type specifiers are still not answered.
 The radix printer still waits for a printer of values, which printing a float waits for too (DIV-0048).
+
+## 2026-12-29: the radix printer added
+
+The printer-of-values step (`step-brief-language.md`, branch `cl-value-printer`) writes integers and ratios in any base from 2 to 36, with `*print-base*`, `*print-radix*` and WRITE-TO-STRING's `:base` and `:radix`, and FORMAT's `~B`, `~O`, `~X` and `~nR`.
+Item 6 narrows to BOOLE and its constants, the other LOG functions and the byte functions.

@@ -186,6 +186,13 @@ class heap {
         return MaxDigits;
     }
 
+    /// Returns how many characters the string pool holds in all, which
+    /// bounds the length of any one string, so that the printer can stop
+    /// writing text too long to keep.
+    [[nodiscard]] static constexpr auto string_capacity() -> int {
+        return MaxStringChars;
+    }
+
     /// Returns the ratio @p numerator / @p denominator: the ratio this heap
     /// already holds with that value, or a new one in a cell of its own.
     /// Diagnoses a full heap or a full ratio pool.

@@ -1,31 +1,30 @@
-# Printer of values
+# Numeric tower: the float functions
 
-Start in a new worktree, branch `cl-value-printer`, on top of `cl-floats`, the floats of CLHS 12.1.4.
+Start in a new worktree, branch `cl-float-functions`, on top of `cl-value-printer`, the printer of values.
 Its pull request stacks on that one's and retargets to `main` when it merges.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-`cl` computes every value the numeric tower names, and cannot write any of them as text.
-The only printer, `smd::cl::printer::prin1`, prints datums, for the SBCL differential; a value reaches it only by going back to a datum, and a float comes out in scientific form where SBCL writes `1.5` (DIV-0048).
-This step adds a printer of values and the functions that return what it writes, as strings, since `cl` has no streams:
+`cl` has floats, and prints them, but few of the functions of CLHS 12.2 that take them (DIV-0048 item 3).
+This step adds them:
 
-- PRIN1-TO-STRING and PRINC-TO-STRING of every value `cl` has: integers of any size, ratios, floats, characters, strings, symbols and keywords, conses and lists, simple vectors, functions, and conditions as unreadable objects;
-- WRITE-TO-STRING with the keyword arguments `:escape`, `:base` and `:radix`, and `*print-base*` and `*print-radix*` as special variables;
-- integers and ratios in any base from 2 to 36, with the radix marker SBCL writes when `*print-radix*` is true;
-- floats as CLHS 22.1.3.1.3 says: the shortest decimal that reads back as the same float, free-format between 10^-3 and 10^7 and in exponent form outside it, with the exponent marker only when the format is not `*read-default-float-format*`;
-- FORMAT with a destination of NIL and the directives `~A`, `~S`, `~D`, `~B`, `~O`, `~X`, `~R` with a radix, `~%`, `~&` and `~~`, without their column and padding parameters.
+- FFLOOR, FCEILING, FTRUNCATE and FROUND, of one or two reals, with a float quotient as CLHS says;
+- SQRT, EXP, LOG of one and two arguments, EXPT of a float base and power already working, SIN, COS, TAN, ASIN, ACOS, ATAN of one and two arguments, SINH, COSH, TANH, and their real results only;
+- DECODE-FLOAT, INTEGER-DECODE-FLOAT, SCALE-FLOAT, FLOAT-SIGN, FLOAT-DIGITS, FLOAT-PRECISION and FLOAT-RADIX;
+- the constants MOST-POSITIVE- and MOST-NEGATIVE-, LEAST-POSITIVE- and LEAST-NEGATIVE-, and the NORMALIZED forms, for SINGLE-FLOAT, DOUBLE-FLOAT, SHORT-FLOAT and LONG-FLOAT, with SINGLE-FLOAT-EPSILON, DOUBLE-FLOAT-EPSILON and their NEGATIVE forms, and PI;
+- COERCE of a real to FLOAT, SINGLE-FLOAT, DOUBLE-FLOAT, SHORT-FLOAT and LONG-FLOAT, and of a rational to RATIONAL or INTEGER where that is the identity.
 
-Demonstrate red before implementation; check semantic results against SBCL, whose PRIN1-TO-STRING gives the expected strings.
-The corpus's expectations are integers and booleans, so a case compares the printed string with `string=` against a literal.
+A result that would be complex, as SQRT or LOG of a negative number, is the same plain error EXPT gives today ("complex numbers are not implemented"), recorded in DIV-0048.
+
+Demonstrate red before implementation; check semantic results against SBCL.
+The corpus's expectations are integers and booleans, so a case compares a float with a float literal, prints it with PRIN1-TO-STRING, or converts it to an integer.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- a new component under `src/smd/cl/eval/` that prints a value into the heap's string pool, and its test
-- `src/smd/cl/eval/builtin.hpp`, `machine.hpp` and their tests; `value.hpp` only if a value needs a printed form it lacks
-- `src/smd/cl/eval/floating.hpp`, whose `float_spelling` becomes the float printer's digit generator, and its test
-- `src/smd/cl/macroexpand/datum_value.hpp`, if a float that goes back to source should use the new spelling
+- `src/smd/cl/eval/floating.hpp`, `builtin.hpp`, `machine.hpp` and their tests
+- `src/smd/cl/eval/print.hpp` only if a new constant's printing needs it
 - `src/smd/cl/conformance/` corpus, corpus test, corpus slices in `CMakeLists.txt`, differential, driver and driver tests
 - `docs/compiler_architecture.org`, `docs/divergences/`, `checklist.md`, `docs/cl-language-plan.md`, this brief
 
@@ -33,31 +32,25 @@ Make additional required file scope concrete before editing it.
 
 ## Satisfied dependencies
 
-Floats: architecture custom ID `fd7b0dbb-ae86-4511-bc71-46383767274b` in `docs/compiler_architecture.org`, section "Floats".
-Source anchors for that step's eventual post: the float type and its traits, `eval/floating.hpp`, `0bfa2bc7-142f-4677-a6bc-9062f9ace084`; arithmetic and powers, `06d3dbac-0290-449e-abc6-e9973f22a185`; literals, spellings and RATIONALIZE, `1d7ad190-9549-4716-b266-8af1633af3a0`; contagion and the numeric dispatch, `eval/builtin.hpp`, `c546888a-c171-4cfe-b05b-e66b32e60eec`.
-`float_spelling` already finds the shortest digits that read back; `bignum.hpp` divides an integer of any size by a small one, which a radix printer needs.
+Printer of values: architecture custom ID `03e668fd-9b7d-44eb-b30f-3b2da921b324` in `docs/compiler_architecture.org`, section "The printer of values".
+Source anchors for that step's eventual post: the printer's walk, `eval/print.hpp`, `798b0921-6ac7-4630-b620-67834f3fcbdd`; the spellings, `d8ffd55e-4fba-463d-877b-065448f5a3b7`; FORMAT, `88584745-1ad4-4976-b4a3-e924e862a281`; the machine's printing builtins, `eval/machine.hpp`, `3638f518-4aa1-4847-8552-e1b12840d6d6`.
+`float_power` in `eval/floating.hpp` already shows how a C++ `<cmath>` function is checked for overflow and underflow before a constant evaluation calls it; `compute_float` in `eval/builtin.hpp` is where float functions dispatch.
 
 ## Design obligations
 
-Say where printed text goes.
-A string value is a handle into the heap's string pool, so printing makes a string there; say whether a value is printed straight into the pool or into a bounded buffer first, and what a value too long for either does.
-A circular list must not loop the machine: `*print-circle*` is out of scope, so say what the printer does with one, and test it.
+Say which `<cmath>` functions GCC 16 folds in a constant evaluation, for float and double, and test it; a function that is not constexpr cannot be used, and its absence decides the design.
+A constant evaluation folds a function correctly rounded and a run-time call uses the C library, so the two can differ in the last place, as DIV-0048 item 5 records for `pow`; say for which functions the corpus can still check a result exactly, and keep the others to comparisons that tolerate the last place.
 
-Say how printing a list or a vector iterates without C++ recursion: a nested list is a tree, so the printer needs the trampoline or an explicit stack, as the machine's walks do.
-Each iteration is a fold, a range algorithm or the trampoline, not a raw loop (`docs/cpp-rules.md`).
+Say how each function avoids a result GCC refuses in a constant evaluation: an overflow, a NaN, or a pole such as LOG of zero, which must signal `division-by-zero` as SBCL does.
+FFLOOR and its relatives compute as FLOOR does for floats, and return a float quotient of the format contagion gives.
+DECODE-FLOAT and its relatives read the float's bits, so they are exact; say how a subnormal decodes.
 
-Say how `*print-base*` and `*print-radix*` reach the printer: they are special variables, so their values are the machine's dynamic bindings at the call.
-Converting a bignum to a base is repeated division by the base; say what it costs at compile time for the largest bignum the default pool holds, and measure it.
+The constants have no symbols of their own until a program names them; say whether they are supplied as MOST-POSITIVE-FIXNUM is (DIV-0047), and how PRIN1-TO-STRING of each compares with SBCL's.
+COERCE takes a type specifier; say which ones this step answers and what the others do, since sequence coercion is a later step.
 
-Escaping follows `:escape`: PRIN1 writes strings with their quotes and backslashes, characters as `#\c` with the names SBCL uses, and symbols with the bars a name that would not read back needs; PRINC writes neither.
-Say which characters have names, and what PRINC of a symbol whose name has lowercase letters writes.
-
-FORMAT's control string is a literal in nearly every program; say whether it is parsed each call or once, and what an unknown directive does.
-An argument a directive cannot print, such as a list to `~D`, is printed as `~A` would, as CLHS 22.3.2.1 says.
-
-Every answer an earlier step gave without an error must stay the same; DIV-0046's radix printer item and DIV-0048's printer item close with dated notes.
-If new builtins are needed, say whether the symbol tables grow; they are 256 entries and 2,048 characters for 225 names and 1,818 characters.
-Measure the largest corpus slice's peak memory in Debug against `cl-floats`, and keep every slice under about 4 GB.
+Every answer an earlier step gave without an error must stay the same; DIV-0048 item 3 narrows with a dated note.
+If new builtins are needed, say whether the symbol tables grow; they are 256 entries and 2,048 characters for 229 names and 1,869 characters.
+Measure the largest corpus slice's peak memory in Debug against `cl-value-printer`, and keep every slice under about 4 GB.
 
 Preserve I1/I2 when synthesizing source.
 Do not draft the blog post as the implementing agent.

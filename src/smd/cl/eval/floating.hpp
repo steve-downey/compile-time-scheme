@@ -209,6 +209,20 @@ enum class float_operation : unsigned char { add, subtract, multiply, divide };
 [[nodiscard]] constexpr auto parse_float(std::string_view spelling)
     -> float_outcome;
 
+/// The significant decimal digits of a nonzero float, and the power of
+/// ten of the first: 0.15 is the digits "15" and the exponent -1.
+struct decimal_digits {
+    std::string digits{}; ///< At least one digit; the first is not zero.
+    long long exponent{}; ///< The power of ten of the first digit.
+};
+
+/// Returns the fewest significant decimal digits that @ref parse_float
+/// reads back as the magnitude of @p x, rounded to nearest at that many
+/// places.
+/// @pre !x.is_zero()
+[[nodiscard]] constexpr auto shortest_digits(floating const &x)
+    -> decimal_digits;
+
 /// Returns the shortest decimal spelling that @ref parse_float reads back
 /// as @p x, with the marker `E` for a single-float and `D` for a double.
 [[nodiscard]] constexpr auto float_spelling(floating const &x) -> std::string;
@@ -758,12 +772,7 @@ constexpr auto parse_float(std::string_view spelling) -> float_outcome {
                                format);
 }
 
-constexpr auto float_spelling(floating const &x) -> std::string {
-    std::string const marker = x.format() == float_format::single ? "E" : "D";
-    std::string const sign = x.negative() ? "-" : "";
-    if (x.is_zero()) {
-        return sign + "0.0" + marker + "0";
-    }
+constexpr auto shortest_digits(floating const &x) -> decimal_digits {
     auto const r = detail::magnitude_ratio(x);
     auto const target = x.negative() ? -x : x;
     // r lies in [2^(span - 1), 2^(span + 1)), so its decade, the e with
@@ -801,8 +810,21 @@ constexpr auto float_spelling(floating const &x) -> std::string {
     auto const places =
         *std::ranges::find_if(std::views::iota(1LL, 18LL), reads_back);
     auto const [digits, unit] = digits_to(places);
-    auto const text = digits.decimal();
-    long long const shown = unit + std::ssize(text) - 1;
+    auto text = digits.decimal();
+    long long const exponent = unit + std::ssize(text) - 1;
+    // Rounding up can carry into a new place, as 9.96 to two places is
+    // 10.0; the zeros it leaves are not significant.
+    text.erase(text.find_last_not_of('0') + 1);
+    return decimal_digits{std::move(text), exponent};
+}
+
+constexpr auto float_spelling(floating const &x) -> std::string {
+    std::string const marker = x.format() == float_format::single ? "E" : "D";
+    std::string const sign = x.negative() ? "-" : "";
+    if (x.is_zero()) {
+        return sign + "0.0" + marker + "0";
+    }
+    auto const [text, shown] = shortest_digits(x);
     std::string const rest = text.size() > 1 ? text.substr(1) : "0";
     return sign + text.substr(0, 1) + "." + rest + marker +
            bignum{shown}.decimal();
