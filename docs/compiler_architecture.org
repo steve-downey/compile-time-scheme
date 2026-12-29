@@ -1239,6 +1239,7 @@ An integer is written in any base from 2 to 36 by the chunked division the bignu
 With =*print-radix*=, a rational is marked =#b=, =#o=, =#x= or =#Nr=, except that an integer in decimal gets a trailing point.
 
 A float is written as SBCL writes it: the shortest digits that read back, which the float step already found and which =shortest_digits= now returns apart from their spelling, in free format from 10^-3 to below 10^7 and with an exponent outside it.
+A subnormal gets more digits than the shortest, as [[#f31e6369-7d94-467e-ab3c-bf0b92863694][the float functions]] describe.
 A single-float, the default format, has no marker in free format and =e= otherwise; a double-float always has =d=.
 
 A character is =#\= and itself, or SBCL's name for a control character, such as =#\Nul= or =#\Rubout=.
@@ -1277,6 +1278,89 @@ The machine test went from 4.23 to 4.28 GB.
 With 229 builtin names installed, the corpus driver's default symbol tables of 256 symbols and 2,048 name characters left too few free for four restart cases, so the defaults are now 384 and 3,072.
 The heaviest slices grow by about 0.05 GB: restarts slice 9 from 5.39 to 5.43 GB, and conditions slice 2 from 5.12 to 5.17 GB.
 The largest compile is still the keyword-list driver test, at 5.87 GB, which sets its own table sizes.
+
+** The float functions
+:PROPERTIES:
+:CUSTOM_ID: f31e6369-7d94-467e-ab3c-bf0b92863694
+:END:
+
+The float step made floats values and the printer step wrote them; this step adds the functions of CLHS 12.2 that take them.
+They are FFLOOR, FCEILING, FTRUNCATE and FROUND; SQRT, EXP, LOG of one or two arguments, SIN, COS, TAN, ASIN, ACOS, ATAN of one or two arguments, SINH, COSH and TANH; DECODE-FLOAT, INTEGER-DECODE-FLOAT, SCALE-FLOAT, FLOAT-SIGN, FLOAT-DIGITS, FLOAT-PRECISION and FLOAT-RADIX; the float constants and PI; and COERCE to the number types.
+
+*** Computed as SBCL computes them
+
+SBCL computes each of SQRT, EXP, LOG and the trigonometric and hyperbolic functions by converting its argument to a double-float, calling the C library's double function, and rounding the result to the argument's format, or to single-float for a rational.
+=cl= does the same with C++'s =<cmath>=, so a single-float result is rounded twice exactly as SBCL rounds it, and =(sqrt 2)= is =1.4142135= in both.
+
+GCC 16 folds every one of these functions in a constant evaluation, for float and double, and the unit test =floating.test.cpp= shows each one doing it.
+What it refuses is a call whose result is an infinity, a NaN, or a subnormal it would have to round: =std::log(0.0)=, =std::exp(1000.0)= and =std::exp(-740.0)= are not constant expressions.
+So =elementary= checks each function's domain and range before it calls one.
+A result that would be complex, as SQRT, LOG, ASIN or ACOS of an argument outside the real domain gives, is the plain error that EXPT already gave for one (DIV-0048).
+LOG of either zero is =division-by-zero=, as SBCL signals it.
+An argument below two to the -30 in magnitude is answered without a call, since the correctly rounded result is the argument itself for SIN, TAN, ASIN, ATAN, SINH and TANH and is one for COS and COSH; the C library answers it the same way.
+EXP, SINH and COSH of an argument past 708 in magnitude are computed in long double, whose exponent holds any result they can have, and the long double's exact value is rounded once to a double: to a subnormal, a zero, or =floating-point-overflow=.
+This is how the float step's EXPT already handled the ends of a double's range.
+
+#+transclude: [[file:../src/smd/cl/eval/floating.hpp::c33128bb-b90a-4026-9025-816d9c1fbb1a]] :lines 2- :src cpp :end "c33128bb-b90a-4026-9025-816d9c1fbb1a end"
+
+*** Three evaluators and the last place
+
+A constant evaluation folds a =<cmath>= call with MPFR, correctly rounded, and a run-time call uses the C library, whose double functions are accurate to about half a unit in the last place but are not always correctly rounded.
+So a =static_assert= and a run can differ in the last bit of a double-float result, as DIV-0048 item 5 already recorded for EXPT.
+SQRT is correctly rounded in both, since IEEE 754 requires it.
+A single-float result is rounded from the double, and the two doubles would have to straddle the midpoint between two single-floats to make it differ, so every single-float result the corpus checks is exact.
+A double-float result is checked exactly only where the constant evaluation, the run-time library and SBCL were seen to agree.
+One place they do not: SINH and COSH of 710.4d0, which =cl= computes in long double and rounds correctly to =1.6663642832806496d308=, where the C library's SINH, which SBCL calls, gives =1.6663642832806494d308=, a unit in the last place away.
+The corpus checks that one within a tolerance.
+
+*** LOG
+
+SBCL's LOG has more cases than the other functions, and =cl= follows them, since their results differ in the last place.
+An integer's logarithm is its binary logarithm divided by that of e, which SBCL computes as =(log (exp 1d0) 2d0)=; a binary logarithm comes from the C library's =log2=, of the integer as a double if it has fewer than 53 bits, and otherwise of its top 53 bits scaled below one, plus its length.
+So the logarithm of an integer too large for a double is still a float: =(log (expt 10 400))= is =921.03406=.
+A ratio whose numerator and denominator have the same length is the logarithm of one plus a double, by =log1p=, and any other ratio is the difference of two binary logarithms.
+With a base, a zero base gives zero; two positive integers give the quotient of their binary logarithms, and so does an integer with a double-float; anything else divides two natural logarithms with contagion.
+That is why =(log 100 10d0)= is exactly =2.0d0= while =(log 3d0 2d0)= is =1.5849625007211563d0=, the quotient of natural logarithms, where the binary logarithm of 3 is =1.5849625007211561d0=.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::55273e50-04d9-4e6e-ad25-0c5e163ffb84]] :lines 2- :src cpp :end "55273e50-04d9-4e6e-ad25-0c5e163ffb84 end"
+
+*** ATAN, the F rounding functions and decoding
+
+ATAN of two arguments takes a point on an axis from the signs, as SBCL does before it calls =atan2=: =(atan 0.0 -0.0)= is pi and =(atan -0.0 -1.0)= minus pi.
+A point far along the positive x axis, where the angle could be a subnormal or a zero that =atan2= could not return in a constant evaluation, is answered by the quotient y/x, which is the angle correctly rounded there.
+
+FFLOOR and its relatives divide as FLOOR does and return the quotient as a float: of the arguments' format, or a single-float for two rationals, whose remainder stays rational.
+A zero quotient has the sign of the exact quotient, so =(fceiling -1/2)= is =-0.0=, and the float remainder is the number less that signed quotient times the divisor, so =(ffloor -0.0)= has the remainder =0.0=, as in SBCL.
+
+DECODE-FLOAT and its relatives read the float's bits, so they are exact.
+A subnormal decodes as SBCL decodes it: DECODE-FLOAT normalizes its significand to at least a half, with an exponent below the format's least, and INTEGER-DECODE-FLOAT gives its bits as they are, with the least exponent, so FLOAT-PRECISION counts only the bits it has.
+SCALE-FLOAT is exact while the result is normal, signals =floating-point-overflow= past the largest float, and below the least normal float truncates the significand toward zero, as SBCL shifts it, rather than rounding it: =(scale-float 1.75 -149)= is the least single-float.
+
+#+transclude: [[file:../src/smd/cl/eval/floating.hpp::0c98fb76-dc55-4aed-8d43-81e6a55d0c27]] :lines 2- :src cpp :end "0c98fb76-dc55-4aed-8d43-81e6a55d0c27 end"
+
+*** The constants and COERCE
+
+The float constants have no symbols of their own until a program names one, and are supplied as MOST-POSITIVE-FIXNUM is (DIV-0047): the machine asks for a constant only when a variable has no binding and no global value, and a table gives each one's format and bit pattern.
+The epsilons are SBCL's: the least float that changes one, which with ties to even is half a unit in the last place of one plus the least increment, so SINGLE-FLOAT-EPSILON prints as =5.960465e-8=.
+PI is a double-float, as SBCL's is.
+Each prints as SBCL prints it, which for the least positive floats needed a change to the printer: SBCL writes a subnormal with the digits it would need if the format kept its full precision below the least normal float, =1.4012985e-45= rather than the shortest, =1.0e-45=.
+=shortest_digits= now does that by scaling the float and each candidate up by the format's precision, where every float is normal, before comparing them.
+Those are more digits to try, and a subnormal took over 33 million operations to spell, past GCC's default limit, so the search for the fewest places that read back now doubles the places until they do and bisects below; rounding to more places is rounding to a finer grid that contains the coarser one, so once some number of places reads back, every larger number does.
+
+COERCE converts a real to FLOAT, SINGLE-FLOAT, DOUBLE-FLOAT, SHORT-FLOAT or LONG-FLOAT, FLOAT keeping a float's own format.
+For any other number type TYPEP knows, it returns an object that already has the type and signals a =type-error= for one that does not, so =(coerce 1.5 'integer)= is an error, and for T it returns the object.
+Every other type specifier is a plain error until the sequence library coerces between sequences.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::6fa39bec-06ce-4ea5-8226-863a84a1dd4c]] :lines 2- :src cpp :end "6fa39bec-06ce-4ea5-8226-863a84a1dd4c end"
+
+*** The symbol tables
+
+The 24 new names bring the builtins to 253 names and 2,038 characters, so the 256-symbol, 2,048-character tables the unit tests used could no longer hold a program.
+The machine, builtin, macro-datum, sender and driver-macro tests now use 384 symbols and 3,072 characters, the corpus driver's default since the printer step, and so does the lambda-list driver test, whose fifty-parameter programs it was sized for.
+
+The cost shows in compile memory, measured with =scripts/compile-memory.py= in the Debug configuration.
+The largest new corpus slice peaks at 4.35 GB and the others at 2.72 to 4.13 GB.
+The longer builtin table adds 0.1 to 0.25 GB to every object that installs it: =driver_keyword_lists= goes from 5.87 to 6.00 GB, the largest of any object, and =machine.test= from 4.28 to 4.53 GB.
 
 ** The interned symbol table survives into the runtime program
 

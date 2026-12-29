@@ -28,6 +28,7 @@
 #include <limits>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -61,79 +62,103 @@ enum class builtin_op : unsigned char {
     add,      ///< `(+ number...)`
     subtract, ///< `(- number number...)`
     multiply, ///< `(* number...)`
-    numeric_equal,     ///< `(= number...)`
-    less,              ///< `(< number...)`
-    greater,           ///< `(> number...)`
-    not_equal,         ///< `(/= number...)`
-    less_equal,        ///< `(<= number...)`
-    greater_equal,     ///< `(>= number...)`
-    one_plus,          ///< `(1+ number)`
-    one_minus,         ///< `(1- number)`
-    abs,               ///< `(abs number)`
-    min,               ///< `(min real...)`
-    max,               ///< `(max real...)`
-    zerop,             ///< `(zerop number)`
-    plusp,             ///< `(plusp real)`
-    minusp,            ///< `(minusp real)`
-    evenp,             ///< `(evenp integer)`
-    oddp,              ///< `(oddp integer)`
-    numberp,           ///< `(numberp object)`
-    integerp,          ///< `(integerp object)`
-    rationalp,         ///< `(rationalp object)`
-    numerator,         ///< `(numerator rational)`
-    denominator,       ///< `(denominator rational)`
-    rational,          ///< `(rational real)`
-    rationalize,       ///< `(rationalize real)`
-    floatp,            ///< `(floatp object)`
-    float_,            ///< `(float real [prototype])`
-    floor,             ///< `(floor number [divisor])`; FLOOR to ROUND adjacent.
-    ceiling,           ///< `(ceiling number [divisor])`
-    truncate,          ///< `(truncate number [divisor])`
-    round,             ///< `(round number [divisor])`
-    mod,               ///< `(mod number divisor)`, the remainder of FLOOR.
-    rem,               ///< `(rem number divisor)`, the remainder of TRUNCATE.
-    gcd,               ///< `(gcd integer...)`; GCD to LOGBITP adjacent.
-    lcm,               ///< `(lcm integer...)`
-    isqrt,             ///< `(isqrt natural)`
-    expt,              ///< `(expt base power)`, an integer power.
-    signum,            ///< `(signum number)`
-    logand,            ///< `(logand integer...)`; LOGAND to LOGEQV adjacent.
-    logior,            ///< `(logior integer...)`
-    logxor,            ///< `(logxor integer...)`
-    logeqv,            ///< `(logeqv integer...)`
-    lognot,            ///< `(lognot integer)`
-    ash,               ///< `(ash integer count)`
-    integer_length,    ///< `(integer-length integer)`
-    logcount,          ///< `(logcount integer)`
-    logbitp,           ///< `(logbitp index integer)`
-    divide,            ///< `(/ number...)`; the last numeric function.
-    funcall,           ///< Invoked by the machine, without C++ recursion.
-    apply,             ///< Spreads a proper list and schedules another call.
-    values,            ///< `(values object...)`: returns each argument.
-    values_list,       ///< `(values-list list)`: returns each element.
-    signal,            ///< Signals a condition; invoked by the machine.
-    error,             ///< Signals an error; invoked by the machine.
-    warn,              ///< Signals a warning; invoked by the machine.
-    handler_bind,      ///< Runs a thunk with a handler cluster established.
-    make_condition,    ///< `(make-condition type initarg...)`
-    typep,             ///< `(typep object type)`, for condition types.
-    format_control,    ///< `(simple-condition-format-control condition)`
-    format_arguments,  ///< `(simple-condition-format-arguments condition)`
-    datum,             ///< `(type-error-datum condition)`
-    expected_type,     ///< `(type-error-expected-type condition)`
-    name,              ///< `(cell-error-name condition)`
-    operation,         ///< `(arithmetic-error-operation condition)`
-    operands,          ///< `(arithmetic-error-operands condition)`
-    restart_bind,      ///< Runs a thunk with a restart cluster established.
-    compute_restarts,  ///< `(compute-restarts [condition])`
-    find_restart,      ///< `(find-restart identifier [condition])`
-    invoke_restart,    ///< `(invoke-restart restart argument...)`
-    restart_name,      ///< `(restart-name restart)`
-    abort,             ///< `(abort [condition])`
-    continue_,         ///< `(continue [condition])`
-    muffle_warning,    ///< `(muffle-warning [condition])`
-    store_value,       ///< `(store-value value [condition])`
-    use_value,         ///< `(use-value value [condition])`
+    numeric_equal,  ///< `(= number...)`
+    less,           ///< `(< number...)`
+    greater,        ///< `(> number...)`
+    not_equal,      ///< `(/= number...)`
+    less_equal,     ///< `(<= number...)`
+    greater_equal,  ///< `(>= number...)`
+    one_plus,       ///< `(1+ number)`
+    one_minus,      ///< `(1- number)`
+    abs,            ///< `(abs number)`
+    min,            ///< `(min real...)`
+    max,            ///< `(max real...)`
+    zerop,          ///< `(zerop number)`
+    plusp,          ///< `(plusp real)`
+    minusp,         ///< `(minusp real)`
+    evenp,          ///< `(evenp integer)`
+    oddp,           ///< `(oddp integer)`
+    numberp,        ///< `(numberp object)`
+    integerp,       ///< `(integerp object)`
+    rationalp,      ///< `(rationalp object)`
+    numerator,      ///< `(numerator rational)`
+    denominator,    ///< `(denominator rational)`
+    rational,       ///< `(rational real)`
+    rationalize,    ///< `(rationalize real)`
+    floatp,         ///< `(floatp object)`
+    float_,         ///< `(float real [prototype])`
+    floor,          ///< `(floor number [divisor])`; FLOOR to ROUND adjacent.
+    ceiling,        ///< `(ceiling number [divisor])`
+    truncate,       ///< `(truncate number [divisor])`
+    round,          ///< `(round number [divisor])`
+    mod,            ///< `(mod number divisor)`, the remainder of FLOOR.
+    rem,            ///< `(rem number divisor)`, the remainder of TRUNCATE.
+    gcd,            ///< `(gcd integer...)`; GCD to LOGBITP adjacent.
+    lcm,            ///< `(lcm integer...)`
+    isqrt,          ///< `(isqrt natural)`
+    expt,           ///< `(expt base power)`, an integer power.
+    signum,         ///< `(signum number)`
+    logand,         ///< `(logand integer...)`; LOGAND to LOGEQV adjacent.
+    logior,         ///< `(logior integer...)`
+    logxor,         ///< `(logxor integer...)`
+    logeqv,         ///< `(logeqv integer...)`
+    lognot,         ///< `(lognot integer)`
+    ash,            ///< `(ash integer count)`
+    integer_length, ///< `(integer-length integer)`
+    logcount,       ///< `(logcount integer)`
+    logbitp,        ///< `(logbitp index integer)`
+    ffloor,    ///< `(ffloor number [divisor])`; FFLOOR to FLOAT-RADIX adjacent.
+    fceiling,  ///< `(fceiling number [divisor])`
+    ftruncate, ///< `(ftruncate number [divisor])`
+    fround,    ///< `(fround number [divisor])`
+    sqrt,      ///< `(sqrt number)`
+    exp,       ///< `(exp number)`
+    log,       ///< `(log number [base])`
+    sin,       ///< `(sin radians)`
+    cos,       ///< `(cos radians)`
+    tan,       ///< `(tan radians)`
+    asin,      ///< `(asin number)`
+    acos,      ///< `(acos number)`
+    atan,      ///< `(atan number1 [number2])`
+    sinh,      ///< `(sinh number)`
+    cosh,      ///< `(cosh number)`
+    tanh,      ///< `(tanh number)`
+    decode_float,         ///< `(decode-float float)`
+    integer_decode_float, ///< `(integer-decode-float float)`
+    scale_float,          ///< `(scale-float float integer)`
+    float_sign,           ///< `(float-sign float [float])`
+    float_digits,         ///< `(float-digits float)`
+    float_precision,      ///< `(float-precision float)`
+    float_radix,          ///< `(float-radix float)`
+    divide,               ///< `(/ number...)`; the last numeric function.
+    funcall,              ///< Invoked by the machine, without C++ recursion.
+    apply,                ///< Spreads a proper list and schedules another call.
+    values,               ///< `(values object...)`: returns each argument.
+    values_list,          ///< `(values-list list)`: returns each element.
+    signal,               ///< Signals a condition; invoked by the machine.
+    error,                ///< Signals an error; invoked by the machine.
+    warn,                 ///< Signals a warning; invoked by the machine.
+    handler_bind,         ///< Runs a thunk with a handler cluster established.
+    make_condition,       ///< `(make-condition type initarg...)`
+    typep,                ///< `(typep object type)`, for condition types.
+    coerce,               ///< `(coerce object type)`, to a number type.
+    format_control,       ///< `(simple-condition-format-control condition)`
+    format_arguments,     ///< `(simple-condition-format-arguments condition)`
+    datum,                ///< `(type-error-datum condition)`
+    expected_type,        ///< `(type-error-expected-type condition)`
+    name,                 ///< `(cell-error-name condition)`
+    operation,            ///< `(arithmetic-error-operation condition)`
+    operands,             ///< `(arithmetic-error-operands condition)`
+    restart_bind,         ///< Runs a thunk with a restart cluster established.
+    compute_restarts,     ///< `(compute-restarts [condition])`
+    find_restart,         ///< `(find-restart identifier [condition])`
+    invoke_restart,       ///< `(invoke-restart restart argument...)`
+    restart_name,         ///< `(restart-name restart)`
+    abort,                ///< `(abort [condition])`
+    continue_,            ///< `(continue [condition])`
+    muffle_warning,       ///< `(muffle-warning [condition])`
+    store_value,          ///< `(store-value value [condition])`
+    use_value,            ///< `(use-value value [condition])`
     cerror,            ///< `(cerror continue-format-control datum argument...)`
     equal,             ///< `(equal a b)`; compares structure on the machine.
     first,             ///< `(first list)`; FIRST through TENTH are adjacent.
@@ -311,6 +336,13 @@ enum class builtin_op : unsigned char {
            static_cast<int>(op) <= static_cast<int>(builtin_op::logbitp);
 }
 
+/// Returns true if @p op is one of the float functions, FFLOOR through
+/// FLOAT-RADIX, which compute with floats whatever their arguments are.
+[[nodiscard]] constexpr auto is_float_function(builtin_op op) -> bool {
+    return static_cast<int>(op) >= static_cast<int>(builtin_op::ffloor) &&
+           static_cast<int>(op) <= static_cast<int>(builtin_op::float_radix);
+}
+
 /// How an integer division rounds its quotient: toward negative infinity,
 /// toward positive infinity, toward zero, or to the nearest integer with
 /// ties to even. The order is that of FLOOR, CEILING, TRUNCATE and ROUND.
@@ -328,6 +360,18 @@ enum class rounding : unsigned char { floor, ceiling, truncate, round };
     }
     int const offset =
         static_cast<int>(op) - static_cast<int>(builtin_op::floor);
+    if (offset < 0 || offset >= 4) {
+        return std::nullopt;
+    }
+    return static_cast<rounding>(offset);
+}
+
+/// Returns how @p op rounds its quotient, if it is FFLOOR, FCEILING,
+/// FTRUNCATE or FROUND.
+[[nodiscard]] constexpr auto float_rounding_of(builtin_op op)
+    -> std::optional<rounding> {
+    int const offset =
+        static_cast<int>(op) - static_cast<int>(builtin_op::ffloor);
     if (offset < 0 || offset >= 4) {
         return std::nullopt;
     }
@@ -487,12 +531,21 @@ struct builtin_arity {
     case builtin_op::ceiling:
     case builtin_op::truncate:
     case builtin_op::round:
+    case builtin_op::ffloor:
+    case builtin_op::fceiling:
+    case builtin_op::ftruncate:
+    case builtin_op::fround:
+    case builtin_op::log:
+    case builtin_op::atan:
+    case builtin_op::float_sign:
         return {1, 2};
     case builtin_op::mod:
     case builtin_op::rem:
     case builtin_op::expt:
     case builtin_op::ash:
     case builtin_op::logbitp:
+    case builtin_op::scale_float:
+    case builtin_op::coerce:
         return {2, 2};
     case builtin_op::char_:
     case builtin_op::schar:
@@ -606,7 +659,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 229> builtins{{
+inline constexpr std::array<builtin_entry, 253> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -671,6 +724,29 @@ inline constexpr std::array<builtin_entry, 229> builtins{{
     {"INTEGER-LENGTH", builtin_op::integer_length},
     {"LOGCOUNT", builtin_op::logcount},
     {"LOGBITP", builtin_op::logbitp},
+    {"FFLOOR", builtin_op::ffloor},
+    {"FCEILING", builtin_op::fceiling},
+    {"FTRUNCATE", builtin_op::ftruncate},
+    {"FROUND", builtin_op::fround},
+    {"SQRT", builtin_op::sqrt},
+    {"EXP", builtin_op::exp},
+    {"LOG", builtin_op::log},
+    {"SIN", builtin_op::sin},
+    {"COS", builtin_op::cos},
+    {"TAN", builtin_op::tan},
+    {"ASIN", builtin_op::asin},
+    {"ACOS", builtin_op::acos},
+    {"ATAN", builtin_op::atan},
+    {"SINH", builtin_op::sinh},
+    {"COSH", builtin_op::cosh},
+    {"TANH", builtin_op::tanh},
+    {"DECODE-FLOAT", builtin_op::decode_float},
+    {"INTEGER-DECODE-FLOAT", builtin_op::integer_decode_float},
+    {"SCALE-FLOAT", builtin_op::scale_float},
+    {"FLOAT-SIGN", builtin_op::float_sign},
+    {"FLOAT-DIGITS", builtin_op::float_digits},
+    {"FLOAT-PRECISION", builtin_op::float_precision},
+    {"FLOAT-RADIX", builtin_op::float_radix},
     {"/", builtin_op::divide},
     {"VALUES", builtin_op::values},
     {"VALUES-LIST", builtin_op::values_list},
@@ -680,6 +756,7 @@ inline constexpr std::array<builtin_entry, 229> builtins{{
     {"%HANDLER-BIND", builtin_op::handler_bind},
     {"MAKE-CONDITION", builtin_op::make_condition},
     {"TYPEP", builtin_op::typep},
+    {"COERCE", builtin_op::coerce},
     {"SIMPLE-CONDITION-FORMAT-CONTROL", builtin_op::format_control},
     {"SIMPLE-CONDITION-FORMAT-ARGUMENTS", builtin_op::format_arguments},
     {"TYPE-ERROR-DATUM", builtin_op::datum},
@@ -963,9 +1040,77 @@ template <class Args>
     return std::holds_alternative<value_cons>(v);
 }
 
+/// A float constant of CLHS 12.2: its name, format and IEEE 754 pattern.
+struct float_constant {
+    std::string_view name{};
+    float_format format{};
+    std::uint64_t bits{};
+};
+
+/// The float constants: the most positive and negative floats of each
+/// format, the least positive and negative, normalized or not, the
+/// epsilons, and PI, a double-float as SBCL's is. SHORT-FLOAT's are
+/// SINGLE-FLOAT's, and LONG-FLOAT's DOUBLE-FLOAT's.
+///
+/// An epsilon is the least float that changes one when added to it, or
+/// subtracted for a negative epsilon: with ties to even, a half unit in the
+/// last place of one does not, so it is that half unit plus the least
+/// increment the format can hold.
+inline constexpr auto float_constants = [] {
+    using enum float_format;
+    constexpr std::uint64_t most_single = 0x7f7f'ffff;
+    constexpr std::uint64_t most_double = 0x7fef'ffff'ffff'ffff;
+    constexpr std::uint64_t normal_single = 0x0080'0000;
+    constexpr std::uint64_t normal_double = 0x0010'0000'0000'0000;
+    constexpr std::uint64_t sign_single = 0x8000'0000;
+    constexpr std::uint64_t sign_double = 0x8000'0000'0000'0000;
+    return std::array<float_constant, 33>{{
+        {"MOST-POSITIVE-SHORT-FLOAT", single, most_single},
+        {"MOST-POSITIVE-SINGLE-FLOAT", single, most_single},
+        {"MOST-POSITIVE-DOUBLE-FLOAT", double_, most_double},
+        {"MOST-POSITIVE-LONG-FLOAT", double_, most_double},
+        {"MOST-NEGATIVE-SHORT-FLOAT", single, sign_single | most_single},
+        {"MOST-NEGATIVE-SINGLE-FLOAT", single, sign_single | most_single},
+        {"MOST-NEGATIVE-DOUBLE-FLOAT", double_, sign_double | most_double},
+        {"MOST-NEGATIVE-LONG-FLOAT", double_, sign_double | most_double},
+        {"LEAST-POSITIVE-SHORT-FLOAT", single, 1},
+        {"LEAST-POSITIVE-SINGLE-FLOAT", single, 1},
+        {"LEAST-POSITIVE-DOUBLE-FLOAT", double_, 1},
+        {"LEAST-POSITIVE-LONG-FLOAT", double_, 1},
+        {"LEAST-NEGATIVE-SHORT-FLOAT", single, sign_single | 1},
+        {"LEAST-NEGATIVE-SINGLE-FLOAT", single, sign_single | 1},
+        {"LEAST-NEGATIVE-DOUBLE-FLOAT", double_, sign_double | 1},
+        {"LEAST-NEGATIVE-LONG-FLOAT", double_, sign_double | 1},
+        {"LEAST-POSITIVE-NORMALIZED-SHORT-FLOAT", single, normal_single},
+        {"LEAST-POSITIVE-NORMALIZED-SINGLE-FLOAT", single, normal_single},
+        {"LEAST-POSITIVE-NORMALIZED-DOUBLE-FLOAT", double_, normal_double},
+        {"LEAST-POSITIVE-NORMALIZED-LONG-FLOAT", double_, normal_double},
+        {"LEAST-NEGATIVE-NORMALIZED-SHORT-FLOAT", single,
+         sign_single | normal_single},
+        {"LEAST-NEGATIVE-NORMALIZED-SINGLE-FLOAT", single,
+         sign_single | normal_single},
+        {"LEAST-NEGATIVE-NORMALIZED-DOUBLE-FLOAT", double_,
+         sign_double | normal_double},
+        {"LEAST-NEGATIVE-NORMALIZED-LONG-FLOAT", double_,
+         sign_double | normal_double},
+        // Two to the -24 and -25, and to the -53 and -54, each plus one
+        // unit in its own last place.
+        {"SHORT-FLOAT-EPSILON", single, 0x3380'0001},
+        {"SINGLE-FLOAT-EPSILON", single, 0x3380'0001},
+        {"DOUBLE-FLOAT-EPSILON", double_, 0x3ca0'0000'0000'0001},
+        {"LONG-FLOAT-EPSILON", double_, 0x3ca0'0000'0000'0001},
+        {"SHORT-FLOAT-NEGATIVE-EPSILON", single, 0x3300'0001},
+        {"SINGLE-FLOAT-NEGATIVE-EPSILON", single, 0x3300'0001},
+        {"DOUBLE-FLOAT-NEGATIVE-EPSILON", double_, 0x3c90'0000'0000'0001},
+        {"LONG-FLOAT-NEGATIVE-EPSILON", double_, 0x3c90'0000'0000'0001},
+        {"PI", double_, 0x4009'21fb'5444'2d18},
+    }};
+}();
+
 /// Returns the value of the constant named @p name, if it names one of the
 /// constants with no symbol of their own: MOST-POSITIVE-FIXNUM and
-/// MOST-NEGATIVE-FIXNUM, the ends of the range of a C++ `int`.
+/// MOST-NEGATIVE-FIXNUM, the ends of the range of a C++ `int`, and the
+/// float constants.
 ///
 /// The machine asks only when a variable has no binding and no global value,
 /// so the constants cost nothing until a program reads one. Installing them
@@ -981,7 +1126,12 @@ template <class Args>
     if (name == "MOST-NEGATIVE-FIXNUM") {
         return value{value_fixnum{std::numeric_limits<int>::min()}};
     }
-    return std::nullopt;
+    auto const found =
+        std::ranges::find(float_constants, name, &float_constant::name);
+    if (found == std::ranges::end(float_constants)) {
+        return std::nullopt;
+    }
+    return float_value(floating::of_bits(found->format, found->bits));
 }
 
 /// Returns the half of a cons cell @p half selects, `nil` for `nil`, and a
@@ -2128,7 +2278,8 @@ template <class Args, class Heap>
 ///
 /// EVENP, ODDP and the integer functions take integers, and ISQRT and the
 /// index of LOGBITP integers that are not negative. NUMERATOR and
-/// DENOMINATOR take rationals, and FLOAT's prototype is a float. Every other
+/// DENOMINATOR take rationals, and FLOAT's prototype is a float, as are the
+/// arguments of DECODE-FLOAT and its relatives. Every other
 /// argument of a numeric function must be a real: every number `cl` has is
 /// one, so a real is also what a function that takes a number needs.
 [[nodiscard]] constexpr auto numeric_argument_test(builtin_op op,
@@ -2150,6 +2301,15 @@ template <class Args, class Heap>
     case builtin_op::evenp:
     case builtin_op::oddp:
         return is_integer;
+    case builtin_op::scale_float:
+        return position == 0 ? is_float : is_integer;
+    case builtin_op::decode_float:
+    case builtin_op::integer_decode_float:
+    case builtin_op::float_sign:
+    case builtin_op::float_digits:
+    case builtin_op::float_precision:
+    case builtin_op::float_radix:
+        return is_float;
     default:
         return is_integer_function(op) ? is_integer : is_real;
     }
@@ -2436,10 +2596,14 @@ struct float_division {
     floating remainder{}; ///< A float of the arguments' format.
 };
 
+/// Several reals, the values DECODE-FLOAT and FFLOOR return.
+using real_values = std::vector<real>;
+
 /// What a numeric function computes when a float is among its arguments:
-/// a real, a truth value, a quotient and a remainder, or one of the
-/// arguments as it is, as MIN and MAX return one.
-using float_answer = std::variant<real, bool, float_division, value>;
+/// a real, a truth value, a quotient and a remainder, one of the arguments
+/// as it is, as MIN and MAX return one, or several reals.
+using float_answer =
+    std::variant<real, bool, float_division, value, real_values>;
 
 /// Divides as FLOOR, CEILING, TRUNCATE and ROUND do when a float is among
 /// @p number and @p divisor, as SBCL computes it: the quotient is the float
@@ -2550,6 +2714,393 @@ using float_answer = std::variant<real, bool, float_division, value>;
                 });
     });
 }
+
+// 55273e50-04d9-4e6e-ad25-0c5e163ffb84
+/// Returns true if @p r is negative, or a float whose sign bit is set.
+[[nodiscard]] constexpr auto sign_bit(real const &r) -> bool {
+    if (auto const *x = std::get_if<floating>(&r)) {
+        return x->negative();
+    }
+    return std::get<rational>(r).negative();
+}
+
+/// Returns @p r as a double-float, as SBCL coerces an argument to a
+/// function it computes in double.
+[[nodiscard]] constexpr auto as_double(real const &r)
+    -> std::expected<double, float_trap> {
+    return to_float(r, float_format::double_).transform([](floating const &x) {
+        return x.as_double();
+    });
+}
+
+/// Returns @p d rounded to @p format, as a real.
+[[nodiscard]] constexpr auto in_format(double d, float_format format)
+    -> std::expected<real, float_trap> {
+    return convert(floating::of_double(d), format)
+        .transform([](floating const &x) { return real{x}; });
+}
+
+/// Returns @p a over @p b in double, `division_by_zero` if @p b is zero.
+[[nodiscard]] constexpr auto double_quotient(double a, double b)
+    -> std::expected<double, float_trap> {
+    return combine(float_operation::divide, floating::of_double(a),
+                   floating::of_double(b))
+        .transform([](floating const &x) { return x.as_double(); });
+}
+
+/// Applies @p f to @p x as SBCL does: in double, the result rounded to the
+/// format of @p x, or to single-float if @p x is rational.
+[[nodiscard]] constexpr auto apply_elementary(float_function f, real const &x)
+    -> std::expected<real, float_trap> {
+    auto const format = format_of(x).value_or(float_format::single);
+    return as_double(x)
+        .and_then([f](double d) { return elementary(f, d); })
+        .and_then([format](floating const &r) {
+            return in_format(r.as_double(), format);
+        });
+}
+
+/// The binary logarithm of e as SBCL computes it, the natural logarithm of
+/// the double nearest e over that of two, by which it divides a binary
+/// logarithm to make a natural one.
+inline constexpr double log2_of_e = std::log(std::exp(1.0)) / std::log(2.0);
+
+/// Returns the binary logarithm of @p x, a double-float, as SBCL's LOG2
+/// computes it, with the C library's `log2`.
+[[nodiscard]] constexpr auto binary_log(double x)
+    -> std::expected<double, float_trap> {
+    return elementary(float_function::log2, x).transform([](floating const &l) {
+        return l.as_double();
+    });
+}
+
+/// Returns the binary logarithm of @p n as SBCL's LOG2 computes it: in double
+/// if @p n has fewer bits than a double's significand, and otherwise as its
+/// length plus the binary logarithm of its top 53 bits scaled below one, so an
+/// integer too large for a double still has one.
+[[nodiscard]] constexpr auto integer_binary_log(bignum const &n)
+    -> std::expected<double, float_trap> {
+    if (n.negative()) {
+        return std::unexpected{float_trap::complex_result};
+    }
+    long long const length = integer_length(n);
+    int const digits = traits_of(float_format::double_).precision;
+    if (length < digits) {
+        return as_double(real{rational{n}}).and_then(binary_log);
+    }
+    auto const top =
+        as_double(real{rational{arithmetic_shift(n, digits - length)}});
+    return top
+        .and_then(
+            [digits](double t) { return binary_log(std::ldexp(t, -digits)); })
+        .transform([length](double fraction) {
+            return static_cast<double>(length) + fraction;
+        });
+}
+
+/// Returns LOG of @p x, one argument, as SBCL computes it.
+///
+/// A float's logarithm is computed in double and rounded to its format. A
+/// rational's is a single-float: an integer's is its binary logarithm over
+/// that of e, and a ratio's is the logarithm of one plus a double if its
+/// numerator and denominator have the same length, and otherwise the
+/// difference of their binary logarithms over that of e.
+[[nodiscard]] constexpr auto natural_log(real const &x)
+    -> std::expected<real, float_trap> {
+    if (format_of(x)) {
+        return apply_elementary(float_function::log, x);
+    }
+    auto const &r = std::get<rational>(x);
+    if (r.negative()) {
+        return std::unexpected{float_trap::complex_result};
+    }
+    auto const single = [](double d) {
+        return in_format(d, float_format::single);
+    };
+    auto const over_log2_of_e = [](double d) { return d / log2_of_e; };
+    if (r.is_integer()) {
+        return integer_binary_log(r.numerator())
+            .transform(over_log2_of_e)
+            .and_then(single);
+    }
+    if (integer_length(r.numerator()) == integer_length(r.denominator())) {
+        return as_double(real{r - rational{bignum{1}}})
+            .and_then(
+                [](double d) { return elementary(float_function::log1p, d); })
+            .and_then(
+                [&single](floating const &l) { return single(l.as_double()); });
+    }
+    return integer_binary_log(r.numerator())
+        .and_then([&r](double top) {
+            return integer_binary_log(r.denominator())
+                .transform([top](double bottom) { return top - bottom; });
+        })
+        .transform(over_log2_of_e)
+        .and_then(single);
+}
+
+/// Returns LOG of @p number to @p base as SBCL computes it.
+///
+/// A zero base gives a zero, a double-float if either argument is one. Two
+/// positive integers give the quotient of their binary logarithms as a
+/// single-float, an integer and a double-float the quotient of their binary
+/// logarithms in double, and anything else the quotient of the two natural
+/// logarithms, with contagion. So (log 100 10d0) is exactly 2.0d0, and
+/// (log 100d0 10d0) need not be.
+[[nodiscard]] constexpr auto log_to_base(real const &number, real const &base)
+    -> std::expected<real, float_trap> {
+    auto const is_double = [](real const &r) {
+        return format_of(r) == float_format::double_;
+    };
+    auto const is_integer = [](real const &r) {
+        auto const *q = std::get_if<rational>(&r);
+        return q != nullptr && q->is_integer();
+    };
+    auto const quotient_in = [](float_format format) {
+        return [format](double top, double bottom) {
+            return double_quotient(top, bottom).and_then([format](double q) {
+                return in_format(q, format);
+            });
+        };
+    };
+    auto const binary_log_of = [&is_integer](real const &r) {
+        return is_integer(r)
+                   ? integer_binary_log(std::get<rational>(r).numerator())
+                   : as_double(r).and_then(binary_log);
+    };
+    if (compare_real(base, real{rational{}}) == std::strong_ordering::equal) {
+        return real{detail::signed_zero(is_double(number) || is_double(base)
+                                            ? float_format::double_
+                                            : float_format::single,
+                                        false)};
+    }
+    bool const integers =
+        is_integer(number) && is_integer(base) && !sign_bit(number) &&
+        !sign_bit(base) &&
+        compare_real(number, real{rational{}}) != std::strong_ordering::equal;
+    bool const mixed = (is_integer(number) && is_double(base)) ||
+                       (is_double(number) && is_integer(base));
+    if (integers || mixed) {
+        auto const format =
+            integers ? float_format::single : float_format::double_;
+        return binary_log_of(number).and_then([&](double top) {
+            return binary_log_of(base).and_then([&](double bottom) {
+                return quotient_in(format)(top, bottom);
+            });
+        });
+    }
+    return natural_log(number).and_then([&base](real const &top) {
+        return natural_log(base).and_then([&top](real const &bottom) {
+            return combine_real(float_operation::divide, top, bottom);
+        });
+    });
+}
+
+/// Returns ATAN of @p y and @p x as SBCL computes it: in double, a
+/// double-float if either argument is one and a single-float otherwise.
+[[nodiscard]] constexpr auto arc_tangent_of(real const &y, real const &x)
+    -> std::expected<real, float_trap> {
+    auto const format = format_of(y) == float_format::double_ ||
+                                format_of(x) == float_format::double_
+                            ? float_format::double_
+                            : float_format::single;
+    return as_double(y).and_then([&](double a) {
+        return as_double(x)
+            .and_then([a](double b) { return arc_tangent(a, b); })
+            .and_then([format](floating const &r) {
+                return in_format(r.as_double(), format);
+            });
+    });
+}
+
+/// Divides as FFLOOR, FCEILING, FTRUNCATE and FROUND do, as SBCL computes
+/// it: the quotient is the one FLOOR and its relatives give, as a float of
+/// the arguments' format, or a single-float for two rationals, and the
+/// remainder is theirs too. A zero quotient has the sign of the exact
+/// quotient, so (fceiling -1/2) is -0.0.
+[[nodiscard]] constexpr auto divide_to_float(rounding how, real const &number,
+                                             real const &divisor)
+    -> std::expected<real_values, float_trap> {
+    bool const negative =
+        sign_bit(number) != sign_bit(divisor) &&
+        (format_of(number) ||
+         compare_real(number, real{rational{}}) != std::strong_ordering::equal);
+    auto const pair = [](floating const &quotient, real const &remainder) {
+        return real_values{real{quotient}, remainder};
+    };
+    if (!format_of(number) && !format_of(divisor)) {
+        auto const &y = std::get<rational>(divisor);
+        if (y.is_zero()) {
+            return std::unexpected{float_trap::division_by_zero};
+        }
+        auto [quotient, remainder] =
+            divide_rounding_rational(how, std::get<rational>(number), y);
+        return round_to_float(rational{quotient}, float_format::single,
+                              negative)
+            .transform(
+                [&](floating const &q) { return pair(q, real{remainder}); });
+    }
+    // The remainder is the number less the float quotient times the
+    // divisor, so a zero quotient's sign reaches it: (ffloor -0.0) has the
+    // remainder 0.0.
+    auto const format = result_format(number, divisor);
+    return divide_float(how, number, divisor)
+        .and_then([&](float_division const &d) {
+            return round_to_float(rational{d.quotient}, format, negative);
+        })
+        .and_then([&](floating const &q) {
+            return to_float(number, format).and_then([&](floating const &x) {
+                return to_float(divisor, format)
+                    .and_then([&](floating const &y) {
+                        return combine(float_operation::multiply, q, y);
+                    })
+                    .and_then([&](floating const &product) {
+                        return combine(float_operation::subtract, x, product);
+                    })
+                    .transform([&](floating const &remainder) {
+                        return pair(q, real{remainder});
+                    });
+            });
+        });
+}
+
+/// Returns DECODE-FLOAT of @p x: its significand as a float of its format
+/// at least a half and below one, its exponent, and its sign as a float.
+/// A zero's significand is a positive zero and its exponent zero, and a
+/// subnormal's significand is normalized, as SBCL decodes them.
+[[nodiscard]] constexpr auto decode(floating const &x) -> real_values {
+    auto const parts = decompose(x);
+    auto const one = round_to_float(rational{bignum{1}}, x.format()).value();
+    real const sign{parts.negative ? -one : one};
+    if (parts.significand == 0) {
+        return real_values{real{detail::signed_zero(x.format(), false)},
+                           real{rational{}}, sign};
+    }
+    auto const width =
+        static_cast<long long>(std::bit_width(parts.significand));
+    auto const significand =
+        round_to_float(rational::in_lowest_terms(
+                           bignum{static_cast<long long>(parts.significand)},
+                           arithmetic_shift(bignum{1}, width)),
+                       x.format())
+            .value();
+    return real_values{real{significand},
+                       real{rational{bignum{parts.exponent + width}}}, sign};
+}
+
+/// Returns INTEGER-DECODE-FLOAT of @p x: its significand and exponent as
+/// integers, and its sign as one or minus one. A zero's exponent is zero.
+[[nodiscard]] constexpr auto integer_decode(floating const &x) -> real_values {
+    auto const parts = decompose(x);
+    long long const exponent = parts.significand == 0 ? 0 : parts.exponent;
+    return real_values{
+        real{rational{bignum{static_cast<long long>(parts.significand)}}},
+        real{rational{bignum{exponent}}},
+        real{rational{bignum{parts.negative ? -1 : 1}}}};
+}
+
+/// Returns FLOAT-SIGN of @p x and @p magnitude: the magnitude of
+/// @p magnitude with the sign of @p x, in the wider of their formats.
+[[nodiscard]] constexpr auto float_sign_of(floating const &x,
+                                           floating const &magnitude)
+    -> floating {
+    auto const wide =
+        convert(magnitude, wider(x.format(), magnitude.format())).value();
+    auto const positive = wide.negative() ? -wide : wide;
+    return x.negative() ? -positive : positive;
+}
+
+/// Returns the count SCALE-FLOAT scales by, clamped to a size past which
+/// every float overflows or vanishes.
+[[nodiscard]] constexpr auto scale_count(bignum const &n) -> long long {
+    constexpr long long beyond = 1 << 20;
+    auto const size = small_magnitude(n);
+    long long const magnitude =
+        !size || *size > static_cast<std::uint64_t>(beyond)
+            ? beyond
+            : static_cast<long long>(*size);
+    return n.negative() ? -magnitude : magnitude;
+}
+/// Computes the float function @p op, FFLOOR through FLOAT-RADIX, on
+/// @p numbers, reals of the types its arguments must have.
+[[nodiscard]] constexpr auto
+compute_float_function(builtin_op op, std::span<real const> numbers)
+    -> std::expected<float_answer, float_trap> {
+    using computed = std::expected<float_answer, float_trap>;
+    auto const as_answer =
+        [](std::expected<real, float_trap> const &r) -> computed {
+        return r.transform([](real const &x) { return float_answer{x}; });
+    };
+    auto const integer = [](long long n) {
+        return computed{real{rational{bignum{n}}}};
+    };
+    auto const &first = numbers.front();
+    if (auto const how = float_rounding_of(op)) {
+        real const one{rational{bignum{1}}};
+        return divide_to_float(*how, first,
+                               numbers.size() > 1 ? numbers[1] : one)
+            .transform([](real_values const &v) { return float_answer{v}; });
+    }
+    switch (op) {
+    case builtin_op::sqrt:
+        return as_answer(apply_elementary(float_function::sqrt, first));
+    case builtin_op::exp:
+        return as_answer(apply_elementary(float_function::exp, first));
+    case builtin_op::log:
+        return as_answer(numbers.size() > 1 ? log_to_base(first, numbers[1])
+                                            : natural_log(first));
+    case builtin_op::sin:
+        return as_answer(apply_elementary(float_function::sin, first));
+    case builtin_op::cos:
+        return as_answer(apply_elementary(float_function::cos, first));
+    case builtin_op::tan:
+        return as_answer(apply_elementary(float_function::tan, first));
+    case builtin_op::asin:
+        return as_answer(apply_elementary(float_function::asin, first));
+    case builtin_op::acos:
+        return as_answer(apply_elementary(float_function::acos, first));
+    case builtin_op::atan:
+        return as_answer(numbers.size() > 1
+                             ? arc_tangent_of(first, numbers[1])
+                             : apply_elementary(float_function::atan, first));
+    case builtin_op::sinh:
+        return as_answer(apply_elementary(float_function::sinh, first));
+    case builtin_op::cosh:
+        return as_answer(apply_elementary(float_function::cosh, first));
+    case builtin_op::tanh:
+        return as_answer(apply_elementary(float_function::tanh, first));
+    default:
+        break;
+    }
+    auto const &x = std::get<floating>(first);
+    auto const parts = decompose(x);
+    switch (op) {
+    case builtin_op::decode_float:
+        return computed{decode(x)};
+    case builtin_op::integer_decode_float:
+        return computed{integer_decode(x)};
+    case builtin_op::scale_float:
+        return as_answer(
+            scale(x, scale_count(std::get<rational>(numbers[1]).numerator()))
+                .transform([](floating const &r) { return real{r}; }));
+    case builtin_op::float_sign: {
+        auto const magnitude =
+            numbers.size() > 1
+                ? std::get<floating>(numbers[1])
+                : round_to_float(rational{bignum{1}}, x.format()).value();
+        return computed{real{float_sign_of(x, magnitude)}};
+    }
+    case builtin_op::float_digits:
+        return integer(traits_of(x.format()).precision);
+    case builtin_op::float_precision:
+        return integer(std::bit_width(parts.significand));
+    default:
+        break;
+    }
+    // FLOAT-RADIX: every float `cl` has is binary.
+    return integer(2);
+}
+// 55273e50-04d9-4e6e-ad25-0c5e163ffb84 end
 
 /// Computes @p op on @p args, all reals with a float among them, or the
 /// arguments of EXPT with a power that is a ratio, or of FLOAT.
@@ -2691,15 +3242,17 @@ template <class Args, class Heap>
     default:
         break;
     }
-    return std::unexpected{float_trap::invalid_operation};
+    return compute_float_function(op, numbers);
 }
 
 /// Returns true if @p op on @p args computes with floats: a float is among
-/// them, or the operation is FLOAT, or EXPT's power is a ratio.
+/// them, or the operation is FLOAT or a float function, or EXPT's power is
+/// a ratio.
 template <class Args>
 [[nodiscard]] constexpr auto computes_with_floats(builtin_op op,
                                                   Args const &args) -> bool {
-    return op == builtin_op::float_ || std::ranges::any_of(args, is_float) ||
+    return op == builtin_op::float_ || is_float_function(op) ||
+           std::ranges::any_of(args, is_float) ||
            (op == builtin_op::expt && is_ratio(args[1]));
 }
 
@@ -2743,6 +3296,27 @@ template <class Args, class Heap>
     }
     if (auto const *v = std::get_if<value>(&answer)) {
         return outcome{*v};
+    }
+    if (auto const *several = std::get_if<real_values>(&answer)) {
+        // The values are made left to right, and the first that does not
+        // fit in the heap is the failure.
+        using made = std::expected<multiple_values::list, outcome>;
+        auto const all = std::ranges::fold_left(
+            *several, made{}, [&real_answer](made so_far, real const &r) {
+                return std::move(so_far).and_then(
+                    [&](multiple_values::list values) -> made {
+                        auto const v = real_answer(r);
+                        if (v.is_error()) {
+                            return std::unexpected{v};
+                        }
+                        values.push_back(v.as_value());
+                        return values;
+                    });
+            });
+        if (!all) {
+            return all.error();
+        }
+        return outcome{multiple_values{*all, nil_value(known)}};
     }
     auto const &divided = std::get<float_division>(answer);
     auto const quotient = integer_value(divided.quotient, store);
@@ -3313,6 +3887,30 @@ template <class Symbols>
     return detail::is_real(object);
 }
 
+/// Returns the float format COERCE converts @p object to for the type
+/// specifier @p specifier, if it names a float type: FLOAT keeps a float's
+/// own format and makes a rational a single-float.
+template <class Symbols>
+[[nodiscard]] constexpr auto coerce_format(value const &object,
+                                           value const &specifier,
+                                           Symbols const &symbols)
+    -> std::optional<float_format> {
+    if (names_standard(specifier, "FLOAT", symbols)) {
+        return detail::float_of(object)
+            .transform([](floating const &x) { return x.format(); })
+            .value_or(float_format::single);
+    }
+    if (names_standard(specifier, "SINGLE-FLOAT", symbols) ||
+        names_standard(specifier, "SHORT-FLOAT", symbols)) {
+        return float_format::single;
+    }
+    if (names_standard(specifier, "DOUBLE-FLOAT", symbols) ||
+        names_standard(specifier, "LONG-FLOAT", symbols)) {
+        return float_format::double_;
+    }
+    return std::nullopt;
+}
+
 /// Returns the type argument @p position of a numeric function must have:
 /// an integer for EVENP, ODDP and the integer functions, an integer that is
 /// not negative for ISQRT and the index of LOGBITP, a real for the
@@ -3333,6 +3931,20 @@ template <class Symbols>
     case builtin_op::evenp:
     case builtin_op::oddp:
         return "INTEGER";
+    case builtin_op::scale_float:
+        return position == 0 ? "FLOAT" : "INTEGER";
+    case builtin_op::decode_float:
+    case builtin_op::integer_decode_float:
+    case builtin_op::float_sign:
+    case builtin_op::float_digits:
+    case builtin_op::float_precision:
+    case builtin_op::float_radix:
+        return "FLOAT";
+    case builtin_op::ffloor:
+    case builtin_op::fceiling:
+    case builtin_op::ftruncate:
+    case builtin_op::fround:
+        return "REAL";
     case builtin_op::numerator:
     case builtin_op::denominator:
         return "RATIONAL";

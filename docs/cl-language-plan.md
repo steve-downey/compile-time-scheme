@@ -315,7 +315,8 @@ The second added bignums, so integers have no size limit, and the third added ra
 The fourth added the integer functions, GCD, LCM, ISQRT, EXPT, SIGNUM and the bit functions, for integers of any size.
 The fifth added floats, SINGLE-FLOAT and DOUBLE-FLOAT, the last numeric type, with contagion and exact comparison.
 A printer of values followed, outside the lanes above: PRIN1-TO-STRING, PRINC-TO-STRING, WRITE-TO-STRING and FORMAT to a string, which closes the printer items DIV-0046 and DIV-0048 record.
-The next step, the float functions that DIV-0048 lists as absent, is briefed in `step-brief-language.md`.
+The float functions that DIV-0048 listed as absent followed: FFLOOR and its relatives, SQRT, EXP, LOG, the trigonometric and hyperbolic functions, DECODE-FLOAT and its relatives, the float constants, and COERCE to the number types.
+The next step returns to the sequence library: MAP, MAP-INTO, COERCE between sequence types, EQUALP, and TYPEP and TYPE-OF of the sequence types, briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

@@ -367,3 +367,12 @@ TEST_CASE("CorpusTest - ValuePrinter") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - FloatFunctions") {
+    std::ranges::for_each(smd::cl::conformance::float_functions,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

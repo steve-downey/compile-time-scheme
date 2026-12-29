@@ -386,3 +386,12 @@ TEST_CASE("SbclDifferentialTest - ValuePrinterAgreesWithSbcl") {
     INFO("oracle: " << *version);
     check_against_sbcl(smd::cl::conformance::value_printer);
 }
+
+TEST_CASE("SbclDifferentialTest - FloatFunctionsAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::float_functions);
+}
