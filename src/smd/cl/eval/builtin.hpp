@@ -11,6 +11,7 @@
 #include <smd/cl/foundation/parse_error.hpp>
 #include <smd/cl/foundation/result.hpp>
 #include <smd/cl/foundation/result_instances.hpp>
+#include <smd/cl/foundation/trampoline.hpp>
 #include <smd/cl/symbol/symbol_id.hpp>
 #include <smd/cl/symbol/symbol_table.hpp>
 
@@ -100,24 +101,57 @@ enum class builtin_op : unsigned char {
     list_star,        ///< `(list* object... list)`
     copy_list,        ///< `(copy-list list)`
     reverse,          ///< `(reverse list)`
+    nconc,            ///< `(nconc list...)`; joins the lists in place.
+    nreverse,         ///< `(nreverse list)`; reverses the cells in place.
+    rplaca,           ///< `(rplaca cons object)`
+    rplacd,           ///< `(rplacd cons object)`
+    subseq,           ///< `(subseq list start [end])`
+    copy_tree,        ///< `(copy-tree tree)`
+    acons,            ///< `(acons key datum alist)`
+    pairlis,          ///< `(pairlis keys data [alist])`
     member,           ///< `(member item list &key test test-not key)`
     assoc,            ///< `(assoc item alist &key test test-not key)`
     rassoc,           ///< `(rassoc item alist &key test test-not key)`
+    member_if,        ///< `(member-if predicate list &key key)`
+    member_if_not,    ///< `(member-if-not predicate list &key key)`
+    assoc_if,         ///< `(assoc-if predicate alist &key key)`
+    assoc_if_not,     ///< `(assoc-if-not predicate alist &key key)`
+    rassoc_if,        ///< `(rassoc-if predicate alist &key key)`
+    rassoc_if_not,    ///< `(rassoc-if-not predicate alist &key key)`
     mapcar,           ///< `(mapcar function list...)`
     mapc,             ///< `(mapc function list...)`
     mapcan,           ///< `(mapcan function list...)`
     maplist,          ///< `(maplist function list...)`
     mapl,             ///< `(mapl function list...)`
+    mapcon,           ///< `(mapcon function list...)`
+    some,             ///< `(some predicate list...)`
+    every,            ///< `(every predicate list...)`
+    notany,           ///< `(notany predicate list...)`
+    notevery,         ///< `(notevery predicate list...)`
     reduce,           ///< `(reduce function list &key ...)`
     find,             ///< `(find item list &key ...)`
     find_if,          ///< `(find-if predicate list &key ...)`
+    find_if_not,      ///< `(find-if-not predicate list &key ...)`
     position,         ///< `(position item list &key ...)`
     position_if,      ///< `(position-if predicate list &key ...)`
+    position_if_not,  ///< `(position-if-not predicate list &key ...)`
     count,            ///< `(count item list &key ...)`
     count_if,         ///< `(count-if predicate list &key ...)`
+    count_if_not,     ///< `(count-if-not predicate list &key ...)`
     remove,           ///< `(remove item list &key ...)`
     remove_if,        ///< `(remove-if predicate list &key ...)`
-    remove_if_not     ///< `(remove-if-not predicate list &key ...)`
+    remove_if_not,    ///< `(remove-if-not predicate list &key ...)`
+    delete_,          ///< `(delete item list &key ...)`
+    delete_if,        ///< `(delete-if predicate list &key ...)`
+    delete_if_not,    ///< `(delete-if-not predicate list &key ...)`
+    sort,             ///< `(sort list predicate &key key)`
+    stable_sort,      ///< `(stable-sort list predicate &key key)`
+    union_,           ///< `(union list list &key test test-not key)`
+    intersection,     ///< `(intersection list list &key ...)`
+    set_difference,   ///< `(set-difference list list &key ...)`
+    subsetp,          ///< `(subsetp list list &key ...)`
+    adjoin,           ///< `(adjoin item list &key test test-not key)`
+    subst             ///< `(subst new old tree &key test test-not key)`
 };
 
 /// Returns true if @p op walks a list and calls a function the program
@@ -126,11 +160,19 @@ enum class builtin_op : unsigned char {
     return static_cast<int>(op) >= static_cast<int>(builtin_op::member);
 }
 
-/// Returns true if @p op is one of the MAP functions, which walk one or
-/// more lists in step and take no keyword arguments.
+/// Returns true if @p op is one of the MAP functions or SOME and its
+/// relatives, which walk one or more lists in step and take no keyword
+/// arguments.
 [[nodiscard]] constexpr auto maps_lists(builtin_op op) -> bool {
     return static_cast<int>(op) >= static_cast<int>(builtin_op::mapcar) &&
-           static_cast<int>(op) <= static_cast<int>(builtin_op::mapl);
+           static_cast<int>(op) <= static_cast<int>(builtin_op::notevery);
+}
+
+/// Returns true if @p op compares the elements of two lists as sets, or
+/// adds an item to a list as ADJOIN does.
+[[nodiscard]] constexpr auto compares_sets(builtin_op op) -> bool {
+    return static_cast<int>(op) >= static_cast<int>(builtin_op::union_) &&
+           static_cast<int>(op) <= static_cast<int>(builtin_op::adjoin);
 }
 
 /// Returns the slot a condition reader reads, if @p op is one.
@@ -166,6 +208,8 @@ struct builtin_arity {
     case builtin_op::equal:
     case builtin_op::nth:
     case builtin_op::nthcdr:
+    case builtin_op::rplaca:
+    case builtin_op::rplacd:
     case builtin_op::handler_bind:
     case builtin_op::restart_bind:
         return {2, 2};
@@ -182,11 +226,19 @@ struct builtin_arity {
     case builtin_op::use_value:
     case builtin_op::last:
         return {1, 2};
+    case builtin_op::subseq:
+    case builtin_op::pairlis:
+        return {2, 3};
+    case builtin_op::acons:
+        return {3, 3};
+    case builtin_op::subst:
+        return {3, -1};
     case builtin_op::append:
     case builtin_op::list:
     case builtin_op::add:
     case builtin_op::multiply:
     case builtin_op::values:
+    case builtin_op::nconc:
         return {0, -1};
     case builtin_op::subtract:
     case builtin_op::numeric_equal:
@@ -243,7 +295,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 82> builtins{{
+inline constexpr std::array<builtin_entry, 115> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -308,25 +360,65 @@ inline constexpr std::array<builtin_entry, 82> builtins{{
     {"LIST*", builtin_op::list_star},
     {"COPY-LIST", builtin_op::copy_list},
     {"REVERSE", builtin_op::reverse},
+    {"NCONC", builtin_op::nconc},
+    {"NREVERSE", builtin_op::nreverse},
+    {"RPLACA", builtin_op::rplaca},
+    {"RPLACD", builtin_op::rplacd},
+    {"SUBSEQ", builtin_op::subseq},
+    {"COPY-TREE", builtin_op::copy_tree},
+    {"ACONS", builtin_op::acons},
+    {"PAIRLIS", builtin_op::pairlis},
     {"MEMBER", builtin_op::member},
     {"ASSOC", builtin_op::assoc},
     {"RASSOC", builtin_op::rassoc},
+    {"MEMBER-IF", builtin_op::member_if},
+    {"MEMBER-IF-NOT", builtin_op::member_if_not},
+    {"ASSOC-IF", builtin_op::assoc_if},
+    {"ASSOC-IF-NOT", builtin_op::assoc_if_not},
+    {"RASSOC-IF", builtin_op::rassoc_if},
+    {"RASSOC-IF-NOT", builtin_op::rassoc_if_not},
     {"MAPCAR", builtin_op::mapcar},
     {"MAPC", builtin_op::mapc},
     {"MAPCAN", builtin_op::mapcan},
     {"MAPLIST", builtin_op::maplist},
     {"MAPL", builtin_op::mapl},
+    {"MAPCON", builtin_op::mapcon},
+    {"SOME", builtin_op::some},
+    {"EVERY", builtin_op::every},
+    {"NOTANY", builtin_op::notany},
+    {"NOTEVERY", builtin_op::notevery},
     {"REDUCE", builtin_op::reduce},
     {"FIND", builtin_op::find},
     {"FIND-IF", builtin_op::find_if},
+    {"FIND-IF-NOT", builtin_op::find_if_not},
     {"POSITION", builtin_op::position},
     {"POSITION-IF", builtin_op::position_if},
+    {"POSITION-IF-NOT", builtin_op::position_if_not},
     {"COUNT", builtin_op::count},
     {"COUNT-IF", builtin_op::count_if},
+    {"COUNT-IF-NOT", builtin_op::count_if_not},
     {"REMOVE", builtin_op::remove},
     {"REMOVE-IF", builtin_op::remove_if},
     {"REMOVE-IF-NOT", builtin_op::remove_if_not},
+    {"DELETE", builtin_op::delete_},
+    {"DELETE-IF", builtin_op::delete_if},
+    {"DELETE-IF-NOT", builtin_op::delete_if_not},
+    {"SORT", builtin_op::sort},
+    {"STABLE-SORT", builtin_op::stable_sort},
+    {"UNION", builtin_op::union_},
+    {"INTERSECTION", builtin_op::intersection},
+    {"SET-DIFFERENCE", builtin_op::set_difference},
+    {"SUBSETP", builtin_op::subsetp},
+    {"ADJOIN", builtin_op::adjoin},
+    {"SUBST", builtin_op::subst},
 }};
+
+/// The characters every builtin's name takes in a symbol table's pool.
+inline constexpr int builtin_name_chars = std::ranges::fold_left(
+    builtins | std::views::transform([](builtin_entry const &entry) {
+        return static_cast<int>(entry.name.size());
+    }),
+    0, std::plus<>{});
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10 end
 
 /// The symbol table a running program resolves names against: a @ref value
@@ -344,6 +436,51 @@ using symbol_table = symbol::symbol_table<value, function_binding, closure_ref,
                                           MaxSymbols, MaxNameChars>;
 
 // feb024b9-0150-4cda-a395-00cdf2d2474c
+namespace detail {
+
+/// Puts each builtin in the function slot of its own symbol in @p symbols,
+/// interning the names.
+///
+/// Interning a name searches the table first, so interning every name one
+/// after another costs time that grows with the square of their number. A
+/// table that holds nothing but the three names interned before this needs
+/// no search: the builtins' names are distinct from each other and from
+/// those three, so each one is appended. Any other table takes the slower,
+/// searching path.
+template <class SymbolTable>
+[[nodiscard]] constexpr auto install_functions(SymbolTable &symbols,
+                                               standard_symbols known)
+    -> foundation::result<standard_symbols> {
+    if (symbols.size() != 3) {
+        return foundation::fold_left_short(
+            builtins, known,
+            [&symbols](standard_symbols installed, builtin_entry entry)
+                -> foundation::result<standard_symbols> {
+                return foundation::fmap(
+                    [&symbols, installed, op = entry.op](symbol::symbol_id id) {
+                        symbols.set_function(id, function_binding{op});
+                        return installed;
+                    },
+                    symbol::intern_checked(symbols, entry.name));
+            });
+    }
+    if (symbols.size() + static_cast<int>(builtins.size()) >
+        symbols.capacity()) {
+        return foundation::parse_error{{}, "symbol table full"};
+    }
+    if (symbols.name_chars_used() + builtin_name_chars >
+        symbols.name_chars_capacity()) {
+        return foundation::parse_error{{}, "symbol name storage full"};
+    }
+    std::ranges::for_each(builtins, [&symbols](builtin_entry entry) {
+        symbols.set_function(symbols.intern_absent(entry.name),
+                             function_binding{entry.op});
+    });
+    return known;
+}
+
+} // namespace detail
+
 /// Interns `NIL`, `T` and every builtin's name into @p symbols, and puts
 /// each builtin in the function slot of its own symbol.
 ///
@@ -364,28 +501,16 @@ template <class SymbolTable>
     symbols.proclaim_special(counter.value());
     if (!symbols.value(counter.value()))
         symbols.set_value(counter.value(), value{value_fixnum{0}});
-    return foundation::and_then(
-        symbol::intern_checked(symbols, "NIL"),
-        [&symbols](symbol::symbol_id nil) {
-            return foundation::and_then(
-                symbol::intern_checked(symbols, "T"),
-                [&symbols, nil](symbol::symbol_id t) {
-                    return foundation::fold_left_short(
-                        builtins, standard_symbols{nil, t},
-                        [&symbols](standard_symbols known, builtin_entry entry)
-                            -> foundation::result<standard_symbols> {
-                            return foundation::and_then(
-                                symbol::intern_checked(symbols, entry.name),
-                                [&symbols, known,
-                                 op = entry.op](symbol::symbol_id id)
-                                    -> foundation::result<standard_symbols> {
-                                    symbols.set_function(id,
-                                                         function_binding{op});
-                                    return known;
+    return foundation::and_then(symbol::intern_checked(symbols, "NIL"),
+                                [&symbols](symbol::symbol_id nil) {
+                                    return foundation::and_then(
+                                        symbol::intern_checked(symbols, "T"),
+                                        [&symbols, nil](symbol::symbol_id t) {
+                                            return detail::install_functions(
+                                                symbols,
+                                                standard_symbols{nil, t});
+                                        });
                                 });
-                        });
-                });
-        });
 }
 // feb024b9-0150-4cda-a395-00cdf2d2474c end
 
@@ -572,6 +697,131 @@ template <class Heap, class Elements>
     return number->value;
 }
 
+/// Returns the last cons of the list @p list, which must be a cons.
+template <class Heap>
+[[nodiscard]] constexpr auto last_cell(Heap const &store, value const &list)
+    -> cons_ref {
+    int const cells = list_end(store, list).cells;
+    return as_cons(follow_cdrs(store, list, cells - 1).tail);
+}
+
+/// NREVERSE: reverses the proper list @p list by turning each cell's cdr
+/// around, so it makes no cell.
+template <class Heap>
+[[nodiscard]] constexpr auto reverse_in_place(Heap &store, value const &list,
+                                              standard_symbols known) -> value {
+    struct reversing {
+        value reversed;
+        value rest;
+    };
+    reversing state{nil_value(known), list};
+    // The trampoline's bound is never reached: each step turns one cell.
+    (void)foundation::trampoline(state, list_end(store, list).cells + 1,
+                                 [&store](reversing &at) {
+                                     if (!is_cons(at.rest)) {
+                                         return foundation::step_status::done;
+                                     }
+                                     cons_ref const cell = as_cons(at.rest);
+                                     value const next = store.cell(cell).cdr;
+                                     store.set_cdr(cell, at.reversed);
+                                     at.reversed = at.rest;
+                                     at.rest = next;
+                                     return foundation::step_status::running;
+                                 });
+    return state.reversed;
+}
+
+/// COPY-TREE: copies every cons reachable from @p tree through cars and
+/// cdrs.
+///
+/// The copy is made breadth first without a stack. Each new cell starts as
+/// a copy of the original cell, so its halves still point into the
+/// original; the cells made by this copy are numbered consecutively in the
+/// heap, and a scan along them replaces each half that is a cons with a
+/// fresh copy of it, which the scan reaches in its turn. Nothing else
+/// makes a cell while the scan runs, so the cells from the root to the
+/// newest are exactly the cells still to fix.
+template <class Heap>
+[[nodiscard]] constexpr auto copy_tree(Heap &store, value const &tree)
+    -> foundation::result<value> {
+    auto const copy_cell = [&store](value const &original) {
+        cons_cell const cell = store.cell(as_cons(original));
+        return store.cons(cell.car, cell.cdr);
+    };
+    if (!is_cons(tree)) {
+        return tree;
+    }
+    auto const root = copy_cell(tree);
+    if (!root.has_value()) {
+        return root;
+    }
+    struct copying {
+        int next;
+        int newest;
+        std::optional<foundation::parse_error> failed;
+    };
+    copying state{as_cons(root.value()).index, as_cons(root.value()).index,
+                  std::nullopt};
+    // Replaces one half of a new cell with a copy of it, if it is a cons.
+    auto const copy_half =
+        [&copy_cell](copying &at, value const &half) -> std::optional<value> {
+        if (!is_cons(half)) {
+            return half;
+        }
+        auto const made = copy_cell(half);
+        if (!made.has_value()) {
+            at.failed = made.error();
+            return std::nullopt;
+        }
+        at.newest = as_cons(made.value()).index;
+        return made.value();
+    };
+    auto const ran =
+        foundation::trampoline(state, std::numeric_limits<int>::max(),
+                               [&store, &copy_half](copying &at) {
+                                   if (at.next > at.newest) {
+                                       return foundation::step_status::done;
+                                   }
+                                   cons_ref const cell{at.next};
+                                   cons_cell const original = store.cell(cell);
+                                   auto const car = copy_half(at, original.car);
+                                   if (!car) {
+                                       return foundation::step_status::done;
+                                   }
+                                   store.set_car(cell, *car);
+                                   auto const cdr = copy_half(at, original.cdr);
+                                   if (!cdr) {
+                                       return foundation::step_status::done;
+                                   }
+                                   store.set_cdr(cell, *cdr);
+                                   ++at.next;
+                                   return foundation::step_status::running;
+                               });
+    if (state.failed) {
+        return *state.failed;
+    }
+    if (!ran.has_value()) {
+        return ran.error();
+    }
+    return root.value();
+}
+
+/// SUBSEQ's bounds on @p args, when they are good: the start, and the end,
+/// which defaults to the length of the list.
+template <class Heap, class Args>
+[[nodiscard]] constexpr auto subseq_bounds(Heap const &store, Args const &args,
+                                           standard_symbols known)
+    -> std::optional<std::pair<int, int>> {
+    int const length = list_end(store, args[0]).cells;
+    auto const start = as_index(args[1]);
+    bool const to_end = args.size() < 3 || is_false(args[2], known);
+    auto const end = to_end ? std::optional<int>{length} : as_index(args[2]);
+    if (!start || !end || *end > length || *start > *end) {
+        return std::nullopt;
+    }
+    return std::pair{*start, *end};
+}
+
 /// The list operations that call no function of the program's: each walks
 /// its argument once with the heap's list view.
 template <class Heap, class Args>
@@ -643,6 +893,113 @@ template <class Heap, class Args>
             store.list(args[0]), nil_value(known),
             [&store](value reversed, value const &element) {
                 return store.cons(element, std::move(reversed));
+            }));
+    }
+    case builtin_op::nconc: {
+        // Each argument but the last must be a list. Each one replaces the
+        // final cdr of the last nonempty list before it, so a `nil` between
+        // two lists is overwritten by the next.
+        auto const lists =
+            args | std::views::take(std::max(args.size() - 1, 0));
+        if (!std::ranges::all_of(lists, [known](value const &list) {
+                return is_false(list, known) || is_cons(list);
+            })) {
+            return foundation::parse_error{{}, "argument must be a list"};
+        }
+        struct joining {
+            value head;
+            cons_ref last;
+        };
+        return outcome{
+            std::ranges::fold_left(args, joining{nil_value(known), cons_ref{}},
+                                   [&store](joining state, value const &next) {
+                                       if (state.last.valid()) {
+                                           store.set_cdr(state.last, next);
+                                       } else {
+                                           state.head = next;
+                                       }
+                                       if (is_cons(next)) {
+                                           state.last = last_cell(store, next);
+                                       }
+                                       return state;
+                                   })
+                .head};
+    }
+    case builtin_op::nreverse:
+        if (!is_false(args[0], known) && !is_cons(args[0])) {
+            return foundation::parse_error{{}, "argument must be a list"};
+        }
+        if (!is_false(list_end(store, args[0]).tail, known)) {
+            return foundation::parse_error{{},
+                                           "argument must be a proper list"};
+        }
+        return outcome{reverse_in_place(store, args[0], known)};
+    case builtin_op::rplaca:
+    case builtin_op::rplacd: {
+        cons_ref const cell = as_cons(args[0]);
+        if (!cell.valid()) {
+            return foundation::parse_error{{}, "argument must be a cons"};
+        }
+        if (op == builtin_op::rplaca) {
+            store.set_car(cell, args[1]);
+        } else {
+            store.set_cdr(cell, args[1]);
+        }
+        return outcome{args[0]};
+    }
+    case builtin_op::subseq: {
+        if (!is_false(args[0], known) && !is_cons(args[0])) {
+            return foundation::parse_error{{}, "argument must be a list"};
+        }
+        auto const bounds = subseq_bounds(store, args, known);
+        if (!bounds) {
+            return foundation::parse_error{{}, "bounding index out of range"};
+        }
+        auto const [start, end] = *bounds;
+        return to_outcome(
+            build_list(store,
+                       store.list(follow_cdrs(store, args[0], start).tail) |
+                           std::views::take(end - start),
+                       nil_value(known), known));
+    }
+    case builtin_op::copy_tree:
+        return to_outcome(copy_tree(store, args[0]));
+    case builtin_op::acons:
+        return to_outcome(foundation::and_then(
+            store.cons(args[0], args[1]), [&store, &args](value const &pair) {
+                return store.cons(pair, args[2]);
+            }));
+    case builtin_op::pairlis: {
+        bool const lists = std::ranges::all_of(
+            args | std::views::take(2), [known](value const &list) {
+                return is_false(list, known) || is_cons(list);
+            });
+        if (!lists) {
+            return foundation::parse_error{{}, "argument must be a list"};
+        }
+        list_tail const keys = list_end(store, args[0]);
+        list_tail const data = list_end(store, args[1]);
+        if (!is_false(keys.tail, known) || !is_false(data.tail, known)) {
+            return foundation::parse_error{{},
+                                           "argument must be a proper list"};
+        }
+        if (keys.cells != data.cells) {
+            return foundation::parse_error{
+                {}, "pairlis: the keys and data differ in length"};
+        }
+        // Each new pair goes on the front, so the last key comes first, as
+        // in SBCL; ANSI leaves the order to the implementation.
+        return to_outcome(foundation::fold_left_short(
+            std::views::zip(store.list(args[0]), store.list(args[1])),
+            args.size() > 2 ? args[2] : nil_value(known),
+            [&store](value alist,
+                     auto const &pair) -> foundation::result<value> {
+                auto const &[key, datum] = pair;
+                return foundation::and_then(
+                    store.cons(key, datum),
+                    [&store, &alist](value const &made) {
+                        return store.cons(made, alist);
+                    });
             }));
     }
     default:
@@ -947,11 +1304,15 @@ struct type_failure {
 /// arguments again rather than the diagnostic, because a diagnostic is
 /// text for a person. A failure that is not about one argument's type, such
 /// as a list that does not end in `nil`, yields nothing and stays a plain
-/// error.
-template <class Args>
+/// error. The heap @p store is read for the length of a list whose bounds
+/// were out of range.
+template <class Args, class Heap>
 [[nodiscard]] constexpr auto
-argument_type_failure(builtin_op op, Args const &args, standard_symbols known)
-    -> std::optional<type_failure> {
+argument_type_failure(builtin_op op, Args const &args, Heap const &store,
+                      standard_symbols known) -> std::optional<type_failure> {
+    auto const is_list = [known](value const &v) {
+        return is_false(v, known) || detail::is_cons(v);
+    };
     if (auto const slot = slot_read_by(op)) {
         auto const owner = condition_slots[static_cast<int>(*slot)].owner;
         return type_failure{args[0],
@@ -976,7 +1337,8 @@ argument_type_failure(builtin_op op, Args const &args, standard_symbols known)
     case builtin_op::last:
     case builtin_op::copy_list:
     case builtin_op::reverse:
-        if (is_false(args[0], known) || detail::is_cons(args[0])) {
+    case builtin_op::nreverse:
+        if (is_list(args[0])) {
             if (op == builtin_op::last && args.size() > 1 &&
                 !detail::as_index(args[1])) {
                 return type_failure{args[1], "UNSIGNED-BYTE"};
@@ -993,6 +1355,45 @@ argument_type_failure(builtin_op op, Args const &args, standard_symbols known)
             return std::nullopt;
         }
         return type_failure{args[1], "LIST"};
+    case builtin_op::nconc: {
+        auto const lists =
+            args | std::views::take(std::max(args.size() - 1, 0));
+        auto const bad = std::ranges::find_if_not(lists, is_list);
+        if (bad == std::ranges::end(lists)) {
+            return std::nullopt;
+        }
+        return type_failure{*bad, "LIST"};
+    }
+    case builtin_op::pairlis: {
+        auto const lists = args | std::views::take(2);
+        auto const bad = std::ranges::find_if_not(lists, is_list);
+        if (bad == std::ranges::end(lists)) {
+            return std::nullopt;
+        }
+        return type_failure{*bad, "LIST"};
+    }
+    case builtin_op::rplaca:
+    case builtin_op::rplacd:
+        if (detail::is_cons(args[0])) {
+            return std::nullopt;
+        }
+        return type_failure{args[0], "CONS"};
+    case builtin_op::subseq: {
+        if (!is_list(args[0])) {
+            return type_failure{args[0], "LIST"};
+        }
+        if (detail::subseq_bounds(store, args, known)) {
+            return std::nullopt;
+        }
+        // A start that is no index, or is past the length, is the one at
+        // fault; otherwise the end is.
+        int const length = detail::list_end(store, args[0]).cells;
+        auto const start = detail::as_index(args[1]);
+        if (!start || *start > length) {
+            return type_failure{args[1], "INTEGER"};
+        }
+        return type_failure{args[2], "INTEGER"};
+    }
     case builtin_op::restart_name:
         if (std::holds_alternative<value_restart>(args[0])) {
             return std::nullopt;

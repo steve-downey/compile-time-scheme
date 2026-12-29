@@ -18,6 +18,7 @@
 #include <variant>
 
 using smd::cl::eval::apply_builtin;
+using smd::cl::eval::builtin_entry;
 using smd::cl::eval::builtin_op;
 using smd::cl::eval::builtins;
 using smd::cl::eval::function_binding;
@@ -35,7 +36,7 @@ namespace {
 
 using store_type = heap<64, 16, 2>;
 using args_type = static_vector<value, 8>;
-using table_type = symbol_table<128, 1024>;
+using table_type = symbol_table<192, 1536>;
 
 constexpr standard_symbols known{symbol_id{0}, symbol_id{1}};
 
@@ -261,10 +262,42 @@ constexpr auto every_builtin_is_installed() -> bool {
 }
 
 // Capacity is diagnosed here too: a table too small to hold the builtins
-// says so rather than asserting.
+// says so rather than asserting, whether it runs out of entries or of
+// characters.
 constexpr auto a_table_too_small_is_diagnosed() -> bool {
     symbol_table<4, 512> symbols;
-    return !install_builtins(symbols).has_value();
+    symbol_table<192, 64> few_chars;
+    return !install_builtins(symbols).has_value() &&
+           !install_builtins(few_chars).has_value();
+}
+
+// A fresh table takes each name without a search, which is sound only
+// because no two builtins share a name and none is one of the three names
+// interned before them.
+constexpr auto builtin_names_are_distinct() -> bool {
+    auto const names = builtins | std::views::transform(&builtin_entry::name);
+    return std::ranges::all_of(names, [&names](std::string_view name) {
+        return std::ranges::count(names, name) == 1 && name != "NIL" &&
+               name != "T" && name != "*GENSYM-COUNTER*";
+    });
+}
+
+// A table that already holds other names installs the builtins by
+// searching for each, and a name already there keeps its entry.
+constexpr auto a_used_table_installs_by_searching() -> bool {
+    table_type symbols;
+    auto const car = symbols.intern("CAR");
+    symbols.intern("FOO");
+    if (!install_builtins(symbols).has_value()) {
+        return false;
+    }
+    return symbols.find("CAR") == car &&
+           *symbols.function(car) == function_binding{builtin_op::car} &&
+           std::ranges::all_of(builtins, [&symbols](auto const &entry) {
+               auto const id = symbols.find(entry.name);
+               return id &&
+                      *symbols.function(*id) == function_binding{entry.op};
+           });
 }
 
 } // namespace
@@ -287,6 +320,8 @@ static_assert(wrong_arity_is_diagnosed());
 static_assert(installing_fills_function_slots());
 static_assert(every_builtin_is_installed());
 static_assert(a_table_too_small_is_diagnosed());
+static_assert(builtin_names_are_distinct());
+static_assert(a_used_table_installs_by_searching());
 
 TEST_CASE("BuiltinTest - HeaderIsIdempotent") { REQUIRE(true); }
 
@@ -321,6 +356,8 @@ TEST_CASE("BuiltinTest - Installation") {
     CHECK(installing_fills_function_slots());
     CHECK(every_builtin_is_installed());
     CHECK(a_table_too_small_is_diagnosed());
+    CHECK(builtin_names_are_distinct());
+    CHECK(a_used_table_installs_by_searching());
 }
 
 namespace {
@@ -413,13 +450,14 @@ constexpr auto arity_is_stated_once() -> bool {
 // type, and nothing for a failure that is not about one argument's type.
 constexpr auto a_type_failure_names_its_argument() -> bool {
     auto const list = smd::cl::eval::argument_type_failure(
-        builtin_op::car, args_of({number(3)}), known);
+        builtin_op::car, args_of({number(3)}), store_type{}, known);
     auto const sum = smd::cl::eval::argument_type_failure(
-        builtin_op::add, args_of({number(1), truth(), number(2)}), known);
+        builtin_op::add, args_of({number(1), truth(), number(2)}), store_type{},
+        known);
     auto const fine = smd::cl::eval::argument_type_failure(
-        builtin_op::car, args_of({nil()}), known);
+        builtin_op::car, args_of({nil()}), store_type{}, known);
     auto const reader = smd::cl::eval::argument_type_failure(
-        builtin_op::datum, args_of({number(3)}), known);
+        builtin_op::datum, args_of({number(3)}), store_type{}, known);
     return list && list->datum == number(3) && list->expected == "LIST" &&
            sum && sum->datum == truth() && sum->expected == "NUMBER" && !fine &&
            reader && reader->expected == "TYPE-ERROR";
@@ -450,7 +488,7 @@ constexpr auto restart_name_reads_only_a_restart() -> bool {
     auto const refused = apply_builtin(builtin_op::restart_name,
                                        args_of({number(3)}), store, known);
     auto const failure = smd::cl::eval::argument_type_failure(
-        builtin_op::restart_name, args_of({number(3)}), known);
+        builtin_op::restart_name, args_of({number(3)}), store_type{}, known);
     auto const stacked = apply_builtin(builtin_op::invoke_restart,
                                        args_of({nil()}), store, known);
     return refused.is_error() && failure && failure->expected == "RESTART" &&
@@ -532,7 +570,7 @@ constexpr auto walks_need_the_machine() -> bool {
     auto const refused = applied(builtin_op::mapcar, {nil(), nil()});
     auto const equal = applied(builtin_op::equal, {nil(), nil()});
     auto const index = smd::cl::eval::argument_type_failure(
-        builtin_op::nth, args_of({number(-1), nil()}), known);
+        builtin_op::nth, args_of({number(-1), nil()}), store_type{}, known);
     return refused.is_error() && equal.is_error() &&
            smd::cl::eval::walks_list(builtin_op::remove_if_not) &&
            !smd::cl::eval::walks_list(builtin_op::reverse) &&
@@ -548,4 +586,108 @@ TEST_CASE("BuiltinTest - ListOperations") {
     CHECK(accessors_walk_the_list());
     CHECK(copies_are_fresh());
     CHECK(walks_need_the_machine());
+}
+
+namespace {
+// NREVERSE and NCONC change the cells they are given and make none:
+// NREVERSE's result is the old last cell, and NCONC's is its first list.
+constexpr auto destructive_operations_reuse_cells() -> bool {
+    store_type store;
+    value const xs = list_of(store, {number(1), number(2), number(3)});
+    value const ys = list_of(store, {number(4)});
+    auto const cell = [&store](value const &v) {
+        return store.cell(smd::cl::eval::as_cons(v));
+    };
+    auto const at = [&](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known);
+    };
+    value const last = at(builtin_op::nthcdr, {number(2), xs}).as_value();
+    auto const reversed = at(builtin_op::nreverse, {xs});
+    bool const turned = reversed.as_value() == last &&
+                        cell(last).car == number(3) && cell(xs).cdr == nil();
+    auto const joined = at(builtin_op::nconc, {nil(), xs, ys});
+    auto const replaced = at(builtin_op::rplacd, {ys, number(5)});
+    return turned && joined.as_value() == xs && cell(xs).cdr == ys &&
+           replaced.as_value() == ys && cell(ys).cdr == number(5) &&
+           at(builtin_op::nconc, {}).as_value() == nil() &&
+           at(builtin_op::nconc, {number(5), ys}).is_error() &&
+           at(builtin_op::rplaca, {nil(), number(1)}).is_error();
+}
+
+// COPY-TREE copies every cons reachable through cars and cdrs, and an atom
+// is its own copy.
+constexpr auto copy_tree_copies_every_cons() -> bool {
+    store_type store;
+    value const inner = list_of(store, {number(1)});
+    value const tree = list_of(store, {inner, number(2)});
+    auto const copied =
+        apply_builtin(builtin_op::copy_tree, args_of({tree}), store, known)
+            .as_value();
+    auto const cell = [&store](value const &v) {
+        return store.cell(smd::cl::eval::as_cons(v));
+    };
+    value const copied_inner = cell(copied).car;
+    return copied != tree && copied_inner != inner &&
+           cell(copied_inner).car == number(1) &&
+           cell(cell(copied).cdr).car == number(2) &&
+           cell(cell(copied).cdr).cdr == nil() &&
+           yields(builtin_op::copy_tree, {number(5)}, number(5));
+}
+
+// SUBSEQ copies the bounded elements, and a bad bound is a type failure
+// naming the bound at fault.
+constexpr auto subseq_checks_its_bounds() -> bool {
+    store_type store;
+    value const xs = list_of(store, {number(1), number(2), number(3)});
+    auto const middle = apply_builtin(
+        builtin_op::subseq, args_of({xs, number(1), number(2)}), store, known);
+    auto const reversed = args_of({xs, number(2), number(1)});
+    auto const past = args_of({xs, number(4)});
+    auto const backwards = smd::cl::eval::argument_type_failure(
+        builtin_op::subseq, reversed, store, known);
+    auto const beyond = smd::cl::eval::argument_type_failure(
+        builtin_op::subseq, past, store, known);
+    auto const fine = smd::cl::eval::argument_type_failure(
+        builtin_op::subseq, args_of({xs, number(3)}), store, known);
+    return store.cell(smd::cl::eval::as_cons(middle.as_value())).car ==
+               number(2) &&
+           apply_builtin(builtin_op::subseq, reversed, store, known)
+               .is_error() &&
+           backwards && backwards->datum == number(1) &&
+           backwards->expected == "INTEGER" && beyond &&
+           beyond->datum == number(4) && !fine;
+}
+
+// ACONS puts one pair on the front; PAIRLIS puts the last key first and
+// refuses lists of different lengths.
+constexpr auto association_lists_are_built() -> bool {
+    store_type store;
+    value const keys = list_of(store, {number(1), number(2)});
+    value const data = list_of(store, {number(3), number(4)});
+    auto const cell = [&store](value const &v) {
+        return store.cell(smd::cl::eval::as_cons(v));
+    };
+    auto const added =
+        apply_builtin(builtin_op::acons, args_of({number(1), number(2), nil()}),
+                      store, known);
+    auto const paired =
+        apply_builtin(builtin_op::pairlis, args_of({keys, data}), store, known);
+    auto const uneven = apply_builtin(
+        builtin_op::pairlis, args_of({keys, cell(data).cdr}), store, known);
+    return cell(cell(added.as_value()).car).cdr == number(2) &&
+           cell(added.as_value()).cdr == nil() &&
+           cell(cell(paired.as_value()).car).car == number(2) &&
+           cell(cell(paired.as_value()).car).cdr == number(4) &&
+           uneven.is_error();
+}
+} // namespace
+static_assert(destructive_operations_reuse_cells());
+static_assert(copy_tree_copies_every_cons());
+static_assert(subseq_checks_its_bounds());
+static_assert(association_lists_are_built());
+TEST_CASE("BuiltinTest - ListLibrary") {
+    CHECK(destructive_operations_reuse_cells());
+    CHECK(copy_tree_copies_every_cons());
+    CHECK(subseq_checks_its_bounds());
+    CHECK(association_lists_are_built());
 }

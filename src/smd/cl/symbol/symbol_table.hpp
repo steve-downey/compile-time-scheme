@@ -61,6 +61,14 @@ class symbol_table {
     ///      entry and for @c name.size() more pooled characters
     constexpr auto intern(std::string_view name) -> symbol_id;
 
+    /// Interns @p name without looking for it first, for a caller that
+    /// already knows no interned entry has this name. Interning a batch of
+    /// names known to be distinct this way costs one append each, where
+    /// @ref intern costs a search of every entry before it.
+    /// @pre no interned entry is named @p name, and there is room for one
+    ///      more entry and for @c name.size() more pooled characters
+    constexpr auto intern_absent(std::string_view name) -> symbol_id;
+
     /// Creates a fresh uninterned entry carrying a copy of @p name.
     /// The entry is never found by @ref find or @ref intern, and repeated
     /// calls with the same name yield distinct ids.
@@ -170,9 +178,17 @@ constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
     if (auto const existing = find(name)) {
         return *existing;
     }
-    return append_entry(name, true);
+    return intern_absent(name);
 }
 // 19c820e1-8305-4f63-a239-8234a827ca29 end
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+                            MaxNameChars>::intern_absent(std::string_view name)
+    -> symbol_id {
+    return append_entry(name, true);
+}
 
 template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
           int MaxNameChars>
@@ -388,8 +404,8 @@ constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
 /// assert — and the unchecked member is still the right call once a caller
 /// has established there is room.
 ///
-/// @tparam SymbolTable A table offering @c find, @c intern and the capacity
-///                     observers of @ref symbol_table.
+/// @tparam SymbolTable A table offering @c find, @c intern_absent and the
+///                     capacity observers of @ref symbol_table.
 template <class SymbolTable>
 [[nodiscard]] constexpr auto intern_checked(SymbolTable &symbols,
                                             std::string_view name,
@@ -405,7 +421,8 @@ template <class SymbolTable>
         symbols.name_chars_capacity()) {
         return foundation::parse_error{where, "symbol name storage full"};
     }
-    return symbols.intern(name);
+    // The search above found nothing, so the table need not search again.
+    return symbols.intern_absent(name);
 }
 // c589354c-b5fe-4109-9eb9-31c9929ae887 end
 

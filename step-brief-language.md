@@ -1,61 +1,64 @@
-# Language lane: sequence library, step two: the rest of the list library
+# Language lane: strings and characters, step one: executable characters and strings
 
-Start from `main` in a new worktree, branch `cl-list-library`, after the list-operations step merges.
+Start from `main` in a new worktree, branch `cl-strings`, after the rest of the list library merges.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-The first step gave `cl` thirty-six list functions and one machine frame, `detail::k_walk`, that calls a program's function one element at a time.
-This step adds the list functions it left out, on the same frame where they call a function, and keeps lists the only sequence.
+The reader has read `#\a` and `"text"` since R3, and the evaluator has carried them as values since R5: `value_character` holds one `char`, and `value_string` is a run of characters in the heap's string pool.
+Nothing but EQUAL does anything with them.
+This step makes them executable, on the representation they have, and decides what that representation must become.
 
-Add, on lists:
+Add:
 
-- `:count` on REMOVE and its -IF forms, where `:from-end` now matters;
-- FIND-IF-NOT, POSITION-IF-NOT, COUNT-IF-NOT, MEMBER-IF, MEMBER-IF-NOT, ASSOC-IF, ASSOC-IF-NOT, RASSOC-IF and RASSOC-IF-NOT;
-- SOME, EVERY, NOTANY and NOTEVERY, over one or more lists;
-- MAPCON;
-- NCONC, NREVERSE, DELETE, DELETE-IF and DELETE-IF-NOT, which may reuse their argument's cells, and RPLACA and RPLACD;
-- SUBSEQ, COPY-TREE, ACONS, PAIRLIS and SUBST;
-- SORT and STABLE-SORT on lists, with `:key`;
-- UNION, INTERSECTION, SET-DIFFERENCE, ADJOIN and SUBSETP, with `:test`, `:test-not` and `:key`.
+- the type predicates CHARACTERP and STRINGP, and STRING-designator conversion with STRING;
+- CHAR-CODE, CODE-CHAR, CHAR-UPCASE, CHAR-DOWNCASE, UPPER-CASE-P, LOWER-CASE-P, ALPHA-CHAR-P, DIGIT-CHAR-P and ALPHANUMERICP;
+- CHAR=, CHAR/=, CHAR<, CHAR>, CHAR<=, CHAR>= and their case-insensitive forms CHAR-EQUAL and its relatives, each taking one or more characters;
+- CHAR and SCHAR on strings, and LENGTH of a string;
+- STRING=, STRING/=, STRING<, STRING>, STRING<=, STRING>= and STRING-EQUAL with its relatives, with `:start1`, `:end1`, `:start2` and `:end2`, returning a mismatch index where ANSI says so;
+- MAKE-STRING, COPY-SEQ of a string, STRING-UPCASE, STRING-DOWNCASE and STRING-CAPITALIZE, with `:start` and `:end`;
+- EQL on characters, which compares them by code.
 
-Every function that calls a function the program passes it does so through the machine, as the first step's do.
-A list argument that is not a proper list signals a `type-error`, as in the first step.
+A string argument that is not a string signals a `type-error` naming `STRING`; a character argument that is not one names `CHARACTER`.
 
 Demonstrate red before implementation; check semantic results against SBCL.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- `src/smd/cl/eval/builtin.hpp`, `machine.hpp`, `heap.hpp` and their tests
+- `src/smd/cl/eval/value.hpp`, `builtin.hpp`, `machine.hpp`, `heap.hpp` and their tests
 - `src/smd/cl/conformance/` corpus, corpus test, corpus slices in `CMakeLists.txt`, differential, driver and driver test
 - `docs/compiler_architecture.org`, `docs/divergences/`, `checklist.md`, `docs/cl-language-plan.md`, this brief
 
-This lane owns `eval/machine.hpp` until it merges; `eval/value.hpp` should not need to change.
+This lane owns `eval/value.hpp` and `eval/machine.hpp` until it merges.
 Make additional required file scope concrete before editing it.
 
 ## Satisfied dependencies
 
-List operations: architecture custom ID `c87c6e63-b6b8-45a0-9357-ecb72507ed2b`.
+The rest of the list library: architecture custom ID `b56cc2d3-4825-4c7e-b857-ecb2393bc35a`.
 Source anchors for that step's eventual post:
 
-- The list accessors and copiers: `eval/builtin.hpp`, `bf37e5a5-9c27-4beb-90e2-d56317f2754e`.
-- EQUAL's frame: `eval/machine.hpp`, `6cd3e3bf-e634-40d2-9abf-d774e9da0719`.
-- The walk frame: `eval/machine.hpp`, `5acd5a4f-00b4-4dc8-aaad-487611696802`.
-- EQUAL's comparison, keyword reading and the walk itself: `eval/machine.hpp`, `58150ba5-295f-4242-88c5-40eab9ac3fa4`.
+- The sort, set and SUBST frames: `eval/machine.hpp`, `3ec7e868-aefd-4d8b-a3b1-e6db8c143382`.
+- Their definitions: `eval/machine.hpp`, `1edb9e79-cf1d-4f78-ad0a-021aff061d9e`.
+- The walk frame, now with `:count`: `eval/machine.hpp`, `5acd5a4f-00b4-4dc8-aaad-487611696802`.
+- The list operations that call nothing, NCONC through PAIRLIS and COPY-TREE's scan: `eval/builtin.hpp`, `bf37e5a5-9c27-4beb-90e2-d56317f2754e`.
 
-DIV-0041 records what the first step left out; this step closes its items 2 and 3 and appends a dated note saying so.
+DIV-0041 records what the list steps left out; item 1, lists as the only sequences, stays open until strings and vectors are sequences, which is not this step.
 
 ## Design obligations
 
-Say how SORT calls its predicate through the machine: a merge sort over list cells is a sequence of comparisons, each a machine state, and its working storage is either cells it reuses or a capacity the machine diagnoses.
-Say what the destructive functions reuse and what they copy, and whether `cl` makes the reuse ANSI permits or always copies.
+Decide the character repertoire.
+`value_character` holds a `char`; say whether `cl` stays with the 8-bit codes it can read, or widens the type, and what CHAR-CODE-LIMIT is.
+Case conversion and the predicates must agree with SBCL on the repertoire chosen.
 
-Every builtin's name is interned when the builtins are installed, and interning grows with the square of the number of names.
-The first step raised the symbol tables to 128 entries and 1,024 characters, and raised GCC's `-fconstexpr-ops-limit` for `src/smd/cl/` to 134217728 because 82 names cost a compile-time program about 2.9M operations to install.
-This step adds about forty more names, past 128.
-Decide how they fit: install a builtin on first lookup, make interning cheaper, or raise the tables and the limit again, and measure each choice's operation count and peak memory.
-The corpus is checked at compile time a slice at a time; keep every slice under about 4 GB.
+Decide string identity and mutation.
+Two string literals with the same text are distinct objects in ANSI, and a string made by MAKE-STRING or COPY-SEQ is fresh.
+The string pool is append-only today; say whether a string's characters can change in place, and if they cannot, record SETF of CHAR as a divergence that a test may pin, since `cl` has no SETF yet.
+A string is not a value parameterised on its capacity (decision D14); its storage is the heap's.
+
+Each new builtin's name is interned when the builtins are installed.
+The list steps took the symbol tables to 192 entries and 1,536 characters and made installation linear on a fresh table; this step adds about forty names.
+Say whether the tables grow again, and measure the largest corpus slice's peak memory against `main`; keep every slice under about 4 GB.
 
 Record each deliberate limit as a divergence that a test may pin.
 
