@@ -350,3 +350,11 @@ TEST_CASE("CorpusTest - IntegerFunctions") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - Floats") {
+    std::ranges::for_each(smd::cl::conformance::floats, [](auto const &c) {
+        INFO(c.name);
+        INFO(c.source);
+        CHECK(satisfies(c));
+    });
+}

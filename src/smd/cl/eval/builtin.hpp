@@ -5,6 +5,7 @@
 
 #include <smd/cl/eval/bignum.hpp>
 #include <smd/cl/eval/condition.hpp>
+#include <smd/cl/eval/floating.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/rational.hpp>
@@ -21,6 +22,8 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <compare>
+#include <expected>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -81,6 +84,8 @@ enum class builtin_op : unsigned char {
     denominator,       ///< `(denominator rational)`
     rational,          ///< `(rational real)`
     rationalize,       ///< `(rationalize real)`
+    floatp,            ///< `(floatp object)`
+    float_,            ///< `(float real [prototype])`
     floor,             ///< `(floor number [divisor])`; FLOOR to ROUND adjacent.
     ceiling,           ///< `(ceiling number [divisor])`
     truncate,          ///< `(truncate number [divisor])`
@@ -473,6 +478,7 @@ struct builtin_arity {
     case builtin_op::pairlis:
         return {2, 3};
     case builtin_op::digit_char_p:
+    case builtin_op::float_:
     case builtin_op::floor:
     case builtin_op::ceiling:
     case builtin_op::truncate:
@@ -594,7 +600,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 223> builtins{{
+inline constexpr std::array<builtin_entry, 225> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -637,6 +643,8 @@ inline constexpr std::array<builtin_entry, 223> builtins{{
     {"DENOMINATOR", builtin_op::denominator},
     {"RATIONAL", builtin_op::rational},
     {"RATIONALIZE", builtin_op::rationalize},
+    {"FLOATP", builtin_op::floatp},
+    {"FLOAT", builtin_op::float_},
     {"FLOOR", builtin_op::floor},
     {"CEILING", builtin_op::ceiling},
     {"TRUNCATE", builtin_op::truncate},
@@ -2108,11 +2116,11 @@ template <class Args, class Heap>
 
 /// Returns the test argument @p position of @p op must pass.
 ///
-/// EVENP, ODDP and the integer functions take integers, ISQRT and the index
-/// of LOGBITP integers that are not negative, and EXPT a power that is an
-/// integer. Every other argument of a numeric function must be a rational:
-/// every number `cl` has is one, so a rational is also what a function that
-/// takes a real or a number needs.
+/// EVENP, ODDP and the integer functions take integers, and ISQRT and the
+/// index of LOGBITP integers that are not negative. NUMERATOR and
+/// DENOMINATOR take rationals, and FLOAT's prototype is a float. Every other
+/// argument of a numeric function must be a real: every number `cl` has is
+/// one, so a real is also what a function that takes a number needs.
 [[nodiscard]] constexpr auto numeric_argument_test(builtin_op op,
                                                    std::size_t position)
     -> bool (*)(value const &) {
@@ -2122,14 +2130,18 @@ template <class Args, class Heap>
     case builtin_op::logbitp:
         return position == 0 ? is_natural : is_integer;
     case builtin_op::expt:
-        return position == 0 ? is_rational : is_integer;
     case builtin_op::signum:
+        return is_real;
+    case builtin_op::numerator:
+    case builtin_op::denominator:
         return is_rational;
+    case builtin_op::float_:
+        return position == 0 ? is_real : is_float;
     case builtin_op::evenp:
     case builtin_op::oddp:
         return is_integer;
     default:
-        return is_integer_function(op) ? is_integer : is_rational;
+        return is_integer_function(op) ? is_integer : is_real;
     }
 }
 
@@ -2302,30 +2314,469 @@ apply_integer_function(builtin_op op, Args const &args, Heap &store,
     return foundation::parse_error{{}, "not an integer function"};
 }
 
+// c546888a-c171-4cfe-b05b-e66b32e60eec
+/// A real while it is being computed: a rational or a float.
+using real = std::variant<rational, floating>;
+
+/// Returns the real @p v holds.
+/// @pre @p v is a real.
+template <class Heap>
+[[nodiscard]] constexpr auto real_of(value const &v, Heap const &store)
+    -> real {
+    if (auto const x = float_of(v)) {
+        return *x;
+    }
+    return rational_of(v, store);
+}
+
+/// Returns the format of @p r, if it is a float.
+[[nodiscard]] constexpr auto format_of(real const &r)
+    -> std::optional<float_format> {
+    if (auto const *x = std::get_if<floating>(&r)) {
+        return x->format();
+    }
+    return std::nullopt;
+}
+
+/// Returns the format a result of @p a and @p b takes: the wider of their
+/// float formats (CLHS 12.1.4.4), or single-float if neither is a float.
+[[nodiscard]] constexpr auto result_format(real const &a, real const &b)
+    -> float_format {
+    auto const fa = format_of(a);
+    auto const fb = format_of(b);
+    if (fa && fb) {
+        return wider(*fa, *fb);
+    }
+    return fa ? *fa : fb.value_or(float_format::single);
+}
+
+/// Returns @p r as a float of @p format, rounding a rational once
+/// (CLHS 12.1.4.1).
+[[nodiscard]] constexpr auto to_float(real const &r, float_format format)
+    -> float_outcome {
+    if (auto const *x = std::get_if<floating>(&r)) {
+        return convert(*x, format);
+    }
+    return round_to_float(std::get<rational>(r), format);
+}
+
+/// The exact value of @p r; a float's is the rational it denotes.
+[[nodiscard]] constexpr auto exact_of(real const &r) -> rational {
+    if (auto const *x = std::get_if<floating>(&r)) {
+        return exact(*x);
+    }
+    return std::get<rational>(r);
+}
+
+/// Applies @p op to @p a and @p b with contagion: two rationals give a
+/// rational, and a float makes the result a float of the wider format, the
+/// rational first converted to it.
+[[nodiscard]] constexpr auto combine_real(float_operation op, real const &a,
+                                          real const &b)
+    -> std::expected<real, float_trap> {
+    if (!format_of(a) && !format_of(b)) {
+        auto const &x = std::get<rational>(a);
+        auto const &y = std::get<rational>(b);
+        switch (op) {
+        case float_operation::add:
+            return real{x + y};
+        case float_operation::subtract:
+            return real{x - y};
+        case float_operation::multiply:
+            return real{x * y};
+        case float_operation::divide:
+            break;
+        }
+        if (y.is_zero()) {
+            return std::unexpected{float_trap::division_by_zero};
+        }
+        return real{x / y};
+    }
+    auto const format = result_format(a, b);
+    return to_float(a, format).and_then([&](floating const &x) {
+        return to_float(b, format).and_then([&](floating const &y) {
+            return combine(op, x, y).transform(
+                [](floating const &z) { return real{z}; });
+        });
+    });
+}
+
+/// Compares two reals by their exact values (CLHS 12.1.4.1), so `=` and
+/// the orderings are transitive; both zeros of a float are zero.
+[[nodiscard]] constexpr auto compare_real(real const &a, real const &b)
+    -> std::strong_ordering {
+    auto const *x = std::get_if<floating>(&a);
+    auto const *y = std::get_if<floating>(&b);
+    if (x != nullptr && y != nullptr) {
+        // A single-float's value is a double's, so comparing the doubles is
+        // exact.
+        double const u = x->as_double();
+        double const v = y->as_double();
+        return u < v   ? std::strong_ordering::less
+               : u > v ? std::strong_ordering::greater
+                       : std::strong_ordering::equal;
+    }
+    return exact_of(a) <=> exact_of(b);
+}
+
+/// The quotient and remainder FLOOR, CEILING, TRUNCATE and ROUND return
+/// when a float is among their arguments.
+struct float_division {
+    bignum quotient{};    ///< An integer.
+    floating remainder{}; ///< A float of the arguments' format.
+};
+
+/// What a numeric function computes when a float is among its arguments:
+/// a real, a truth value, a quotient and a remainder, or one of the
+/// arguments as it is, as MIN and MAX return one.
+using float_answer = std::variant<real, bool, float_division, value>;
+
+/// Divides as FLOOR, CEILING, TRUNCATE and ROUND do when a float is among
+/// @p number and @p divisor, as SBCL computes it: the quotient is the float
+/// quotient rounded as @p how says, and the remainder is computed in the
+/// float format, number less quotient times divisor.
+[[nodiscard]] constexpr auto divide_float(rounding how, real const &number,
+                                          real const &divisor)
+    -> std::expected<float_division, float_trap> {
+    auto const format = result_format(number, divisor);
+    return to_float(number, format).and_then([&](floating const &x) {
+        return to_float(divisor, format).and_then([&](floating const &y) {
+            return combine(float_operation::divide, x, y)
+                .and_then([&](floating const &q) {
+                    auto quotient = divide_rounding_rational(
+                                        how, exact(q), rational{bignum{1}})
+                                        .first;
+                    // The rounded quotient is an integer the format holds:
+                    // a float at least two to the precision is one already.
+                    auto const whole =
+                        round_to_float(rational{quotient}, format).value();
+                    return combine(float_operation::multiply, whole, y)
+                        .and_then([&](floating const &product) {
+                            return combine(float_operation::subtract, x,
+                                           product);
+                        })
+                        .transform([&](floating const &remainder) {
+                            return float_division{quotient, remainder};
+                        });
+                });
+        });
+    });
+}
+
+/// EXPT with a float among @p base and @p power, or a power that is a ratio,
+/// as SBCL computes it.
+///
+/// An integer power of a float is in the base's format, and one or a zero
+/// without computing it when the power or the base is zero. Any other power
+/// is in the wider format of the two, or single-float if neither is a float:
+/// a negative base has a real power only if the power is an integer, and a
+/// complex one otherwise.
+[[nodiscard]] constexpr auto float_expt(real const &base, real const &power)
+    -> std::expected<real, float_trap> {
+    auto const one = [](float_format format) {
+        return real{round_to_float(rational{bignum{1}}, format).value()};
+    };
+    auto const answer =
+        [](float_outcome const &r) -> std::expected<real, float_trap> {
+        return r.transform([](floating const &x) { return real{x}; });
+    };
+    if (auto const *n = std::get_if<rational>(&power);
+        n != nullptr && n->is_integer()) {
+        auto const &x = std::get<floating>(base);
+        auto const format = x.format();
+        auto const &count = n->numerator();
+        bool const negative = x.negative() && count.is_odd();
+        if (count.is_zero()) {
+            return one(format);
+        }
+        if (x.is_zero()) {
+            if (count.negative()) {
+                return std::unexpected{float_trap::division_by_zero};
+            }
+            return real{detail::signed_zero(format, negative)};
+        }
+        auto const size = small_magnitude(count);
+        if (!size || *size > (std::uint64_t{1} << 53)) {
+            // A power this large is one, a zero or too large.
+            double const magnitude =
+                x.as_double() < 0 ? -x.as_double() : x.as_double();
+            if (magnitude == 1.0) {
+                return negative ? real{-std::get<floating>(one(format))}
+                                : one(format);
+            }
+            if ((magnitude > 1.0) != count.negative()) {
+                return std::unexpected{float_trap::overflow};
+            }
+            return real{detail::signed_zero(format, negative)};
+        }
+        double const exponent = static_cast<double>(*size);
+        return answer(float_power(x.as_double(),
+                                  count.negative() ? -exponent : exponent,
+                                  format, negative));
+    }
+    auto const format = result_format(base, power);
+    return to_float(base, format).and_then([&](floating const &x) {
+        return to_float(power, format)
+            .and_then(
+                [&](floating const &p) -> std::expected<real, float_trap> {
+                    if (p.is_zero()) {
+                        return one(format);
+                    }
+                    if (x.is_zero()) {
+                        if (p.negative()) {
+                            return std::unexpected{
+                                float_trap::division_by_zero};
+                        }
+                        return real{detail::signed_zero(format, false)};
+                    }
+                    auto const exact_power = exact(p);
+                    if (x.negative() && !exact_power.is_integer()) {
+                        return std::unexpected{float_trap::complex_result};
+                    }
+                    bool const negative =
+                        x.negative() && exact_power.numerator().is_odd();
+                    return answer(float_power(x.as_double(), p.as_double(),
+                                              format, negative));
+                });
+    });
+}
+
+/// Computes @p op on @p args, all reals with a float among them, or the
+/// arguments of EXPT with a power that is a ratio, or of FLOAT.
+///
+/// The computation reads @p store and never writes it, so the machine can
+/// ask it again for the condition a failure signals.
+template <class Args, class Heap>
+[[nodiscard]] constexpr auto compute_float(builtin_op op, Args const &args,
+                                           Heap const &store)
+    -> std::expected<float_answer, float_trap> {
+    using computed = std::expected<float_answer, float_trap>;
+    auto const numbers = args | std::views::transform([&store](value const &v) {
+                             return real_of(v, store);
+                         }) |
+                         std::ranges::to<std::vector>();
+    auto const as_answer =
+        [](std::expected<real, float_trap> const &r) -> computed {
+        return r.transform([](real const &x) { return float_answer{x}; });
+    };
+    auto const fold = [&numbers, &as_answer](float_operation how) {
+        return as_answer(std::ranges::fold_left(
+            numbers | std::views::drop(1),
+            std::expected<real, float_trap>{numbers.front()},
+            [how](std::expected<real, float_trap> const &so_far,
+                  real const &next) {
+                return so_far.and_then(
+                    [&](real const &x) { return combine_real(how, x, next); });
+            }));
+    };
+    auto const ordered = [&numbers](auto violates) {
+        return computed{std::ranges::adjacent_find(
+                            numbers, [&violates](real const &a, real const &b) {
+                                return violates(compare_real(a, b));
+                            }) == std::ranges::end(numbers)};
+    };
+    real const one{rational{bignum{1}}};
+    auto const &first = numbers.front();
+    if (auto const how = rounding_of(op)) {
+        auto const divided =
+            divide_float(*how, first, numbers.size() > 1 ? numbers[1] : one);
+        if (op == builtin_op::mod || op == builtin_op::rem) {
+            return divided.transform([](float_division const &d) {
+                return float_answer{real{d.remainder}};
+            });
+        }
+        return divided.transform(
+            [](float_division const &d) { return float_answer{d}; });
+    }
+    auto const sign = [&first] {
+        return compare_real(first, real{rational{}});
+    };
+    switch (op) {
+    case builtin_op::add:
+        return fold(float_operation::add);
+    case builtin_op::multiply:
+        return fold(float_operation::multiply);
+    case builtin_op::subtract:
+        if (numbers.size() == 1) {
+            return computed{real{-std::get<floating>(first)}};
+        }
+        return fold(float_operation::subtract);
+    case builtin_op::divide:
+        if (numbers.size() == 1) {
+            return as_answer(combine_real(float_operation::divide, one, first));
+        }
+        return fold(float_operation::divide);
+    case builtin_op::one_plus:
+        return as_answer(combine_real(float_operation::add, first, one));
+    case builtin_op::one_minus:
+        return as_answer(combine_real(float_operation::subtract, first, one));
+    case builtin_op::abs: {
+        auto const &x = std::get<floating>(first);
+        return computed{real{x.negative() ? -x : x}};
+    }
+    case builtin_op::min:
+    case builtin_op::max: {
+        // The leftmost of the least or the greatest, returned as it is.
+        auto const less = [](real const &a, real const &b) {
+            return compare_real(a, b) == std::strong_ordering::less;
+        };
+        auto const chosen = op == builtin_op::min
+                                ? std::ranges::min_element(numbers, less)
+                                : std::ranges::max_element(numbers, less);
+        return computed{args[static_cast<std::size_t>(
+            std::ranges::distance(numbers.begin(), chosen))]};
+    }
+    case builtin_op::zerop:
+        return computed{sign() == std::strong_ordering::equal};
+    case builtin_op::plusp:
+        return computed{sign() == std::strong_ordering::greater};
+    case builtin_op::minusp:
+        return computed{sign() == std::strong_ordering::less};
+    case builtin_op::numeric_equal:
+        return ordered([](auto o) { return o != std::strong_ordering::equal; });
+    case builtin_op::less:
+        return ordered([](auto o) { return o != std::strong_ordering::less; });
+    case builtin_op::greater:
+        return ordered(
+            [](auto o) { return o != std::strong_ordering::greater; });
+    case builtin_op::less_equal:
+        return ordered(
+            [](auto o) { return o == std::strong_ordering::greater; });
+    case builtin_op::greater_equal:
+        return ordered([](auto o) { return o == std::strong_ordering::less; });
+    case builtin_op::not_equal:
+        return computed{std::ranges::none_of(
+            std::views::enumerate(numbers), [&numbers](auto const &indexed) {
+                auto const &[position, n] = indexed;
+                return std::ranges::any_of(
+                    numbers | std::views::drop(position + 1),
+                    [&n](real const &m) {
+                        return compare_real(n, m) ==
+                               std::strong_ordering::equal;
+                    });
+            })};
+    case builtin_op::signum: {
+        auto const &x = std::get<floating>(first);
+        if (x.is_zero()) {
+            return computed{real{x}};
+        }
+        auto const unit = round_to_float(rational{bignum{1}}, x.format());
+        return computed{real{x.negative() ? -*unit : *unit}};
+    }
+    case builtin_op::rational:
+        return computed{real{exact(std::get<floating>(first))}};
+    case builtin_op::rationalize:
+        return computed{real{rationalize(std::get<floating>(first))}};
+    case builtin_op::float_: {
+        auto const format =
+            numbers.size() > 1
+                ? *format_of(numbers[1])
+                : format_of(first).value_or(float_format::single);
+        return to_float(first, format).transform([](floating const &x) {
+            return float_answer{real{x}};
+        });
+    }
+    case builtin_op::expt:
+        return as_answer(float_expt(first, numbers[1]));
+    default:
+        break;
+    }
+    return std::unexpected{float_trap::invalid_operation};
+}
+
+/// Returns true if @p op on @p args computes with floats: a float is among
+/// them, or the operation is FLOAT, or EXPT's power is a ratio.
+template <class Args>
+[[nodiscard]] constexpr auto computes_with_floats(builtin_op op,
+                                                  Args const &args) -> bool {
+    return op == builtin_op::float_ || std::ranges::any_of(args, is_float) ||
+           (op == builtin_op::expt && is_ratio(args[1]));
+}
+
+/// The diagnostic of a float operation's failure.
+[[nodiscard]] constexpr auto float_failure(float_trap trap) -> outcome {
+    switch (trap) {
+    case float_trap::overflow:
+        return foundation::parse_error{{}, "floating-point overflow"};
+    case float_trap::invalid_operation:
+        return foundation::parse_error{{}, "floating-point invalid operation"};
+    case float_trap::division_by_zero:
+        return foundation::parse_error{{}, "division by zero"};
+    case float_trap::complex_result:
+        break;
+    }
+    return foundation::parse_error{{}, "complex numbers are not implemented"};
+}
+
+/// Applies @p op to @p args with a float among them, or FLOAT, or EXPT of a
+/// ratio power, by @ref compute_float, and makes its answer a value.
+template <class Args, class Heap>
+[[nodiscard]] constexpr auto apply_float(builtin_op op, Args const &args,
+                                         Heap &store, standard_symbols known)
+    -> outcome {
+    auto const computed = compute_float(op, args, store);
+    if (!computed) {
+        return float_failure(computed.error());
+    }
+    auto const real_answer = [&store](real const &r) -> outcome {
+        if (auto const *x = std::get_if<floating>(&r)) {
+            return outcome{float_value(*x)};
+        }
+        return to_outcome(rational_value(std::get<rational>(r), store));
+    };
+    auto const &answer = *computed;
+    if (auto const *r = std::get_if<real>(&answer)) {
+        return real_answer(*r);
+    }
+    if (auto const *holds = std::get_if<bool>(&answer)) {
+        return outcome{boolean_value(*holds, known)};
+    }
+    if (auto const *v = std::get_if<value>(&answer)) {
+        return outcome{*v};
+    }
+    auto const &divided = std::get<float_division>(answer);
+    auto const quotient = integer_value(divided.quotient, store);
+    if (!quotient.has_value()) {
+        return outcome{quotient.error()};
+    }
+    std::array const both{quotient.value(), float_value(divided.remainder)};
+    multiple_values::list all;
+    all.append_range(both);
+    return outcome{multiple_values{all, nil_value(known)}};
+}
+// c546888a-c171-4cfe-b05b-e66b32e60eec end
+
 /// Applies an arithmetic, comparison or predicate operation on numbers to
 /// @p args.
 ///
-/// NUMBERP, INTEGERP and RATIONALP take any object. Every other one needs
-/// its arguments to be numbers of a kind, so the check is made once here.
+/// NUMBERP, INTEGERP, RATIONALP and FLOATP take any object. Every other one
+/// needs its arguments to be numbers of a kind, so the check is made once here.
 /// Fixnum arguments take the fast path, @ref apply_fixnum, and whatever it
 /// cannot answer, such as a result outside the fixnum range, is answered by
 /// @ref apply_integer. Arguments with a ratio among them are answered by
-/// @ref apply_rational.
+/// @ref apply_rational, and those with a float among them by
+/// @ref apply_float, so floats add one test to the fixnum path.
 template <class Args, class Heap>
 [[nodiscard]] constexpr auto apply_numeric(builtin_op op, Args const &args,
                                            Heap &store, standard_symbols known)
     -> outcome {
     switch (op) {
     case builtin_op::numberp:
+        return outcome{boolean_value(is_real(args[0]), known)};
     case builtin_op::rationalp:
         return outcome{boolean_value(is_rational(args[0]), known)};
     case builtin_op::integerp:
         return outcome{boolean_value(is_integer(args[0]), known)};
+    case builtin_op::floatp:
+        return outcome{boolean_value(is_float(args[0]), known)};
     default:
         break;
     }
     if (unfit_numeric_argument(op, args)) {
         return foundation::parse_error{{}, "argument must be a number"};
+    }
+    if (computes_with_floats(op, args)) {
+        return apply_float(op, args, store, known);
     }
     if (is_integer_function(op)) {
         return apply_integer_function(op, args, store, known);
@@ -2798,9 +3249,10 @@ template <class Heap, class Args>
 /// SIGNED-BYTE is INTEGER, UNSIGNED-BYTE the integers that are not
 /// negative, and BIT zero and one; their compound forms, with a size, are
 /// not type specifiers `cl` has.
-inline constexpr std::array<std::string_view, 10> numeric_type_names{
-    "NUMBER", "REAL",  "RATIONAL",      "INTEGER",     "FIXNUM",
-    "BIGNUM", "RATIO", "UNSIGNED-BYTE", "SIGNED-BYTE", "BIT"};
+inline constexpr std::array<std::string_view, 15> numeric_type_names{
+    "NUMBER", "REAL",         "RATIONAL",      "INTEGER",      "FIXNUM",
+    "BIGNUM", "RATIO",        "UNSIGNED-BYTE", "SIGNED-BYTE",  "BIT",
+    "FLOAT",  "SINGLE-FLOAT", "SHORT-FLOAT",   "DOUBLE-FLOAT", "LONG-FLOAT"};
 
 /// TYPEP for a type specifier that is one of @ref numeric_type_names, or
 /// nothing if @p specifier is not one of them.
@@ -2834,7 +3286,21 @@ template <class Symbols>
         auto const *bit = std::get_if<value_fixnum>(&object);
         return bit != nullptr && (bit->value == 0 || bit->value == 1);
     }
-    return detail::is_rational(object);
+    if (names_standard(specifier, "FLOAT", symbols)) {
+        return detail::is_float(object);
+    }
+    if (names_standard(specifier, "SINGLE-FLOAT", symbols) ||
+        names_standard(specifier, "SHORT-FLOAT", symbols)) {
+        return std::holds_alternative<value_single_float>(object);
+    }
+    if (names_standard(specifier, "DOUBLE-FLOAT", symbols) ||
+        names_standard(specifier, "LONG-FLOAT", symbols)) {
+        return std::holds_alternative<value_double_float>(object);
+    }
+    if (names_standard(specifier, "RATIONAL", symbols)) {
+        return detail::is_rational(object);
+    }
+    return detail::is_real(object);
 }
 
 /// Returns the type argument @p position of a numeric function must have:
@@ -2850,9 +3316,10 @@ template <class Symbols>
     case builtin_op::logbitp:
         return position == 0 ? "UNSIGNED-BYTE" : "INTEGER";
     case builtin_op::expt:
-        return position == 0 ? "NUMBER" : "INTEGER";
     case builtin_op::signum:
         return "NUMBER";
+    case builtin_op::float_:
+        return position == 0 ? "REAL" : "FLOAT";
     case builtin_op::evenp:
     case builtin_op::oddp:
         return "INTEGER";
@@ -2879,17 +3346,39 @@ template <class Symbols>
 }
 
 /// Returns the condition type a numeric function signals when it fails on
-/// numbers, if @p op is one: `division-by-zero` for a zero divisor. Any
-/// other failure on rationals is the digit pool or the heap filling up, a
-/// capacity failure, and stays a plain error.
+/// numbers, if @p op is one: `division-by-zero` for a zero divisor, and
+/// `floating-point-overflow` or `floating-point-invalid-operation` for a
+/// float result too large or undefined. Any other failure on rationals is
+/// the digit pool or the heap filling up, a capacity failure, and stays a
+/// plain error, and so does a power whose result would be complex.
 ///
 /// Like @ref argument_type_failure, this reads the arguments again rather
 /// than the diagnostic. The machine asks it only after a type failure has
 /// been ruled out, so every argument is a number.
-template <class Args>
-[[nodiscard]] constexpr auto arithmetic_failure(builtin_op op, Args const &args)
+template <class Args, class Heap>
+[[nodiscard]] constexpr auto arithmetic_failure(builtin_op op, Args const &args,
+                                                Heap const &store)
     -> std::optional<condition_type> {
-    if (!is_numeric(op) || !std::ranges::all_of(args, detail::is_rational)) {
+    if (!is_numeric(op) || !std::ranges::all_of(args, detail::is_real)) {
+        return std::nullopt;
+    }
+    if (detail::computes_with_floats(op, args)) {
+        // A float computation reads the heap and never writes it, so asking
+        // it again gives the same failure.
+        auto const computed = detail::compute_float(op, args, store);
+        if (computed) {
+            return std::nullopt;
+        }
+        switch (computed.error()) {
+        case float_trap::overflow:
+            return condition_type::floating_point_overflow;
+        case float_trap::invalid_operation:
+            return condition_type::floating_point_invalid_operation;
+        case float_trap::division_by_zero:
+            return condition_type::division_by_zero;
+        case float_trap::complex_result:
+            break;
+        }
         return std::nullopt;
     }
     bool const divides = op == builtin_op::divide || rounding_of(op);

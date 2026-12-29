@@ -58,10 +58,11 @@
 ///   column in and one out). Row-wise: every datum atom becomes a
 ///   @ref smd::cl::core::core_leaf, shape preserved. This is where an
 ///   atom's *denotation* is decided and diagnosed: `NIL` and `T` become
-///   constants, a float literal becomes an error (decision D19 makes it
-///   readable but not yet executable). Because @c traverse visits
-///   every leaf, an unreachable atom is diagnosed too, and an atom-level
-///   error is reported ahead of any structural one.
+///   constants, and a number literal a fixnum cannot hold carries its
+///   spelling to the machine. Because @c traverse visits every leaf, an
+///   unreachable atom is diagnosed too, and an atom-level error, a literal
+///   too long for the core's storage, is reported ahead of any structural
+///   one.
 /// - **Roles** (descending: @c scan_down, the inherited-attribute
 ///   scheme, total). Each node asks its parent what position it occupies
 ///   — an expression, quoted data, the head of a form, or unreached —
@@ -149,21 +150,17 @@ struct atom_lowering {
 
     constexpr auto operator()(reader::datum_tower const &atom) const
         -> foundation::result<core::core_leaf> {
-        // Decision D19: the tower's syntax lands in the reader ahead of its
-        // semantics, so a float is "not yet", not "not a number". A bignum
-        // or a ratio is executable: its spelling goes to the machine, which
-        // reads it.
-        if (atom.kind == reader::tower_kind::floating) {
-            return foundation::parse_error{
-                {}, "numeric tower literal is not yet executable"};
-        }
+        // Decision D19 landed the tower's syntax in the reader ahead of its
+        // semantics. A bignum, a ratio and a float are all executable now:
+        // the spelling goes to the machine, which reads it.
         auto const spelling = atom.spelling.view();
         if (std::ssize(spelling) > core::max_string_chars) {
-            return foundation::parse_error{{}, "rational literal too long"};
+            return foundation::parse_error{{}, "number literal too long"};
         }
-        core::core_rational literal{};
+        core::core_number literal{};
         literal.length = static_cast<short>(spelling.size());
         literal.radix = static_cast<unsigned char>(atom.radix);
+        literal.floating = atom.kind == reader::tower_kind::floating;
         std::ranges::copy(spelling, literal.storage.begin());
         return core::core_leaf{literal};
     }
@@ -2211,9 +2208,9 @@ elaborate_into(reader::datum_tree<DatumNodes, DatumList> const &form,
 /// lambda, binding and definition operators; every other compound form in an
 /// expression position is a call, with the callee resolved in the function
 /// namespace (Lisp-2). Self-evaluating atoms are integers, characters,
-/// strings, keywords, `NIL`, `T` and vectors; a ratio or float literal is
-/// readable but not yet executable (decision D19), and neither is the
-/// backquote family.
+/// strings, keywords, `NIL`, `T`, vectors, and integers, ratios and floats
+/// of any size; the backquote family is readable but not yet executable
+/// (decision D19).
 ///
 /// @tparam MaxNodes    Core-tree node capacity.
 /// @tparam MaxChildren Maximum subexpressions per core node.

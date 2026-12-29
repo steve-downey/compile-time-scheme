@@ -121,6 +121,19 @@ inline constexpr std::array<condition_type_entry, condition_type_count>
                        condition_type::serious_condition,
                        condition_type::condition),
          "unhandled division-by-zero"},
+        {"FLOATING-POINT-OVERFLOW", condition_type::floating_point_overflow,
+         condition_set(condition_type::floating_point_overflow,
+                       condition_type::arithmetic_error, condition_type::error,
+                       condition_type::serious_condition,
+                       condition_type::condition),
+         "unhandled floating-point-overflow"},
+        {"FLOATING-POINT-INVALID-OPERATION",
+         condition_type::floating_point_invalid_operation,
+         condition_set(condition_type::floating_point_invalid_operation,
+                       condition_type::arithmetic_error, condition_type::error,
+                       condition_type::serious_condition,
+                       condition_type::condition),
+         "unhandled floating-point-invalid-operation"},
     }};
 
 /// Returns true if a condition of type @p type is also of type @p super.

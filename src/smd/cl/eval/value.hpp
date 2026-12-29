@@ -5,6 +5,7 @@
 
 #include <smd/cl/symbol/symbol_id.hpp>
 
+#include <cstdint>
 #include <variant>
 
 /// The evaluator: a small-step abstract machine over the elaborated core
@@ -115,6 +116,32 @@ struct value_ratio {
 };
 
 /// A character object.
+/// A SINGLE-FLOAT, held as its IEEE 754 binary32 bits.
+///
+/// Holding the bits, not a `float`, makes equality the identity EQL needs:
+/// `0.0` and `-0.0` differ, and a float equals only its own pattern. A float
+/// needs no heap, and its bits take no more room than a fixnum.
+struct value_single_float {
+    std::uint32_t bits = 0; ///< The binary32 pattern.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_single_float, value_single_float)
+        -> bool = default;
+};
+
+/// A DOUBLE-FLOAT, held as its IEEE 754 binary64 bits in two halves.
+///
+/// Two 32-bit halves keep the value's alignment at four bytes, so a double
+/// is no larger than a bignum's handle, and `value` keeps its size.
+struct value_double_float {
+    std::uint32_t low = 0;  ///< The low 32 bits of the binary64 pattern.
+    std::uint32_t high = 0; ///< The high 32 bits: sign, exponent, top bits.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_double_float, value_double_float)
+        -> bool = default;
+};
+
 struct value_character {
     char value = 0; ///< The character.
 
@@ -187,11 +214,13 @@ enum class condition_type : unsigned char {
     unbound_variable,
     undefined_function,
     arithmetic_error,
-    division_by_zero
+    division_by_zero,
+    floating_point_overflow,
+    floating_point_invalid_operation
 };
 
 /// How many standard condition types there are.
-inline constexpr int condition_type_count = 15;
+inline constexpr int condition_type_count = 17;
 
 /// The standard condition slots, each named for its reader.
 enum class condition_slot : unsigned char {
@@ -260,7 +289,8 @@ struct value_function {
 using value =
     std::variant<value_fixnum, value_character, value_symbol, value_string,
                  value_cons, value_function, value_condition, value_restart,
-                 value_vector, value_bignum, value_ratio>;
+                 value_vector, value_bignum, value_ratio, value_single_float,
+                 value_double_float>;
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38 end
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11 end
 

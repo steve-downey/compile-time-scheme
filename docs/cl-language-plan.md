@@ -313,7 +313,8 @@ The sequence functions that change a sequence in place, FILL, REPLACE, the NSTRI
 The first step of the numeric tower fixed the shared numeric policy and completed integer arithmetic on fixnums.
 The second added bignums, so integers have no size limit, and the third added ratios, so `/` of integers gives the exact quotient.
 The fourth added the integer functions, GCD, LCM, ISQRT, EXPT, SIGNUM and the bit functions, for integers of any size.
-The next step, floats, the last numeric type, is briefed in `step-brief-language.md`.
+The fifth added floats, SINGLE-FLOAT and DOUBLE-FLOAT, the last numeric type, with contagion and exact comparison.
+The next step, a printer of values with PRIN1-TO-STRING, WRITE-TO-STRING and FORMAT to a string, is briefed in `step-brief-language.md`; it is not one of the lanes above, and it closes the printer items DIV-0046 and DIV-0048 record.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

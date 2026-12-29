@@ -71,3 +71,10 @@ Item 6 narrows to what is still absent: BOOLE and its constants, LOGNAND, LOGNOR
 `cl` has no printer of values, only the printer of datums the SBCL differential uses, so printing an integer in another radix waits for one.
 EXPT of a rational power signals a `type-error` whose expected type is INTEGER, where ANSI gives a float; that closes with the float step.
 Item 5 narrows: TYPEP also knows BIT, UNSIGNED-BYTE and SIGNED-BYTE, but not their compound forms with a size.
+
+## 2026-12-28: items 5 and 6 narrowed by floats
+
+The float step of the numeric tower (`step-brief-language.md`, branch `cl-floats`) adds SINGLE-FLOAT and DOUBLE-FLOAT.
+Item 6 narrows: EXPT of a rational power gives a float, as ANSI says, and no longer signals a `type-error`; a power that would be complex is recorded in DIV-0048.
+Item 5 narrows: TYPEP also knows FLOAT, SINGLE-FLOAT, DOUBLE-FLOAT, SHORT-FLOAT and LONG-FLOAT, and NUMBER and REAL hold of floats; compound type specifiers are still not answered.
+The radix printer still waits for a printer of values, which printing a float waits for too (DIV-0048).

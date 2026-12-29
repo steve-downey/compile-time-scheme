@@ -1,35 +1,31 @@
-# Numeric tower: floats
+# Printer of values
 
-Start in a new worktree, branch `cl-floats`, on top of `cl-integer-functions`, the integer functions of CLHS 12.2.
+Start in a new worktree, branch `cl-value-printer`, on top of `cl-floats`, the floats of CLHS 12.1.4.
 Its pull request stacks on that one's and retargets to `main` when it merges.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-`cl`'s rationals are complete, and floats are the last numeric type the numeric policy names.
-This step adds them:
+`cl` computes every value the numeric tower names, and cannot write any of them as text.
+The only printer, `smd::cl::printer::prin1`, prints datums, for the SBCL differential; a value reaches it only by going back to a datum, and a float comes out in scientific form where SBCL writes `1.5` (DIV-0048).
+This step adds a printer of values and the functions that return what it writes, as strings, since `cl` has no streams:
 
-- SINGLE-FLOAT and DOUBLE-FLOAT as values, with SHORT-FLOAT the same type as SINGLE-FLOAT and LONG-FLOAT the same as DOUBLE-FLOAT, as CLHS 12.1.4.1.1 allows;
-- float literals in code, quoted data and macros, read in the format their exponent marker names and in SINGLE-FLOAT when it names none, each the float nearest its decimal value;
-- float contagion in every numeric function that takes reals (CLHS 12.1.4.1): a rational and a float give a float, and two floats the wider format;
-- comparison of a rational with a float by their exact values, as CLHS 12.1.4.1 requires, so `=` is transitive;
-- FLOAT, FLOATP, and RATIONAL and RATIONALIZE of a float, RATIONAL exactly;
-- FLOOR, CEILING, TRUNCATE, ROUND, MOD and REM of floats, EXPT with a float base or power, and the rest of EXPT that DIV-0046 records as a type error;
-- EQL of floats: the same format and the same representation, so `(eql 0.0 -0.0)` is false;
-- TYPEP of FLOAT, SINGLE-FLOAT, DOUBLE-FLOAT, SHORT-FLOAT and LONG-FLOAT;
-- a float result that overflows, or an operation that is invalid, signals `floating-point-overflow` or `floating-point-invalid-operation`, and a float divided by zero `division-by-zero`, as SBCL's default traps do; no infinity or NaN ever becomes a value.
+- PRIN1-TO-STRING and PRINC-TO-STRING of every value `cl` has: integers of any size, ratios, floats, characters, strings, symbols and keywords, conses and lists, simple vectors, functions, and conditions as unreadable objects;
+- WRITE-TO-STRING with the keyword arguments `:escape`, `:base` and `:radix`, and `*print-base*` and `*print-radix*` as special variables;
+- integers and ratios in any base from 2 to 36, with the radix marker SBCL writes when `*print-radix*` is true;
+- floats as CLHS 22.1.3.1.3 says: the shortest decimal that reads back as the same float, free-format between 10^-3 and 10^7 and in exponent form outside it, with the exponent marker only when the format is not `*read-default-float-format*`;
+- FORMAT with a destination of NIL and the directives `~A`, `~S`, `~D`, `~B`, `~O`, `~X`, `~R` with a radix, `~%`, `~&` and `~~`, without their column and padding parameters.
 
-Printing a float waits for a printer of values, as printing in another radix does; say so in DIV-0046 rather than adding one here.
-
-Demonstrate red before implementation; check semantic results against SBCL.
-The corpus's expectations are integers and booleans, so a case compares a float with a float literal or converts it to an integer.
+Demonstrate red before implementation; check semantic results against SBCL, whose PRIN1-TO-STRING gives the expected strings.
+The corpus's expectations are integers and booleans, so a case compares the printed string with `string=` against a literal.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- `src/smd/cl/eval/value.hpp`, `bignum.hpp`, `rational.hpp`, a new float component in `src/smd/cl/eval/` if one is needed, `builtin.hpp`, `machine.hpp`, `condition.hpp`, and their tests
-- `src/smd/cl/core/ast.hpp` and `src/smd/cl/elaborator/elaborate.hpp`, which reject float literals today ("numeric tower literal is not yet executable"), and their tests
-- `src/smd/cl/macroexpand/datum_value.hpp` and its test
+- a new component under `src/smd/cl/eval/` that prints a value into the heap's string pool, and its test
+- `src/smd/cl/eval/builtin.hpp`, `machine.hpp` and their tests; `value.hpp` only if a value needs a printed form it lacks
+- `src/smd/cl/eval/floating.hpp`, whose `float_spelling` becomes the float printer's digit generator, and its test
+- `src/smd/cl/macroexpand/datum_value.hpp`, if a float that goes back to source should use the new spelling
 - `src/smd/cl/conformance/` corpus, corpus test, corpus slices in `CMakeLists.txt`, differential, driver and driver tests
 - `docs/compiler_architecture.org`, `docs/divergences/`, `checklist.md`, `docs/cl-language-plan.md`, this brief
 
@@ -37,31 +33,31 @@ Make additional required file scope concrete before editing it.
 
 ## Satisfied dependencies
 
-Integer functions: architecture custom ID `75cc1685-5dae-487c-b499-aaca6a63cb9f` in `docs/compiler_architecture.org`, section "Integer functions".
-Source anchor for that step's eventual post: the bit, shift, square-root and power functions, `eval/bignum.hpp`, `dbd7d2c5-e3b1-4ed2-b376-8c963b84d371`.
-`rational` in `eval/rational.hpp` computes exactly with integers of any size, and `integer_length` and `arithmetic_shift` in `eval/bignum.hpp` give a rational's binary size and scale it by powers of two.
+Floats: architecture custom ID `fd7b0dbb-ae86-4511-bc71-46383767274b` in `docs/compiler_architecture.org`, section "Floats".
+Source anchors for that step's eventual post: the float type and its traits, `eval/floating.hpp`, `0bfa2bc7-142f-4677-a6bc-9062f9ace084`; arithmetic and powers, `06d3dbac-0290-449e-abc6-e9973f22a185`; literals, spellings and RATIONALIZE, `1d7ad190-9549-4716-b266-8af1633af3a0`; contagion and the numeric dispatch, `eval/builtin.hpp`, `c546888a-c171-4cfe-b05b-e66b32e60eec`.
+`float_spelling` already finds the shortest digits that read back; `bignum.hpp` divides an integer of any size by a small one, which a radix printer needs.
 
 ## Design obligations
 
-Say how a float is a value: a `float` and a `double` as immediates need no heap, but the value type then holds a `double`; say what that costs `value`'s size and the compile memory of every corpus slice.
-Every conversion to a float rounds to nearest, ties to even, once: from a literal's decimal spelling, from a ratio of bignums, and from a float of the other format.
-A literal goes through its exact rational, not through C++'s parsing of decimal text, and the conversion is computed with `rational`, `integer_length` and `arithmetic_shift`, so it is the same in a constant evaluation and at run time.
-RATIONAL of a float is exact: its significand and exponent, read with `std::bit_cast`.
+Say where printed text goes.
+A string value is a handle into the heap's string pool, so printing makes a string there; say whether a value is printed straight into the pool or into a bounded buffer first, and what a value too long for either does.
+A circular list must not loop the machine: `*print-circle*` is out of scope, so say what the printer does with one, and test it.
 
-The three evaluators must agree.
-Say which GCC options affect float arithmetic here, `-ffp-contract` above all, which under `-std=gnu++26` lets the optimizer fuse a multiply and an add; the constant evaluator never does, so `-O3` could round differently from a `static_assert`.
-Pin the choice in CMake if it needs pinning, and test a case that would catch fusion.
-
-A constant evaluation cannot trap, and an infinity or a NaN may be a C++ result there.
-Check each float result before it becomes a value, and signal the condition SBCL signals for it.
-Comparison of a rational and a float is exact: compare the float's exact rational, never the rational rounded to a float.
-
-The numeric policy's dispatch puts each argument's kind first; say where floats enter it without slowing the fixnum fast path.
+Say how printing a list or a vector iterates without C++ recursion: a nested list is a tree, so the printer needs the trampoline or an explicit stack, as the machine's walks do.
 Each iteration is a fold, a range algorithm or the trampoline, not a raw loop (`docs/cpp-rules.md`).
-Every answer an earlier step gave without an error must stay the same, and DIV-0046's items 5 and 6 narrow with a dated note.
 
-If new builtins are needed, say whether the symbol tables grow; they are 256 entries and 2,048 characters for 223 names and 1,807 characters.
-Measure the largest corpus slice's peak memory in Debug against `cl-integer-functions`, and keep every slice under about 4 GB.
+Say how `*print-base*` and `*print-radix*` reach the printer: they are special variables, so their values are the machine's dynamic bindings at the call.
+Converting a bignum to a base is repeated division by the base; say what it costs at compile time for the largest bignum the default pool holds, and measure it.
+
+Escaping follows `:escape`: PRIN1 writes strings with their quotes and backslashes, characters as `#\c` with the names SBCL uses, and symbols with the bars a name that would not read back needs; PRINC writes neither.
+Say which characters have names, and what PRINC of a symbol whose name has lowercase letters writes.
+
+FORMAT's control string is a literal in nearly every program; say whether it is parsed each call or once, and what an unknown directive does.
+An argument a directive cannot print, such as a list to `~D`, is printed as `~A` would, as CLHS 22.3.2.1 says.
+
+Every answer an earlier step gave without an error must stay the same; DIV-0046's radix printer item and DIV-0048's printer item close with dated notes.
+If new builtins are needed, say whether the symbol tables grow; they are 256 entries and 2,048 characters for 225 names and 1,818 characters.
+Measure the largest corpus slice's peak memory in Debug against `cl-floats`, and keep every slice under about 4 GB.
 
 Preserve I1/I2 when synthesizing source.
 Do not draft the blog post as the implementing agent.

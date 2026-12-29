@@ -1,0 +1,46 @@
+# DIV-0048: floats have no complex results, no printer and few float functions
+
+- **Status:** open
+- **Date:** 2026-12-28
+- **Step:** numeric tower, floats (`step-brief-language.md`, branch `cl-floats`)
+- **Class:** `scope-decision`
+- **Authority diverged from:** ANSI Common Lisp, 12.1.4, 12.1.5 and EXPT
+
+## What diverged
+
+1. **A power that would be complex is a plain error.**
+   EXPT of a negative base and a power that is not an integer, such as `(expt -8.0 1/3)`, fails with "complex numbers are not implemented".
+   ANSI gives a complex number, and SBCL returns `#C(1.0 1.7320508)`; `cl` has no complex numbers, and no condition a program can handle is signaled.
+   A negative base and a float power whose value is an integer, such as `(expt -8.0 2.0)`, is real and is answered.
+2. **A float cannot be printed.**
+   `cl` has no printer of values, so no float is ever written in the form PRIN1 gives.
+   A float that a macro returns goes back to source as the shortest spelling that reads back as it, in scientific form with the marker `E` for a single-float and `D` for a double: `(/ 3 2.0)` returns 1.5, and the datum printer writes `1.5E0`, where SBCL prints `1.5`.
+3. **Most float functions are absent.**
+   FFLOOR, FCEILING, FTRUNCATE and FROUND; SQRT, EXP, LOG and the trigonometric functions; DECODE-FLOAT, INTEGER-DECODE-FLOAT, SCALE-FLOAT, FLOAT-SIGN, FLOAT-DIGITS, FLOAT-PRECISION and FLOAT-RADIX; COERCE; the constants such as MOST-POSITIVE-DOUBLE-FLOAT and SINGLE-FLOAT-EPSILON; and `*read-default-float-format*`, which is always SINGLE-FLOAT.
+4. **A float literal too large for its format fails when it is evaluated.**
+   The failure is the plain error "float literal is too large", which no handler sees, as SBCL's reader error is outside the program's handlers.
+   SBCL fails while it reads the form, before any of it runs, where `cl` runs whatever is evaluated before the literal.
+5. **EXPT of a power that is not an integer may differ from SBCL in the last place.**
+   EXPT computes such a power with C++'s `pow` in double, as SBCL calls the C library's, and rounds it once to the result's format.
+   A constant evaluation folds `pow` correctly rounded, and a run-time call uses the C library's `pow`, whose error is within about half a unit in the last place but which is not always correctly rounded, so the two can differ in the last bit.
+   Near the ends of a double's range the power is computed in long double and rounded again, which can differ from SBCL's in the last bit too.
+
+One difference from SBCL is not a divergence from ANSI.
+A literal below the least positive float reads as the nearest float, so `1.4e-45` is the least positive single-float, where SBCL 2.6.0 reads every such literal as zero.
+The corpus has no such literal, since it agrees with SBCL.
+
+## Why
+
+The numeric tower lane in `docs/cl-language-plan.md` ends with floats, and complex numbers are not in it.
+A printer of values is its own work, which printing an integer in another radix waits for too (DIV-0046).
+The float functions not listed in the step's brief are each small, and none is needed for floats to be values that compute and compare.
+Folding `pow` in a constant evaluation needs no library, and the run-time library is what SBCL uses, so this is the closest `cl` can be to both without writing its own correctly rounded `pow`.
+
+## Consequences
+
+A test may pin items 1 to 4.
+No test pins item 5: the corpus checks only powers whose results the two `pow`s agree on, and a case that showed a difference would be a defect of the run-time library, not of `cl`.
+
+## Revisit condition
+
+Item 1 closes if `cl` gains complex numbers; item 2 with a printer of values; item 3 as a step adds each function; item 4 if the reader gains number semantics; item 5 if `cl` computes powers itself, correctly rounded.

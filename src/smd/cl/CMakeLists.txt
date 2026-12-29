@@ -8,6 +8,12 @@
 # test programs room without moving any check to run time.
 add_compile_options($<$<CXX_COMPILER_ID:GNU>:-fconstexpr-ops-limit=134217728>)
 
+# A constant evaluation rounds every float operation by itself. Under a GNU
+# dialect GCC may fuse a multiply and an add into one rounding at run time,
+# so a static_assert and an optimized build could disagree about a float.
+# Contraction is off everywhere in this tree.
+add_compile_options(-ffp-contract=off)
+
 # Constant evaluation holds several gigabytes per translation unit until the
 # unit ends.  Ninja runs at most two compiles from this pool at once, so a
 # build fits in the memory of a CI runner; other generators ignore pools.  The
