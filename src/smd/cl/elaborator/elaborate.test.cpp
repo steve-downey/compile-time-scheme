@@ -18,6 +18,7 @@
 #include <string_view>
 #include <variant>
 
+using smd::cl::core::core_bignum;
 using smd::cl::core::core_block;
 using smd::cl::core::core_call;
 using smd::cl::core::core_character;
@@ -155,10 +156,26 @@ constexpr auto string_literals_carry_their_own_characters() -> bool {
 }
 
 // Decision D19: readable is not executable. The reader accepts the whole
-// tower's syntax; the elaborator says so when the semantics are missing.
+// tower's syntax; the elaborator says so when the semantics are missing,
+// which they are for ratios and floats.
 constexpr auto tower_literals_are_readable_but_not_executable() -> bool {
-    return fails("1/2") && fails("1.5") && fails("#xFFFFFFFFFFFF") &&
-           fails("(+ 1 1/2)");
+    return fails("1/2") && fails("1.5") && fails("(+ 1 1/2)");
+}
+
+// A bignum literal carries its spelling and its radix to the machine, which
+// reads the digits.
+constexpr auto bignum_literals_carry_their_spelling() -> bool {
+    sym_table symbols;
+    auto const hex = elaborate_text("#xFFFFFFFFFFFF", symbols);
+    auto const decimal = elaborate_text("-4294967296", symbols);
+    if (!hex.has_value() || !decimal.has_value()) {
+        return false;
+    }
+    auto const *wide = std::get_if<core_bignum>(&hex.value().leaf(0));
+    auto const *negative = std::get_if<core_bignum>(&decimal.value().leaf(0));
+    return wide != nullptr && wide->view() == "FFFFFFFFFFFF" &&
+           wide->radix == 16 && negative != nullptr &&
+           negative->view() == "-4294967296" && negative->radix == 10;
 }
 
 constexpr auto deferred_syntax_is_diagnosed() -> bool {
@@ -601,6 +618,7 @@ static_assert(self_evaluating_atoms());
 static_assert(keywords_and_variables_carry_their_ids());
 static_assert(string_literals_carry_their_own_characters());
 static_assert(tower_literals_are_readable_but_not_executable());
+static_assert(bignum_literals_carry_their_spelling());
 static_assert(deferred_syntax_is_diagnosed());
 static_assert(calls_put_the_callee_in_the_tag());
 static_assert(calls_may_take_no_arguments());
@@ -645,6 +663,7 @@ TEST_CASE("ElaborateTest - Atoms") {
     CHECK(keywords_and_variables_carry_their_ids());
     CHECK(string_literals_carry_their_own_characters());
     CHECK(tower_literals_are_readable_but_not_executable());
+    CHECK(bignum_literals_carry_their_spelling());
     CHECK(deferred_syntax_is_diagnosed());
 }
 

@@ -947,6 +947,69 @@ A Debug build needs more than Asan for some slices: CI ran out of memory on the 
 The eleven older tables whose slices passed 4 GB in Debug now compile 16 cases to a slice, or 12 for special variables, and no slice measured in Debug peaks above 4.1 GB.
 The machine and macro expander tests share the conformance compiles' job pool, so the worst pair that compiles at once is the first driver file with the expander test, about 9.6 GB under Asan.
 
+** Bignums
+:PROPERTIES:
+:CUSTOM_ID: 82ffc24a-716b-44b6-a09d-91cff10172d5
+:END:
+
+The second numeric step adds integers of any size, as the numeric policy above describes them.
+A bignum is an integer outside the fixnum range, and an integer inside it is always a fixnum, so an integer has one representation.
+
+*** Digits
+
+A digit is 32 bits, a =std::uint32_t=, and a magnitude is a run of digits, least significant first, with no most significant zero digit.
+The product of two digits plus two more digits fits in 64 bits, so every step of the arithmetic is unsigned 64-bit arithmetic that cannot overflow, and there is no undefined behaviour to reach in a constant evaluation or at run time.
+Zero has no digits and is never negative.
+
+While it is computed, an integer is a =bignum=: a sign and a =std::vector= of digits.
+A constant evaluation may allocate as long as it frees what it allocates before it ends, and a vector does, so a result whose size is known only after the arithmetic simply grows its vector.
+Addition and subtraction fold over the two magnitudes' digits together, carrying or borrowing one.
+Multiplication is the schoolbook method, one product of digits for each pair, so its cost is the product of the two lengths.
+Division is schoolbook long division in base 2: for each bit of the dividend, the remainder takes the bit, and if it then reaches the divisor, the divisor is subtracted and the quotient's bit is set.
+Its cost is the dividend's bits times the divisor's digits; a divisor of one digit takes a short path, one step per digit.
+Printing in decimal divides by 10^9 at a time on that short path.
+
+#+transclude: [[file:../src/smd/cl/eval/bignum.hpp::091f9998-f84e-483a-8650-20db27bdfe07]] :lines 2- :src cpp :end "091f9998-f84e-483a-8650-20db27bdfe07 end"
+
+*** Where a bignum lives
+
+A bignum value is a handle into a pool of the heap that holds digits, as a string is a handle into the pool of characters.
+The handle is an offset and a length, and the sign is the sign of the length, so a handle is the size of a string's and adding bignums did not widen =value=.
+The pool's capacity is =limits::digits=, 128 by default.
+
+The heap interns bignums: it gives a value the first run of the pool that already holds its digits, and appends the digits only if none does.
+The pool only grows at its end, so a run found later can never start earlier than one found now, and every bignum with one value has one handle.
+Comparing handles then compares values, so EQL, EQUAL, and every function that compares with EQL, such as MEMBER, ASSOC and CASE, needed no change.
+EQ of two equal bignums is true for the same reason, which ANSI allows.
+Digits are never reclaimed, as characters are not, but a value is stored once however often it is computed, and a full pool is a capacity failure like a full heap, not a condition (DIV-0047).
+
+#+transclude: [[file:../src/smd/cl/eval/heap.hpp::7275ce28-d649-4f0b-9f5c-c084d6ba6b38]] :lines 2- :src cpp :end "7275ce28-d649-4f0b-9f5c-c084d6ba6b38 end"
+
+*** Arithmetic
+
+Every integer function has two paths.
+When every argument is a fixnum, the fixnum code of the previous step runs, and allocates nothing.
+Whatever it cannot answer, such as a result outside the fixnum range, is computed again with bignums, which gives the answer, or the error that is the answer: a zero divisor, or a quotient that is a ratio.
+The bignum path converts each argument to a =bignum=, computes, and stores a result outside the fixnum range in the pool.
+The four roundings make the same adjustments to C++'s truncation as the fixnum code does.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::d9f29b5e-fcb0-4f9a-8071-dee5f907d22f]] :lines 2- :src cpp :end "d9f29b5e-fcb0-4f9a-8071-dee5f907d22f end"
+
+A failure on integers is a =division-by-zero= for a zero divisor, an =arithmetic-error= for a ratio, and otherwise the digit pool filling up, which stays a plain error.
+TYPEP answers BIGNUM, and FIXNUM holds of the fixnums only.
+MOST-POSITIVE-FIXNUM and MOST-NEGATIVE-FIXNUM are 2147483647 and -2147483648.
+The machine supplies them when a variable of either name has no binding and no global value, rather than installing them at startup: two more special variables with values made every compile-time test of the machine need about two and a half times the memory, for a reason in GCC's constant evaluator not yet found.
+
+*** Literals
+
+The reader already kept integer syntax outside the fixnum range as a tower datum, its spelling and its radix.
+The elaborator now lowers it to a =core_bignum= leaf that carries the spelling, and the machine reads the digits when it evaluates the leaf, so the core needs no integer type of its own.
+The leaf keeps its length in a =short= and its radix in a byte, so it is no larger than a string literal's leaf, and no core node grew.
+A macro's argument that is a bignum literal reaches it as a bignum, and a bignum in an expansion goes back to source as its decimal spelling.
+
+Measured one compile at a time with GCC 16 in Debug, the twelve bignum corpus slices peak at 3.5 GB, the bignum unit test at 2.0 GB, and the machine test at 4.0 GB (3.6 GB under Asan).
+The four driver test files peak at 2.8, 5.1, 5.7 and 4.0 GB, so the worst pair the shared job pool of two can run together is about 10.7 GB.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

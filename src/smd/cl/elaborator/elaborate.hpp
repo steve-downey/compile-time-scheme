@@ -147,12 +147,25 @@ struct atom_lowering {
         return core::core_leaf{literal};
     }
 
-    constexpr auto operator()(reader::datum_tower const &) const
+    constexpr auto operator()(reader::datum_tower const &atom) const
         -> foundation::result<core::core_leaf> {
         // Decision D19: the tower's syntax lands in the reader ahead of its
-        // semantics, so this is "not yet", not "not a number".
-        return foundation::parse_error{
-            {}, "numeric tower literal is not yet executable"};
+        // semantics, so a ratio or a float is "not yet", not "not a
+        // number". A bignum is executable: its spelling goes to the
+        // machine, which reads it.
+        if (atom.kind != reader::tower_kind::bignum) {
+            return foundation::parse_error{
+                {}, "numeric tower literal is not yet executable"};
+        }
+        auto const spelling = atom.spelling.view();
+        if (std::ssize(spelling) > core::max_string_chars) {
+            return foundation::parse_error{{}, "integer literal too long"};
+        }
+        core::core_bignum literal{};
+        literal.length = static_cast<short>(spelling.size());
+        literal.radix = static_cast<unsigned char>(atom.radix);
+        std::ranges::copy(spelling, literal.storage.begin());
+        return core::core_leaf{literal};
     }
 };
 // 475cde6b-1633-44fe-96c7-02c60f4c9fd7 end
@@ -2197,8 +2210,8 @@ elaborate_into(reader::datum_tree<DatumNodes, DatumList> const &form,
 /// `return-from`, `unwind-protect`, `catch`, `throw`, `tagbody`, `go` and the
 /// lambda, binding and definition operators; every other compound form in an
 /// expression position is a call, with the callee resolved in the function
-/// namespace (Lisp-2). Self-evaluating atoms are fixnums, characters,
-/// strings, keywords, `NIL`, `T` and vectors; a numeric-tower literal is
+/// namespace (Lisp-2). Self-evaluating atoms are integers, characters,
+/// strings, keywords, `NIL`, `T` and vectors; a ratio or float literal is
 /// readable but not yet executable (decision D19), and neither is the
 /// backquote family.
 ///

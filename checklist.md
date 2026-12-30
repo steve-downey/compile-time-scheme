@@ -182,4 +182,5 @@ The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-pla
 - [ ] place-macros: PSETF, INCF, DECF, PUSH, POP, ROTATEF and SHIFTF — implemented; post and pin pending
 - [ ] destructive-sequences: FILL, REPLACE, NSTRING-UPCASE, in-place SORT of strings and vectors, PUSHNEW — implemented; post and pin pending
 - [ ] numeric-policy: integer arithmetic and the shared numeric policy — implemented; post and pin pending
-- [ ] bignums: integers of any size — briefed in `step-brief-language.md`, not dispatched
+- [ ] bignums: integers of any size — implemented; post and pin pending
+- [ ] ratios: ratios in lowest terms, and `/` that gives them — briefed in `step-brief-language.md`, not dispatched

@@ -45,3 +45,13 @@ Neither changes an answer that `cl` gives today without an error, which is what 
 ## Revisit condition
 
 Items 1, 3 and 4 close with the bignum step, item 2 with the ratio step, item 5 as each numeric type arrives and with compound type specifiers, and item 6 when a step adds those functions.
+
+## 2026-12-27: items 1, 3 and 4 closed
+
+The bignum step of the numeric tower (`step-brief-language.md`, branch `cl-bignums`) adds integers of any size.
+Item 1 closes: a result outside the fixnum range is a bignum, and every integer function gives the integer ANSI gives, for arguments and results of any size.
+`(+ 2147483647 1 -1)` is 2147483647, as in SBCL, since no partial result is checked any more.
+Item 3 closes: MOST-POSITIVE-FIXNUM is 2147483647 and MOST-NEGATIVE-FIXNUM is -2147483648; that they are not constant variables is recorded in DIV-0047.
+Item 4 closes: integer syntax outside the fixnum range evaluates to its bignum, in code, in quoted data and in a macro's arguments and expansion.
+Item 5 narrows: TYPEP also knows BIGNUM, and FIXNUM now holds of the fixnums only.
+Items 2 and 6 stand: `/` still gives no ratios, and the integer functions it lists are still absent.

@@ -310,8 +310,9 @@ Both steps of strings and characters, executable characters and strings and then
 The first step of vectors, simple vectors as values and as sequences, is implemented.
 Both steps of places and SETF, SETF of the built-in places and then the macros that read and write a place, are implemented, so strings and vectors can change.
 The sequence functions that change a sequence in place, FILL, REPLACE, the NSTRING- case conversions, SORT and NREVERSE of strings and vectors, and PUSHNEW, are implemented.
-The first step of the numeric tower fixed the shared numeric policy and completed integer arithmetic on fixnums; a result outside the fixnum range, or a ratio, signals an `arithmetic-error` until the later steps (DIV-0046).
-The next step, bignums, is briefed in `step-brief-language.md`.
+The first step of the numeric tower fixed the shared numeric policy and completed integer arithmetic on fixnums.
+The second added bignums, so integers have no size limit; a quotient that is a ratio still signals an `arithmetic-error` (DIV-0046).
+The next step, ratios, is briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification
