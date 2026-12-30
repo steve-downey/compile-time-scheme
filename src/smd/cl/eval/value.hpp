@@ -99,6 +99,21 @@ struct value_bignum {
         -> bool = default;
 };
 
+/// A ratio: a rational that is not an integer, by handle to the heap cell
+/// that holds its numerator and its denominator.
+///
+/// The numerator and the denominator are integers in lowest terms, the
+/// denominator positive and greater than one, so every ratio has one
+/// representation. The heap gives every ratio with that value the same
+/// cell, so comparing handles compares values, as EQL must.
+struct value_ratio {
+    cons_ref cell{}; ///< The numerator and the denominator.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_ratio, value_ratio)
+        -> bool = default;
+};
+
 /// A character object.
 struct value_character {
     char value = 0; ///< The character.
@@ -245,7 +260,7 @@ struct value_function {
 using value =
     std::variant<value_fixnum, value_character, value_symbol, value_string,
                  value_cons, value_function, value_condition, value_restart,
-                 value_vector, value_bignum>;
+                 value_vector, value_bignum, value_ratio>;
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38 end
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11 end
 

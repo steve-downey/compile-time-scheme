@@ -343,45 +343,45 @@ constexpr auto division_returns_two_values() -> bool {
            fails(builtin_op::mod, {number(1), number(0)});
 }
 
-// `/` of integers gives an integer when the division is exact. A ratio is
-// diagnosed, since there are no ratios yet; a zero divisor is diagnosed
-// wherever it falls, and before any ratio (DIV-0046).
-constexpr auto division_is_exact_or_diagnosed() -> bool {
+// `/` of integers gives an integer when the division is exact, and a ratio
+// otherwise; a zero divisor is diagnosed wherever it falls.
+constexpr auto division_is_exact_or_a_ratio() -> bool {
+    store_type store;
+    auto const half = apply_builtin(
+        builtin_op::divide, args_of({number(1), number(2)}), store, known);
+    auto const *ratio =
+        std::get_if<smd::cl::eval::value_ratio>(&half.as_value());
     return yields(builtin_op::divide, {number(12), number(4)}, number(3)) &&
            yields(builtin_op::divide, {number(60), number(2), number(3)},
                   number(10)) &&
            yields(builtin_op::divide, {number(-1)}, number(-1)) &&
-           fails(builtin_op::divide, {number(1), number(2)}) &&
-           fails(builtin_op::divide, {number(2)}) &&
+           ratio != nullptr && store.ratio_parts(*ratio).car == number(1) &&
+           store.ratio_parts(*ratio).cdr == number(2) &&
            fails(builtin_op::divide, {number(0)}) &&
            fails(builtin_op::divide, {number(0), number(0)}) &&
            smd::cl::eval::arithmetic_failure(
-               builtin_op::divide, args_of({number(1), number(2), number(0)}),
-               store_type{}) == condition_type::division_by_zero;
+               builtin_op::divide,
+               args_of({number(1), number(2), number(0)})) ==
+               condition_type::division_by_zero;
 }
 
-// The machine signals a division-by-zero for a zero divisor and an
-// arithmetic-error for a quotient that is a ratio. Any other failure on
-// integers is a full digit pool, a capacity failure, and a failure on a
-// non-number is a type error; neither is one of these.
+// The machine signals a division-by-zero for a zero divisor. Any other
+// failure on rationals is a full store, a capacity failure, and a failure on
+// a non-number is a type error; neither is one of these.
 constexpr auto arithmetic_failures_are_classified() -> bool {
     using smd::cl::eval::arithmetic_failure;
-    store_type const store;
     return arithmetic_failure(builtin_op::floor,
-                              args_of({number(1), number(0)}),
-                              store) == condition_type::division_by_zero &&
-           arithmetic_failure(builtin_op::divide, args_of({number(0)}),
-                              store) == condition_type::division_by_zero &&
-           arithmetic_failure(builtin_op::divide,
-                              args_of({number(1), number(2)}),
-                              store) == condition_type::arithmetic_error &&
+                              args_of({number(1), number(0)})) ==
+               condition_type::division_by_zero &&
+           arithmetic_failure(builtin_op::divide, args_of({number(0)})) ==
+               condition_type::division_by_zero &&
            !arithmetic_failure(builtin_op::divide,
-                               args_of({number(4), number(2)}), store) &&
+                               args_of({number(1), number(2)})) &&
            !arithmetic_failure(builtin_op::add,
-                               args_of({number(largest), number(1)}), store) &&
-           !arithmetic_failure(builtin_op::add, args_of({number(1), truth()}),
-                               store) &&
-           !arithmetic_failure(builtin_op::car, args_of({number(1)}), store);
+                               args_of({number(largest), number(1)})) &&
+           !arithmetic_failure(builtin_op::add,
+                               args_of({number(1), truth()})) &&
+           !arithmetic_failure(builtin_op::car, args_of({number(1)}));
 }
 
 // Running out of the digit pool is a capacity failure, as a full heap is.
@@ -533,7 +533,7 @@ static_assert(equal_bignums_share_a_handle());
 static_assert(a_full_digit_pool_is_diagnosed());
 static_assert(integer_division_rounds_four_ways());
 static_assert(division_returns_two_values());
-static_assert(division_is_exact_or_diagnosed());
+static_assert(division_is_exact_or_a_ratio());
 static_assert(arithmetic_failures_are_classified());
 static_assert(comparisons_of_every_kind());
 static_assert(numeric_predicates());
@@ -575,7 +575,7 @@ TEST_CASE("BuiltinTest - Arithmetic") {
     CHECK(a_full_digit_pool_is_diagnosed());
     CHECK(integer_division_rounds_four_ways());
     CHECK(division_returns_two_values());
-    CHECK(division_is_exact_or_diagnosed());
+    CHECK(division_is_exact_or_a_ratio());
     CHECK(arithmetic_failures_are_classified());
     CHECK(comparisons_of_every_kind());
     CHECK(numeric_predicates());

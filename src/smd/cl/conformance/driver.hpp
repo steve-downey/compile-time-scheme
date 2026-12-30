@@ -456,7 +456,7 @@ struct basic_program_report {
     eval::symbol_table<MaxSymbols, MaxNameChars>
         symbols{}; ///< Owned names and slots.
     eval::heap<Limits.cells, Limits.string_chars, Limits.closures,
-               Limits.digits>
+               Limits.digits, Limits.ratios>
         store{}; ///< Owned objects.
 };
 

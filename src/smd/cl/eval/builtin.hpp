@@ -7,6 +7,7 @@
 #include <smd/cl/eval/condition.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/outcome.hpp>
+#include <smd/cl/eval/rational.hpp>
 #include <smd/cl/eval/text.hpp>
 #include <smd/cl/eval/value.hpp>
 #include <smd/cl/foundation/fold_left_short.hpp>
@@ -75,6 +76,11 @@ enum class builtin_op : unsigned char {
     oddp,              ///< `(oddp integer)`
     numberp,           ///< `(numberp object)`
     integerp,          ///< `(integerp object)`
+    rationalp,         ///< `(rationalp object)`
+    numerator,         ///< `(numerator rational)`
+    denominator,       ///< `(denominator rational)`
+    rational,          ///< `(rational real)`
+    rationalize,       ///< `(rationalize real)`
     floor,             ///< `(floor number [divisor])`; FLOOR to ROUND adjacent.
     ceiling,           ///< `(ceiling number [divisor])`
     truncate,          ///< `(truncate number [divisor])`
@@ -557,7 +563,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 204> builtins{{
+inline constexpr std::array<builtin_entry, 209> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -595,6 +601,11 @@ inline constexpr std::array<builtin_entry, 204> builtins{{
     {"ODDP", builtin_op::oddp},
     {"NUMBERP", builtin_op::numberp},
     {"INTEGERP", builtin_op::integerp},
+    {"RATIONALP", builtin_op::rationalp},
+    {"NUMERATOR", builtin_op::numerator},
+    {"DENOMINATOR", builtin_op::denominator},
+    {"RATIONAL", builtin_op::rational},
+    {"RATIONALIZE", builtin_op::rationalize},
     {"FLOOR", builtin_op::floor},
     {"CEILING", builtin_op::ceiling},
     {"TRUNCATE", builtin_op::truncate},
@@ -889,11 +900,6 @@ template <class Args>
     return std::holds_alternative<value_cons>(v);
 }
 
-/// Returns true if @p v is a fixnum.
-[[nodiscard]] constexpr auto is_fixnum(value const &v) -> bool {
-    return std::holds_alternative<value_fixnum>(v);
-}
-
 /// Returns the value of the constant named @p name, if it names one of the
 /// constants with no symbol of their own: MOST-POSITIVE-FIXNUM and
 /// MOST-NEGATIVE-FIXNUM, the ends of the range of a C++ `int`.
@@ -913,16 +919,6 @@ template <class Args>
         return value{value_fixnum{std::numeric_limits<int>::min()}};
     }
     return std::nullopt;
-}
-
-/// Returns true if @p v is a bignum.
-[[nodiscard]] constexpr auto is_bignum(value const &v) -> bool {
-    return std::holds_alternative<value_bignum>(v);
-}
-
-/// Returns true if @p v is an integer: a fixnum or a bignum.
-[[nodiscard]] constexpr auto is_integer(value const &v) -> bool {
-    return is_fixnum(v) || is_bignum(v);
 }
 
 /// Returns the half of a cons cell @p half selects, `nil` for `nil`, and a
@@ -1625,14 +1621,13 @@ struct integer_division {
 
 /// Divides @p number by @p divisor exactly, as `/` does for integers.
 ///
-/// A quotient that is not an integer is a ratio, which `cl` does not have
-/// yet, so it is diagnosed rather than rounded (DIV-0046). The caller has
-/// already found any zero divisor.
+/// A quotient that is not an integer is a ratio, which this fast path does
+/// not make, so it is an error here, and the caller computes the quotient
+/// again with rationals. The caller has already found any zero divisor.
 [[nodiscard]] constexpr auto divide_exactly(int number, int divisor)
     -> foundation::result<int> {
     if (wide_integer{number} % divisor != 0) {
-        return foundation::parse_error{
-            {}, "the quotient is a ratio, and ratios are not implemented"};
+        return foundation::parse_error{{}, "the quotient is a ratio"};
     }
     return checked_fixnum(wide_integer{number} / wide_integer{divisor});
 }
@@ -1782,56 +1777,6 @@ template <class Args>
 // 1ff49ac6-fc5b-4c9b-89db-bc86919ce612 end
 
 // d9f29b5e-fcb0-4f9a-8071-dee5f907d22f
-/// Returns the integer @p v holds, to compute with.
-/// @pre is_integer(v), and a bignum names one of @p store's
-template <class Heap>
-[[nodiscard]] constexpr auto integer_of(value const &v, Heap const &store)
-    -> bignum {
-    if (auto const *small = std::get_if<value_fixnum>(&v)) {
-        return bignum{small->value};
-    }
-    auto const ref = std::get<value_bignum>(v).ref;
-    return bignum::from_digits(ref.negative(), store.bignum_digits(ref));
-}
-
-/// Returns the integer @p n as a value: a fixnum if it is in the fixnum
-/// range, and otherwise a bignum in @p store, or a diagnosed full digit
-/// pool.
-template <class Heap>
-[[nodiscard]] constexpr auto integer_value(bignum const &n, Heap &store)
-    -> foundation::result<value> {
-    if (auto const small = n.to_fixnum()) {
-        return value{value_fixnum{*small}};
-    }
-    return store.make_bignum(n.negative(), n.magnitude());
-}
-
-/// Divides @p number by @p divisor exactly, as `/` does for integers, or
-/// diagnoses a quotient that is a ratio (DIV-0046).
-/// @pre !divisor.is_zero()
-[[nodiscard]] constexpr auto exact_quotient(bignum const &number,
-                                            bignum const &divisor)
-    -> foundation::result<bignum> {
-    auto [quotient, remainder] = truncate_divide(number, divisor);
-    if (!remainder.is_zero()) {
-        return foundation::parse_error{
-            {}, "the quotient is a ratio, and ratios are not implemented"};
-    }
-    return std::move(quotient);
-}
-
-/// The quotient of `/` of @p numbers, or a diagnosed ratio.
-/// @pre no divisor is zero
-template <class Numbers>
-[[nodiscard]] constexpr auto exact_quotients(Numbers const &numbers)
-    -> foundation::result<bignum> {
-    if (std::ranges::size(numbers) == 1) {
-        return exact_quotient(bignum{1}, numbers.front());
-    }
-    return foundation::fold_left_short(numbers | std::views::drop(1),
-                                       numbers.front(), exact_quotient);
-}
-
 /// Divides @p number by @p divisor, rounding the quotient as @p how says,
 /// as @ref divide_rounding does for fixnums and by the same adjustments.
 [[nodiscard]] constexpr auto divide_rounding_integer(rounding how,
@@ -1864,6 +1809,137 @@ template <class Numbers>
         }
     }
     return std::pair{std::move(quotient), std::move(remainder)};
+}
+
+/// Divides @p number by @p divisor, rounding the quotient as @p how says, and
+/// returns the quotient, an integer, and the remainder, a rational.
+///
+/// The quotient is that of the integers the two rationals' cross products
+/// are, rounded as @ref divide_rounding_integer rounds, and the remainder
+/// is what is left of @p number: number - quotient * divisor.
+/// @pre !divisor.is_zero()
+[[nodiscard]] constexpr auto divide_rounding_rational(rounding how,
+                                                      rational const &number,
+                                                      rational const &divisor)
+    -> std::pair<bignum, rational> {
+    auto quotient =
+        divide_rounding_integer(how, number.numerator() * divisor.denominator(),
+                                number.denominator() * divisor.numerator())
+            .value()
+            .first;
+    auto remainder = number - rational{quotient} * divisor;
+    return {std::move(quotient), std::move(remainder)};
+}
+
+/// Applies an arithmetic, comparison or predicate operation to @p args,
+/// which are all rationals, at least one of them a ratio or the operation
+/// `/`, computing with @ref rational.
+///
+/// A result whose denominator is one is an integer, and any other is a
+/// ratio in @p store. EVENP and ODDP are not here: they take integers, and
+/// the caller has turned a ratio away.
+template <class Args, class Heap>
+[[nodiscard]] constexpr auto apply_rational(builtin_op op, Args const &args,
+                                            Heap &store, standard_symbols known)
+    -> outcome {
+    auto const numbers = args | std::views::transform([&store](value const &v) {
+                             return rational_of(v, store);
+                         }) |
+                         std::ranges::to<std::vector>();
+    auto const ordered = [&numbers](auto violation) {
+        return std::ranges::adjacent_find(numbers, violation) ==
+               std::ranges::end(numbers);
+    };
+    auto const truth = [known](bool holds) {
+        return outcome{boolean_value(holds, known)};
+    };
+    auto const answer = [&store](rational const &r) {
+        return to_outcome(rational_value(r, store));
+    };
+    rational const one{bignum{1}};
+    if (auto const how = rounding_of(op)) {
+        if (divides_by_zero(op, args)) {
+            return foundation::parse_error{{}, "division by zero"};
+        }
+        auto const [quotient, remainder] = divide_rounding_rational(
+            *how, numbers.front(), numbers.size() > 1 ? numbers[1] : one);
+        auto const kept = rational_value(remainder, store);
+        if (op == builtin_op::mod || op == builtin_op::rem ||
+            !kept.has_value()) {
+            return to_outcome(kept);
+        }
+        auto const rounded = integer_value(quotient, store);
+        if (!rounded.has_value()) {
+            return outcome{rounded.error()};
+        }
+        std::array const both{rounded.value(), kept.value()};
+        multiple_values::list all;
+        all.append_range(both);
+        return outcome{multiple_values{all, nil_value(known)}};
+    }
+    // Only + and * take no arguments; every other operation has a first.
+    if (op == builtin_op::add) {
+        return answer(
+            std::ranges::fold_left(numbers, rational{}, std::plus<>{}));
+    }
+    if (op == builtin_op::multiply) {
+        return answer(
+            std::ranges::fold_left(numbers, one, std::multiplies<>{}));
+    }
+    auto const &first = numbers.front();
+    switch (op) {
+    case builtin_op::subtract:
+        if (numbers.size() == 1) {
+            return answer(-first);
+        }
+        return answer(std::ranges::fold_left(numbers | std::views::drop(1),
+                                             first, std::minus<>{}));
+    case builtin_op::divide:
+        if (divides_by_zero(op, args)) {
+            return foundation::parse_error{{}, "division by zero"};
+        }
+        if (numbers.size() == 1) {
+            return answer(one / first);
+        }
+        return answer(std::ranges::fold_left(numbers | std::views::drop(1),
+                                             first, std::divides<>{}));
+    case builtin_op::one_plus:
+        return answer(first + one);
+    case builtin_op::one_minus:
+        return answer(first - one);
+    case builtin_op::abs:
+        return answer(first.negative() ? -first : first);
+    case builtin_op::min:
+        return answer(std::ranges::min(numbers));
+    case builtin_op::max:
+        return answer(std::ranges::max(numbers));
+    case builtin_op::zerop:
+        return truth(first.is_zero());
+    case builtin_op::plusp:
+        return truth(!first.is_zero() && !first.negative());
+    case builtin_op::minusp:
+        return truth(first.negative());
+    case builtin_op::numeric_equal:
+        return truth(ordered(std::ranges::not_equal_to{}));
+    case builtin_op::less:
+        return truth(ordered(std::ranges::greater_equal{}));
+    case builtin_op::greater:
+        return truth(ordered(std::ranges::less_equal{}));
+    case builtin_op::less_equal:
+        return truth(ordered(std::ranges::greater{}));
+    case builtin_op::greater_equal:
+        return truth(ordered(std::ranges::less{}));
+    case builtin_op::not_equal:
+        return truth(std::ranges::none_of(
+            std::views::enumerate(numbers), [&numbers](auto const &indexed) {
+                auto const &[position, n] = indexed;
+                return std::ranges::contains(
+                    numbers | std::views::drop(position + 1), n);
+            }));
+    default:
+        break;
+    }
+    return foundation::parse_error{{}, "not a numeric operation"};
 }
 
 /// Applies an arithmetic, comparison or predicate operation to @p args,
@@ -1929,10 +2005,10 @@ template <class Args, class Heap>
         return answer(std::ranges::fold_left(numbers | std::views::drop(1),
                                              first, std::minus<>{}));
     case builtin_op::divide:
-        if (divides_by_zero(op, args)) {
-            return foundation::parse_error{{}, "division by zero"};
-        }
-        return answer(exact_quotients(numbers));
+        // A quotient of integers is a rational, so `/` is computed with
+        // rationals, and its answer is an integer when the division is
+        // exact.
+        return apply_rational(op, args, store, known);
     case builtin_op::one_plus:
         return answer(first + bignum{1});
     case builtin_op::one_minus:
@@ -1976,22 +2052,63 @@ template <class Args, class Heap>
     return foundation::parse_error{{}, "not a numeric operation"};
 }
 
+/// Returns the test each argument of @p op must pass: being an integer for
+/// EVENP and ODDP, and a rational for every other numeric function that
+/// takes numbers. Every number `cl` has is a rational, so a rational is
+/// also what a function that takes a real or a number needs.
+[[nodiscard]] constexpr auto numeric_argument_test(builtin_op op)
+    -> bool (*)(value const &) {
+    if (op == builtin_op::evenp || op == builtin_op::oddp) {
+        return is_integer;
+    }
+    return is_rational;
+}
+
 /// Applies an arithmetic, comparison or predicate operation on numbers to
 /// @p args.
 ///
-/// NUMBERP and INTEGERP take any object. Every other one needs its arguments
-/// to be numbers, so the check is made once here. Fixnum arguments take the
-/// fast path, @ref apply_fixnum, and whatever it cannot answer, such as a
-/// result outside the fixnum range, is answered by @ref apply_integer.
+/// NUMBERP, INTEGERP and RATIONALP take any object. Every other one needs
+/// its arguments to be numbers of a kind, so the check is made once here.
+/// Fixnum arguments take the fast path, @ref apply_fixnum, and whatever it
+/// cannot answer, such as a result outside the fixnum range, is answered by
+/// @ref apply_integer. Arguments with a ratio among them are answered by
+/// @ref apply_rational.
 template <class Args, class Heap>
 [[nodiscard]] constexpr auto apply_numeric(builtin_op op, Args const &args,
                                            Heap &store, standard_symbols known)
     -> outcome {
-    if (op == builtin_op::numberp || op == builtin_op::integerp) {
+    switch (op) {
+    case builtin_op::numberp:
+    case builtin_op::rationalp:
+        return outcome{boolean_value(is_rational(args[0]), known)};
+    case builtin_op::integerp:
         return outcome{boolean_value(is_integer(args[0]), known)};
+    default:
+        break;
     }
-    if (!std::ranges::all_of(args, is_integer)) {
+    if (!std::ranges::all_of(args, numeric_argument_test(op))) {
         return foundation::parse_error{{}, "argument must be a number"};
+    }
+    switch (op) {
+    case builtin_op::numerator:
+        if (auto const *ratio = std::get_if<value_ratio>(&args[0])) {
+            return outcome{store.ratio_parts(*ratio).car};
+        }
+        return outcome{args[0]};
+    case builtin_op::denominator:
+        if (auto const *ratio = std::get_if<value_ratio>(&args[0])) {
+            return outcome{store.ratio_parts(*ratio).cdr};
+        }
+        return outcome{value{value_fixnum{1}}};
+    case builtin_op::rational:
+    case builtin_op::rationalize:
+        // Every real `cl` has is rational, so each is its own rational.
+        return outcome{args[0]};
+    default:
+        break;
+    }
+    if (std::ranges::any_of(args, is_ratio)) {
+        return apply_rational(op, args, store, known);
     }
     if (std::ranges::all_of(args, is_fixnum)) {
         auto fast = apply_fixnum(op, args, known);
@@ -2433,12 +2550,12 @@ template <class Heap, class Args>
 // 1f9a4b57-2c1d-4a75-9a17-6b8b4b0f2a63 end
 
 // 68f38180-f921-478c-8a50-bf9277209c72
-/// The numeric type names TYPEP answers. Every number `cl` has is an
-/// integer, so NUMBER, REAL, RATIONAL and INTEGER each hold of exactly the
-/// integers, and FIXNUM and BIGNUM divide them; the later numeric steps add
-/// the types that tell the rest apart.
-inline constexpr std::array<std::string_view, 6> numeric_type_names{
-    "NUMBER", "REAL", "RATIONAL", "INTEGER", "FIXNUM", "BIGNUM"};
+/// The numeric type names TYPEP answers. Every number `cl` has is a
+/// rational, so NUMBER, REAL and RATIONAL each hold of exactly the
+/// rationals, which INTEGER and RATIO divide, and FIXNUM and BIGNUM divide
+/// the integers; the float steps add the types that tell the rest apart.
+inline constexpr std::array<std::string_view, 7> numeric_type_names{
+    "NUMBER", "REAL", "RATIONAL", "INTEGER", "FIXNUM", "BIGNUM", "RATIO"};
 
 /// TYPEP for a type specifier that is one of @ref numeric_type_names, or
 /// nothing if @p specifier is not one of them.
@@ -2458,7 +2575,13 @@ template <class Symbols>
     if (names_standard(specifier, "BIGNUM", symbols)) {
         return detail::is_bignum(object);
     }
-    return detail::is_integer(object);
+    if (names_standard(specifier, "RATIO", symbols)) {
+        return detail::is_ratio(object);
+    }
+    if (names_standard(specifier, "INTEGER", symbols)) {
+        return detail::is_integer(object);
+    }
+    return detail::is_rational(object);
 }
 
 /// Returns the type a numeric function's arguments must have: an integer for
@@ -2470,6 +2593,11 @@ template <class Symbols>
     case builtin_op::evenp:
     case builtin_op::oddp:
         return "INTEGER";
+    case builtin_op::numerator:
+    case builtin_op::denominator:
+        return "RATIONAL";
+    case builtin_op::rational:
+    case builtin_op::rationalize:
     case builtin_op::less:
     case builtin_op::greater:
     case builtin_op::less_equal:
@@ -2485,36 +2613,24 @@ template <class Symbols>
 }
 
 /// Returns the condition type a numeric function signals when it fails on
-/// numbers, if @p op is one: `division-by-zero` for a zero divisor, and
-/// `arithmetic-error` for a quotient that is a ratio, which `cl` cannot
-/// represent yet. Any other failure on integers is the digit pool filling
-/// up, a capacity failure like a full heap, and stays a plain error.
+/// numbers, if @p op is one: `division-by-zero` for a zero divisor. Any
+/// other failure on rationals is the digit pool or the heap filling up, a
+/// capacity failure, and stays a plain error.
 ///
 /// Like @ref argument_type_failure, this reads the arguments again rather
 /// than the diagnostic. The machine asks it only after a type failure has
 /// been ruled out, so every argument is a number.
-template <class Args, class Heap>
-[[nodiscard]] constexpr auto arithmetic_failure(builtin_op op, Args const &args,
-                                                Heap const &store)
+template <class Args>
+[[nodiscard]] constexpr auto arithmetic_failure(builtin_op op, Args const &args)
     -> std::optional<condition_type> {
-    if (!is_numeric(op) || !std::ranges::all_of(args, detail::is_integer)) {
+    if (!is_numeric(op) || !std::ranges::all_of(args, detail::is_rational)) {
         return std::nullopt;
     }
     bool const divides = op == builtin_op::divide || rounding_of(op);
     if (divides && detail::divides_by_zero(op, args)) {
         return condition_type::division_by_zero;
     }
-    if (op != builtin_op::divide) {
-        return std::nullopt;
-    }
-    auto const numbers = args | std::views::transform([&store](value const &v) {
-                             return detail::integer_of(v, store);
-                         }) |
-                         std::ranges::to<std::vector>();
-    if (detail::exact_quotients(numbers).has_value()) {
-        return std::nullopt;
-    }
-    return condition_type::arithmetic_error;
+    return std::nullopt;
 }
 // 68f38180-f921-478c-8a50-bf9277209c72 end
 
@@ -2549,7 +2665,8 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
                             condition_types[static_cast<int>(owner)].name};
     }
     if (is_numeric(op)) {
-        auto const bad = std::ranges::find_if_not(args, detail::is_integer);
+        auto const bad =
+            std::ranges::find_if_not(args, detail::numeric_argument_test(op));
         if (bad == std::ranges::end(args)) {
             return std::nullopt;
         }

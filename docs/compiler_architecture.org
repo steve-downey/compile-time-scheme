@@ -995,7 +995,8 @@ The four roundings make the same adjustments to C++'s truncation as the fixnum c
 
 #+transclude: [[file:../src/smd/cl/eval/builtin.hpp::d9f29b5e-fcb0-4f9a-8071-dee5f907d22f]] :lines 2- :src cpp :end "d9f29b5e-fcb0-4f9a-8071-dee5f907d22f end"
 
-A failure on integers is a =division-by-zero= for a zero divisor, an =arithmetic-error= for a ratio, and otherwise the digit pool filling up, which stays a plain error.
+A failure on integers is a =division-by-zero= for a zero divisor, and otherwise the digit pool filling up, which stays a plain error.
+Until the ratio step, a quotient that was not an integer signalled an =arithmetic-error=; it is now a ratio.
 TYPEP answers BIGNUM, and FIXNUM holds of the fixnums only.
 MOST-POSITIVE-FIXNUM and MOST-NEGATIVE-FIXNUM are 2147483647 and -2147483648.
 The machine supplies them when a variable of either name has no binding and no global value, rather than installing them at startup: two more special variables with values made every compile-time test of the machine need about two and a half times the memory, for a reason in GCC's constant evaluator not yet found.
@@ -1003,12 +1004,72 @@ The machine supplies them when a variable of either name has no binding and no g
 *** Literals
 
 The reader already kept integer syntax outside the fixnum range as a tower datum, its spelling and its radix.
-The elaborator now lowers it to a =core_bignum= leaf that carries the spelling, and the machine reads the digits when it evaluates the leaf, so the core needs no integer type of its own.
+The elaborator now lowers it to a =core_rational= leaf, named =core_bignum= until the ratio step, that carries the spelling, and the machine reads the digits when it evaluates the leaf, so the core needs no integer type of its own.
 The leaf keeps its length in a =short= and its radix in a byte, so it is no larger than a string literal's leaf, and no core node grew.
 A macro's argument that is a bignum literal reaches it as a bignum, and a bignum in an expansion goes back to source as its decimal spelling.
 
 Measured one compile at a time with GCC 16 in Debug, the twelve bignum corpus slices peak at 3.5 GB, the bignum unit test at 2.0 GB, and the machine test at 4.0 GB (3.6 GB under Asan).
 The four driver test files peak at 2.8, 5.1, 5.7 and 4.0 GB, so the worst pair the shared job pool of two can run together is about 10.7 GB.
+
+** Ratios
+:PROPERTIES:
+:CUSTOM_ID: 77824180-9315-42e5-b195-a1f9fef12c75
+:END:
+
+The third numeric step adds ratios, as the numeric policy above describes them.
+A ratio is a rational that is not an integer, always in lowest terms with a positive denominator, so a rational has one representation: an integer if its denominator would be one, and a ratio otherwise.
+
+*** Computing with rationals
+
+While it is computed, a rational is a =rational=: a numerator and a denominator, each a =bignum=.
+Every result is made by one function, which divides both parts by their greatest common divisor and moves the sign to the numerator, so a =rational= is always in lowest terms.
+Addition, subtraction, multiplication and division are the school formulas, and comparison cross-multiplies, which keeps the order because the denominators are positive.
+
+The greatest common divisor is Euclid's algorithm, one remainder per step, driven by the trampoline as every unbounded iteration here is.
+A remainder is at most half the dividend of two steps before, so there are at most about twice as many steps as bits.
+Once both operands fit in 64 bits, the step finishes in machine arithmetic with =std::gcd=, so ratios of fixnums, and the products of two fixnums that their arithmetic forms, never reach the bignum division.
+
+#+transclude: [[file:../src/smd/cl/eval/rational.hpp::533f28cf-8855-4d64-b5ff-25ed669800cc]] :lines 2- :src cpp :end "533f28cf-8855-4d64-b5ff-25ed669800cc end"
+
+*** Where a ratio lives
+
+A ratio value is a handle to a cons cell of the heap whose car is the numerator and whose cdr is the denominator, as a condition is a handle to the cell that holds its slots.
+Each part is an integer value, a fixnum or a bignum, so a ratio of bignums keeps its digits in the digit pool.
+No program can reach the cell as a cons, so nothing can change a ratio.
+
+The heap interns ratios, as it interns bignums.
+It keeps a list of the cells that hold ratios, and gives a ratio the cell that already holds its parts, making a new one only if none does.
+Integers have one representation each, so two ratios with one value have equal parts, and every ratio with one value has one handle.
+Comparing handles then compares values, so EQL, EQUAL, and every function that compares with EQL needed no change, as for bignums.
+The list's capacity is =limits::ratios=, 32 by default, and a full list is a capacity failure, as a full heap is (DIV-0047).
+
+#+transclude: [[file:../src/smd/cl/eval/heap.hpp::45139e57-0d96-4334-b48d-167721ac2c9c]] :lines 2- :src cpp :end "45139e57-0d96-4334-b48d-167721ac2c9c end"
+
+*** Arithmetic
+
+When any argument is a ratio, a numeric function computes with =rational= throughout, and a result whose denominator is one becomes an integer value.
+When every argument is an integer, the fixnum and bignum paths of the earlier steps run as before; only =/= changed, which now computes with rationals, so a quotient that is not an integer is a ratio.
+The fixnum path still answers an exact quotient without allocating.
+
+FLOOR, CEILING, TRUNCATE and ROUND of rationals divide the cross products, the numerator of each by the denominator of the other, with the integer division of the bignum step, so they round as integers do.
+The quotient is an integer, and the remainder is what is left of the number: the number less the quotient times the divisor, a rational.
+MOD and REM are those remainders.
+
+NUMERATOR and DENOMINATOR read a ratio's cell; of an integer they are the integer and 1.
+RATIONALP holds of integers and ratios, and RATIONAL and RATIONALIZE return their argument, since every real =cl= has is rational.
+TYPEP answers RATIO, and NUMBER, REAL and RATIONAL now hold of ratios too.
+EVENP and ODDP of a ratio signal a =type-error= whose expected type is INTEGER, and NUMERATOR and DENOMINATOR of a non-rational one whose expected type is RATIONAL.
+
+*** Literals
+
+The reader already kept ratio syntax as a tower datum, its spelling and its radix.
+The elaborator lowers it to the same leaf as a bignum literal, renamed =core_rational=, and the machine reads either kind of spelling into a =rational= when it evaluates the leaf.
+A ratio in a macro's arguments reaches the macro as a ratio, and one in an expansion goes back to source as its decimal spelling, numerator, =/=, denominator.
+
+There are now 209 builtins, whose names take 1,724 characters, in symbol tables of 256 entries and 2,048 characters, which do not grow.
+
+Measured one compile at a time with GCC 16 in Debug, the thirteen ratio corpus slices peak at 2.8 GB, the rational unit test at 0.4 GB, and the machine test at 4.1 GB.
+The four driver test files peak at 2.9, 5.1, 5.7 and 4.0 GB, as before, so the worst pair the shared job pool of two can run together is still about 10.8 GB.
 
 ** The interned symbol table survives into the runtime program
 

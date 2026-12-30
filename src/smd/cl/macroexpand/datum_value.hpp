@@ -5,6 +5,7 @@
 
 #include <smd/cl/eval/bignum.hpp>
 #include <smd/cl/eval/heap.hpp>
+#include <smd/cl/eval/rational.hpp>
 #include <smd/cl/eval/value.hpp>
 #include <smd/cl/foundation/fold_left_short.hpp>
 #include <smd/cl/foundation/parse_error.hpp>
@@ -126,15 +127,16 @@ constexpr auto smd::cl::macroexpand::to_value(Tree const &tree, Heap &store,
         if (auto const *text = std::get_if<reader::datum_string>(&leaf))
             return store.make_string(text->view());
         if (auto const *tower = std::get_if<reader::datum_tower>(&leaf);
-            tower != nullptr && tower->kind == reader::tower_kind::bignum) {
-            // The reader found an integer outside the fixnum range, so it
-            // reads, and it is a bignum.
-            auto const n =
-                eval::bignum::parse(tower->spelling.view(), tower->radix);
-            if (!n) {
-                return foundation::parse_error{{}, "malformed integer literal"};
+            tower != nullptr && tower->kind != reader::tower_kind::floating) {
+            // The reader found an integer outside the fixnum range or a
+            // ratio, so it reads, unless its denominator is zero.
+            auto const r =
+                eval::rational::parse(tower->spelling.view(), tower->radix);
+            if (!r) {
+                return foundation::parse_error{{},
+                                               "malformed rational literal"};
             }
-            return store.make_bignum(n->negative(), n->magnitude());
+            return eval::detail::rational_value(*r, store);
         }
         return foundation::parse_error{
             {}, "numeric literal is not yet executable data"};
@@ -255,19 +257,25 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
             auto const &v = task.object;
             if (auto const *n = std::get_if<eval::value_fixnum>(&v))
                 return emit(st, leaf(reader::datum_fixnum{n->value}));
-            if (auto const *big = std::get_if<eval::value_bignum>(&v)) {
-                // A bignum goes back to source as the reader keeps one: its
-                // decimal spelling.
-                auto const spelling =
-                    eval::bignum::from_digits(big->ref.negative(),
-                                              store.bignum_digits(big->ref))
-                        .decimal();
+            if (eval::detail::is_bignum(v) || eval::detail::is_ratio(v)) {
+                // A bignum or a ratio goes back to source as the reader
+                // keeps one: its decimal spelling.
+                auto const r = eval::detail::rational_of(v, store);
+                auto spelling = r.numerator().decimal();
+                if (!r.is_integer()) {
+                    spelling += '/';
+                    spelling += r.denominator().decimal();
+                }
                 if (std::ssize(spelling) > reader::max_token_chars) {
                     st.failure = foundation::parse_error{
-                        {}, "macro expansion integer too long"};
+                        {}, "macro expansion number too long"};
                     return foundation::step_status::done;
                 }
-                reader::datum_tower tower{reader::tower_kind::bignum, 10, {}};
+                reader::datum_tower tower{eval::detail::is_ratio(v)
+                                              ? reader::tower_kind::ratio
+                                              : reader::tower_kind::bignum,
+                                          10,
+                                          {}};
                 std::ranges::copy(spelling, tower.spelling.storage.begin());
                 tower.spelling.length = static_cast<int>(spelling.size());
                 return emit(st, leaf(tower));

@@ -16,6 +16,7 @@ target_sources(
                 heap.hpp
                 machine.hpp
                 outcome.hpp
+                rational.hpp
                 text.hpp
                 value.hpp
 )
@@ -35,6 +36,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
             heap.test.cpp
             machine.test.cpp
             outcome.test.cpp
+            rational.test.cpp
             text.test.cpp
             value.test.cpp
     )

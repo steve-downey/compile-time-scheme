@@ -41,6 +41,7 @@ struct limits {
     int string_chars = 512; ///< Characters across all string objects.
     int closures = 32;      ///< Closures.
     int digits = 128;       ///< Digits across all bignums, 32 bits each.
+    int ratios = 32;        ///< Distinct ratios.
     int frames = 256;       ///< Continuation frames: the recursion depth.
     int call_args = 64;     ///< Arguments to any one call.
     int steps = 200000;     ///< Machine steps before the budget is spent.
@@ -458,8 +459,8 @@ template <limits Limits, class CoreTree, class SymbolTable>
 class machine {
   public:
     /// This machine's object storage.
-    using heap_type =
-        heap<Limits.cells, Limits.string_chars, Limits.closures, Limits.digits>;
+    using heap_type = heap<Limits.cells, Limits.string_chars, Limits.closures,
+                           Limits.digits, Limits.ratios>;
 
     /// Evaluates trees of @p program, resolving names in @p symbols.
     constexpr machine(CoreTree const &program, SymbolTable &symbols,
@@ -920,14 +921,16 @@ struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
         return to_outcome(self->store_.make_string(leaf.view()));
     }
 
-    constexpr auto operator()(core::core_bignum const &leaf) const -> outcome {
+    constexpr auto operator()(core::core_rational const &leaf) const
+        -> outcome {
         // The reader classified the spelling as an integer outside the
-        // fixnum range, so it reads, and is not a fixnum.
-        auto const n = bignum::parse(leaf.view(), leaf.radix);
-        if (!n) {
-            return foundation::parse_error{{}, "malformed integer literal"};
+        // fixnum range or as a ratio, so it reads, unless its denominator
+        // is zero.
+        auto const r = rational::parse(leaf.view(), leaf.radix);
+        if (!r) {
+            return foundation::parse_error{{}, "malformed rational literal"};
         }
-        return to_outcome(detail::integer_value(*n, self->store_));
+        return to_outcome(detail::rational_value(*r, self->store_));
     }
 
     constexpr auto operator()(core::core_variable leaf) const -> outcome {
@@ -1770,7 +1773,7 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
                                   applied.as_error().message);
                 return;
             }
-            if (auto const type = arithmetic_failure(*op, args, store_)) {
+            if (auto const type = arithmetic_failure(*op, args)) {
                 signal_arithmetic_error(*type, *op, args,
                                         applied.as_error().message);
                 return;

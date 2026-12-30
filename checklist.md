@@ -183,4 +183,5 @@ The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-pla
 - [ ] destructive-sequences: FILL, REPLACE, NSTRING-UPCASE, in-place SORT of strings and vectors, PUSHNEW — implemented; post and pin pending
 - [ ] numeric-policy: integer arithmetic and the shared numeric policy — implemented; post and pin pending
 - [ ] bignums: integers of any size — implemented; post and pin pending
-- [ ] ratios: ratios in lowest terms, and `/` that gives them — briefed in `step-brief-language.md`, not dispatched
+- [ ] ratios: ratios in lowest terms, and `/` that gives them — implemented; post and pin pending
+- [ ] integer-functions: GCD, LCM, ISQRT, EXPT, SIGNUM, the bit functions and the radix printer — briefed in `step-brief-language.md`, not dispatched

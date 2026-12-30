@@ -333,3 +333,11 @@ TEST_CASE("CorpusTest - Bignums") {
         CHECK(satisfies(c));
     });
 }
+
+TEST_CASE("CorpusTest - Ratios") {
+    std::ranges::for_each(smd::cl::conformance::ratios, [](auto const &c) {
+        INFO(c.name);
+        INFO(c.source);
+        CHECK(satisfies(c));
+    });
+}
