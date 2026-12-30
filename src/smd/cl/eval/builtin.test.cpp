@@ -13,6 +13,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <ranges>
 #include <string_view>
 #include <variant>
@@ -21,6 +22,7 @@ using smd::cl::eval::apply_builtin;
 using smd::cl::eval::builtin_entry;
 using smd::cl::eval::builtin_op;
 using smd::cl::eval::builtins;
+using smd::cl::eval::condition_type;
 using smd::cl::eval::function_binding;
 using smd::cl::eval::heap;
 using smd::cl::eval::install_builtins;
@@ -217,6 +219,160 @@ constexpr auto arithmetic_on_a_non_number_is_diagnosed() -> bool {
            fails(builtin_op::less, {nil()});
 }
 
+constexpr int largest = std::numeric_limits<int>::max();
+constexpr int smallest = std::numeric_limits<int>::min();
+
+// A result outside the fixnum range is diagnosed, never wrapped and never
+// undefined; this is a constant evaluation, where an overflow in `int` would
+// fail to compile. Each partial result is checked, so a sum that leaves the
+// range and comes back is diagnosed too (DIV-0046).
+constexpr auto overflow_is_diagnosed() -> bool {
+    return yields(builtin_op::add, {number(largest - 1), number(1)},
+                  number(largest)) &&
+           yields(builtin_op::subtract, {number(smallest + 1), number(1)},
+                  number(smallest)) &&
+           fails(builtin_op::add, {number(largest), number(1)}) &&
+           fails(builtin_op::add, {number(largest), number(1), number(-1)}) &&
+           fails(builtin_op::subtract, {number(smallest), number(1)}) &&
+           fails(builtin_op::subtract, {number(smallest)}) &&
+           fails(builtin_op::multiply, {number(65536), number(65536)}) &&
+           fails(builtin_op::one_plus, {number(largest)}) &&
+           fails(builtin_op::one_minus, {number(smallest)}) &&
+           fails(builtin_op::abs, {number(smallest)}) &&
+           fails(builtin_op::floor, {number(smallest), number(-1)}) &&
+           fails(builtin_op::divide, {number(smallest), number(-1)});
+}
+
+// The four roundings, checked against their definitions over a grid of
+// dividends and divisors of both signs. Every one satisfies
+// number = quotient * divisor + remainder. FLOOR's remainder is zero or has
+// the divisor's sign, CEILING's is zero or has the opposite sign, and
+// TRUNCATE's is zero or has the dividend's. ROUND's is at most half the
+// divisor, and exactly half only when the quotient is even.
+constexpr auto integer_division_rounds_four_ways() -> bool {
+    using smd::cl::eval::rounding;
+    using smd::cl::eval::detail::divide_rounding;
+    using smd::cl::eval::detail::magnitude;
+    auto const sign = [](int n) { return (n > 0) - (n < 0); };
+    auto const holds = [&](auto const &triple) {
+        auto const [n, d, how_index] = triple;
+        if (d == 0) {
+            return !divide_rounding(static_cast<rounding>(how_index), n, d)
+                        .has_value();
+        }
+        auto const how = static_cast<rounding>(how_index);
+        auto const divided = divide_rounding(how, n, d);
+        if (!divided.has_value()) {
+            return false;
+        }
+        auto const [q, r] = divided.value();
+        bool const whole =
+            q * d + r == n && 2 * magnitude(r) <= 2 * magnitude(d);
+        switch (how) {
+        case rounding::floor:
+            return whole && (r == 0 || sign(r) == sign(d));
+        case rounding::ceiling:
+            return whole && (r == 0 || sign(r) == -sign(d));
+        case rounding::truncate:
+            return whole && (r == 0 || sign(r) == sign(n));
+        case rounding::round:
+            return whole && (2 * magnitude(r) < magnitude(d) ||
+                             (2 * magnitude(r) == magnitude(d) && q % 2 == 0));
+        }
+        return false;
+    };
+    return std::ranges::all_of(
+        std::views::cartesian_product(std::views::iota(-9, 10),
+                                      std::views::iota(-4, 5),
+                                      std::views::iota(0, 4)),
+        holds);
+}
+
+// MOD and REM are the remainders of FLOOR and TRUNCATE, and FLOOR returns
+// both values.
+constexpr auto division_returns_two_values() -> bool {
+    auto const floored = applied(builtin_op::floor, {number(-7), number(2)});
+    auto const both = floored.as_values().all();
+    return both.size() == 2 && both[0] == number(-4) && both[1] == number(1) &&
+           yields(builtin_op::mod, {number(-7), number(2)}, number(1)) &&
+           yields(builtin_op::rem, {number(-7), number(2)}, number(-1)) &&
+           yields(builtin_op::floor, {number(5)}, number(5)) &&
+           fails(builtin_op::mod, {number(1), number(0)});
+}
+
+// `/` of integers gives an integer when the division is exact. A ratio is
+// diagnosed, since there are no ratios yet; a zero divisor is diagnosed
+// wherever it falls, and before any ratio (DIV-0046).
+constexpr auto division_is_exact_or_diagnosed() -> bool {
+    return yields(builtin_op::divide, {number(12), number(4)}, number(3)) &&
+           yields(builtin_op::divide, {number(60), number(2), number(3)},
+                  number(10)) &&
+           yields(builtin_op::divide, {number(-1)}, number(-1)) &&
+           fails(builtin_op::divide, {number(1), number(2)}) &&
+           fails(builtin_op::divide, {number(2)}) &&
+           fails(builtin_op::divide, {number(0)}) &&
+           fails(builtin_op::divide, {number(0), number(0)}) &&
+           smd::cl::eval::arithmetic_failure(
+               builtin_op::divide,
+               args_of({number(1), number(2), number(0)})) ==
+               condition_type::division_by_zero;
+}
+
+// The machine signals a division-by-zero for a zero divisor and an
+// arithmetic-error for any other failure on numbers; a failure on a
+// non-number is a type error, not either of these.
+constexpr auto arithmetic_failures_are_classified() -> bool {
+    using smd::cl::eval::arithmetic_failure;
+    return arithmetic_failure(builtin_op::floor,
+                              args_of({number(1), number(0)})) ==
+               condition_type::division_by_zero &&
+           arithmetic_failure(builtin_op::divide, args_of({number(0)})) ==
+               condition_type::division_by_zero &&
+           arithmetic_failure(builtin_op::add,
+                              args_of({number(largest), number(1)})) ==
+               condition_type::arithmetic_error &&
+           arithmetic_failure(builtin_op::divide,
+                              args_of({number(1), number(2)})) ==
+               condition_type::arithmetic_error &&
+           !arithmetic_failure(builtin_op::add,
+                               args_of({number(1), truth()})) &&
+           !arithmetic_failure(builtin_op::car, args_of({number(1)}));
+}
+
+// /= compares every pair, not only adjacent ones; the others compare
+// adjacent pairs.
+constexpr auto comparisons_of_every_kind() -> bool {
+    return yields(builtin_op::not_equal, {number(1), number(2), number(1)},
+                  nil()) &&
+           yields(builtin_op::not_equal, {number(1), number(2), number(3)},
+                  truth()) &&
+           yields(builtin_op::less_equal, {number(1), number(1), number(2)},
+                  truth()) &&
+           yields(builtin_op::greater_equal, {number(1), number(2)}, nil()) &&
+           yields(builtin_op::min, {number(3), number(-1), number(2)},
+                  number(-1)) &&
+           yields(builtin_op::max, {number(3), number(-1), number(2)},
+                  number(3));
+}
+
+// NUMBERP and INTEGERP take any object; the other predicates take numbers,
+// and EVENP and ODDP take integers.
+constexpr auto numeric_predicates() -> bool {
+    return yields(builtin_op::numberp, {nil()}, nil()) &&
+           yields(builtin_op::integerp, {number(-3)}, truth()) &&
+           yields(builtin_op::zerop, {number(0)}, truth()) &&
+           yields(builtin_op::plusp, {number(0)}, nil()) &&
+           yields(builtin_op::minusp, {number(-1)}, truth()) &&
+           yields(builtin_op::evenp, {number(-4)}, truth()) &&
+           yields(builtin_op::oddp, {number(-3)}, truth()) &&
+           fails(builtin_op::zerop, {nil()}) &&
+           smd::cl::eval::numeric_argument_type(builtin_op::evenp) ==
+               "INTEGER" &&
+           smd::cl::eval::numeric_argument_type(builtin_op::less) == "REAL" &&
+           smd::cl::eval::numeric_argument_type(builtin_op::floor) == "REAL" &&
+           smd::cl::eval::numeric_argument_type(builtin_op::add) == "NUMBER";
+}
+
 // ------------------------------------------------------------------
 // Arity
 // ------------------------------------------------------------------
@@ -317,6 +473,13 @@ static_assert(n_ary_arithmetic_has_identities());
 static_assert(subtraction_negates_one_argument());
 static_assert(comparisons_are_n_ary());
 static_assert(arithmetic_on_a_non_number_is_diagnosed());
+static_assert(overflow_is_diagnosed());
+static_assert(integer_division_rounds_four_ways());
+static_assert(division_returns_two_values());
+static_assert(division_is_exact_or_diagnosed());
+static_assert(arithmetic_failures_are_classified());
+static_assert(comparisons_of_every_kind());
+static_assert(numeric_predicates());
 static_assert(wrong_arity_is_diagnosed());
 static_assert(installing_fills_function_slots());
 static_assert(every_builtin_is_installed());
@@ -350,6 +513,13 @@ TEST_CASE("BuiltinTest - Arithmetic") {
     CHECK(subtraction_negates_one_argument());
     CHECK(comparisons_are_n_ary());
     CHECK(arithmetic_on_a_non_number_is_diagnosed());
+    CHECK(overflow_is_diagnosed());
+    CHECK(integer_division_rounds_four_ways());
+    CHECK(division_returns_two_values());
+    CHECK(division_is_exact_or_diagnosed());
+    CHECK(arithmetic_failures_are_classified());
+    CHECK(comparisons_of_every_kind());
+    CHECK(numeric_predicates());
     CHECK(wrong_arity_is_diagnosed());
 }
 

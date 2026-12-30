@@ -87,6 +87,27 @@ constexpr auto warnings_are_not_errors() -> bool {
                       condition_type::cell_error);
 }
 
+// DIVISION-BY-ZERO is an ARITHMETIC-ERROR, which is an ERROR and not a
+// TYPE-ERROR, and the two slots belong to ARITHMETIC-ERROR.
+constexpr auto division_by_zero_is_an_arithmetic_error() -> bool {
+    using smd::cl::eval::condition_slot;
+    using smd::cl::eval::condition_slots;
+    auto const owner = [](condition_slot slot) {
+        return condition_slots[static_cast<int>(slot)].owner;
+    };
+    return is_subtype(condition_type::division_by_zero,
+                      condition_type::arithmetic_error) &&
+           is_subtype(condition_type::arithmetic_error,
+                      condition_type::error) &&
+           !is_subtype(condition_type::arithmetic_error,
+                       condition_type::type_error) &&
+           !is_subtype(condition_type::arithmetic_error,
+                       condition_type::division_by_zero) &&
+           owner(condition_slot::operation) ==
+               condition_type::arithmetic_error &&
+           owner(condition_slot::operands) == condition_type::arithmetic_error;
+}
+
 // ------------------------------------------------------------------
 // Names
 // ------------------------------------------------------------------
@@ -210,6 +231,7 @@ constexpr auto typep_follows_the_supertypes() -> bool {
 static_assert(the_table_is_in_enumeration_order());
 static_assert(supertypes_are_reflexive_and_closed());
 static_assert(warnings_are_not_errors());
+static_assert(division_by_zero_is_an_arithmetic_error());
 static_assert(only_the_interned_name_is_a_type());
 static_assert(make_condition_fills_slots());
 static_assert(make_condition_rejects_what_it_cannot_make());
@@ -223,6 +245,7 @@ TEST_CASE("ConditionTest - TypeTable") {
     CHECK(the_table_is_in_enumeration_order());
     CHECK(supertypes_are_reflexive_and_closed());
     CHECK(warnings_are_not_errors());
+    CHECK(division_by_zero_is_an_arithmetic_error());
 }
 
 TEST_CASE("ConditionTest - Names") {

@@ -81,7 +81,8 @@ Five classes:
 | DIV-0042 | characters are bytes with ASCII meaning, and strings do not change | `scope-decision` | 256 codes, only ASCII letters and digits; SETF of CHAR since 2026-12-25, and FILL, REPLACE and the N- case conversions since 2026-12-26; a literal is fresh each evaluation; strings are simple, and sequences since 2026-12-24; may be pinned |
 | DIV-0043 | vectors are simple, of one dimension, and do not change | `scope-decision` | SETF of SVREF and AREF since 2026-12-25, and FILL, REPLACE and in-place SORT and NREVERSE since 2026-12-26; no fill pointers, specialized or adjustable arrays; a literal is fresh each evaluation; reads walk a list; may be pinned |
 | DIV-0044 | SETF stores only into the built-in places, through functions a program can see | `scope-decision` | no setf functions, DEFSETF or macro places; no DEFINE-MODIFY-MACRO; store builtins are visible; malformed SETF fails at expansion; stores into literals allowed; may be pinned |
-| DIV-0045 | fixnum arithmetic outside `int` is undefined | `defect` | `+`, `-`, `*` overflow C++ `int` unchecked; wraps at run time, fails to compile in a constant evaluation; INCF and DECF inherit it; must not be pinned |
+| DIV-0045 | fixnum arithmetic outside `int` is undefined | `defect` | closed 2026-12-26: every integer result is computed wide and checked, and one outside the fixnum range signals an `arithmetic-error` (DIV-0046) |
+| DIV-0046 | integers stop at the fixnum range, and `/` gives no ratios | `scope-decision` | a result outside `int` signals `arithmetic-error`, as does a non-integer quotient; no MOST-POSITIVE-FIXNUM; integer syntax past the range is not evaluated; TYPEP knows five numeric names; GCD, EXPT, LOGAND and others absent; may be pinned |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.

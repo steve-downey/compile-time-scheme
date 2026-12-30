@@ -58,6 +58,28 @@ enum class builtin_op : unsigned char {
     numeric_equal,     ///< `(= number...)`
     less,              ///< `(< number...)`
     greater,           ///< `(> number...)`
+    not_equal,         ///< `(/= number...)`
+    less_equal,        ///< `(<= number...)`
+    greater_equal,     ///< `(>= number...)`
+    one_plus,          ///< `(1+ number)`
+    one_minus,         ///< `(1- number)`
+    abs,               ///< `(abs number)`
+    min,               ///< `(min real...)`
+    max,               ///< `(max real...)`
+    zerop,             ///< `(zerop number)`
+    plusp,             ///< `(plusp real)`
+    minusp,            ///< `(minusp real)`
+    evenp,             ///< `(evenp integer)`
+    oddp,              ///< `(oddp integer)`
+    numberp,           ///< `(numberp object)`
+    integerp,          ///< `(integerp object)`
+    floor,             ///< `(floor number [divisor])`; FLOOR to ROUND adjacent.
+    ceiling,           ///< `(ceiling number [divisor])`
+    truncate,          ///< `(truncate number [divisor])`
+    round,             ///< `(round number [divisor])`
+    mod,               ///< `(mod number divisor)`, the remainder of FLOOR.
+    rem,               ///< `(rem number divisor)`, the remainder of TRUNCATE.
+    divide,            ///< `(/ number...)`; the last numeric function.
     funcall,           ///< Invoked by the machine, without C++ recursion.
     apply,             ///< Spreads a proper list and schedules another call.
     values,            ///< `(values object...)`: returns each argument.
@@ -73,6 +95,8 @@ enum class builtin_op : unsigned char {
     datum,             ///< `(type-error-datum condition)`
     expected_type,     ///< `(type-error-expected-type condition)`
     name,              ///< `(cell-error-name condition)`
+    operation,         ///< `(arithmetic-error-operation condition)`
+    operands,          ///< `(arithmetic-error-operands condition)`
     restart_bind,      ///< Runs a thunk with a restart cluster established.
     compute_restarts,  ///< `(compute-restarts [condition])`
     find_restart,      ///< `(find-restart identifier [condition])`
@@ -241,7 +265,36 @@ enum class builtin_op : unsigned char {
            static_cast<int>(op) <= static_cast<int>(builtin_op::adjoin);
 }
 
-/// Returns the slot a condition reader reads, if @p op is one.
+/// Returns true if @p op is one of the numeric functions, `+` through `/`,
+/// which take numbers and are applied by one function.
+[[nodiscard]] constexpr auto is_numeric(builtin_op op) -> bool {
+    return static_cast<int>(op) >= static_cast<int>(builtin_op::add) &&
+           static_cast<int>(op) <= static_cast<int>(builtin_op::divide);
+}
+
+/// How an integer division rounds its quotient: toward negative infinity,
+/// toward positive infinity, toward zero, or to the nearest integer with
+/// ties to even. The order is that of FLOOR, CEILING, TRUNCATE and ROUND.
+enum class rounding : unsigned char { floor, ceiling, truncate, round };
+
+/// Returns how @p op rounds, if it is FLOOR, CEILING, TRUNCATE or ROUND, or
+/// MOD or REM, the remainders of FLOOR and TRUNCATE.
+[[nodiscard]] constexpr auto rounding_of(builtin_op op)
+    -> std::optional<rounding> {
+    if (op == builtin_op::mod) {
+        return rounding::floor;
+    }
+    if (op == builtin_op::rem) {
+        return rounding::truncate;
+    }
+    int const offset =
+        static_cast<int>(op) - static_cast<int>(builtin_op::floor);
+    if (offset < 0 || offset >= 4) {
+        return std::nullopt;
+    }
+    return static_cast<rounding>(offset);
+}
+
 /// Returns the comparison @p op makes and whether it ignores case, if it is
 /// one of CHAR= through CHAR-NOT-LESSP.
 [[nodiscard]] constexpr auto char_order_of(builtin_op op)
@@ -329,6 +382,7 @@ enum class builtin_op : unsigned char {
            op == builtin_op::search || op == builtin_op::mismatch;
 }
 
+/// Returns the slot a condition reader reads, if @p op is one.
 [[nodiscard]] constexpr auto slot_read_by(builtin_op op)
     -> std::optional<condition_slot> {
     int const offset =
@@ -389,7 +443,14 @@ struct builtin_arity {
     case builtin_op::pairlis:
         return {2, 3};
     case builtin_op::digit_char_p:
+    case builtin_op::floor:
+    case builtin_op::ceiling:
+    case builtin_op::truncate:
+    case builtin_op::round:
         return {1, 2};
+    case builtin_op::mod:
+    case builtin_op::rem:
+        return {2, 2};
     case builtin_op::char_:
     case builtin_op::schar:
         return {2, 2};
@@ -426,6 +487,12 @@ struct builtin_arity {
     case builtin_op::numeric_equal:
     case builtin_op::less:
     case builtin_op::greater:
+    case builtin_op::not_equal:
+    case builtin_op::less_equal:
+    case builtin_op::greater_equal:
+    case builtin_op::min:
+    case builtin_op::max:
+    case builtin_op::divide:
     case builtin_op::funcall:
     case builtin_op::signal:
     case builtin_op::error:
@@ -456,9 +523,14 @@ struct builtin_arity {
         return "wrong number of arguments to gensym";
     case builtin_op::subtract:
         return "- needs at least one argument";
+    case builtin_op::divide:
+        return "/ needs at least one argument";
     case builtin_op::numeric_equal:
     case builtin_op::less:
     case builtin_op::greater:
+    case builtin_op::not_equal:
+    case builtin_op::less_equal:
+    case builtin_op::greater_equal:
         return "a numeric comparison needs at least one argument";
     case builtin_op::funcall:
     case builtin_op::apply:
@@ -483,7 +555,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 180> builtins{{
+inline constexpr std::array<builtin_entry, 204> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -506,6 +578,28 @@ inline constexpr std::array<builtin_entry, 180> builtins{{
     {"=", builtin_op::numeric_equal},
     {"<", builtin_op::less},
     {">", builtin_op::greater},
+    {"/=", builtin_op::not_equal},
+    {"<=", builtin_op::less_equal},
+    {">=", builtin_op::greater_equal},
+    {"1+", builtin_op::one_plus},
+    {"1-", builtin_op::one_minus},
+    {"ABS", builtin_op::abs},
+    {"MIN", builtin_op::min},
+    {"MAX", builtin_op::max},
+    {"ZEROP", builtin_op::zerop},
+    {"PLUSP", builtin_op::plusp},
+    {"MINUSP", builtin_op::minusp},
+    {"EVENP", builtin_op::evenp},
+    {"ODDP", builtin_op::oddp},
+    {"NUMBERP", builtin_op::numberp},
+    {"INTEGERP", builtin_op::integerp},
+    {"FLOOR", builtin_op::floor},
+    {"CEILING", builtin_op::ceiling},
+    {"TRUNCATE", builtin_op::truncate},
+    {"ROUND", builtin_op::round},
+    {"MOD", builtin_op::mod},
+    {"REM", builtin_op::rem},
+    {"/", builtin_op::divide},
     {"VALUES", builtin_op::values},
     {"VALUES-LIST", builtin_op::values_list},
     {"SIGNAL", builtin_op::signal},
@@ -519,6 +613,8 @@ inline constexpr std::array<builtin_entry, 180> builtins{{
     {"TYPE-ERROR-DATUM", builtin_op::datum},
     {"TYPE-ERROR-EXPECTED-TYPE", builtin_op::expected_type},
     {"CELL-ERROR-NAME", builtin_op::name},
+    {"ARITHMETIC-ERROR-OPERATION", builtin_op::operation},
+    {"ARITHMETIC-ERROR-OPERANDS", builtin_op::operands},
     {"%RESTART-BIND", builtin_op::restart_bind},
     {"COMPUTE-RESTARTS", builtin_op::compute_restarts},
     {"FIND-RESTART", builtin_op::find_restart},
@@ -1402,13 +1498,173 @@ template <class Heap, class Args>
 }
 // bf37e5a5-9c27-4beb-90e2-d56317f2754e end
 
-/// Applies an arithmetic or comparison operation to @p args.
+// 1ff49ac6-fc5b-4c9b-89db-bc86919ce612
+/// An integer wider than a fixnum, in which a fixnum result is computed
+/// before it is checked to fit. The product of two fixnums fits in it, so
+/// no step of the arithmetic below can overflow it.
+using wide_integer = long long;
+
+/// Returns @p n as a fixnum, or an error if it is outside the fixnum range.
 ///
-/// Every one of these needs its arguments to be numbers, so the check is
-/// made once here and the operations below see a range of `int`.
+/// The check is made on the wide result, so a result too large for a fixnum
+/// is never computed in `int`: there is no overflow to be undefined, in a
+/// constant evaluation or at run time.
+[[nodiscard]] constexpr auto checked_fixnum(wide_integer n)
+    -> foundation::result<int> {
+    if (n < std::numeric_limits<int>::min() ||
+        n > std::numeric_limits<int>::max()) {
+        return foundation::parse_error{
+            {}, "integer overflow: the result is outside the fixnum range"};
+    }
+    return static_cast<int>(n);
+}
+
+/// Returns the magnitude of @p n. `std::abs` is not usable in a constant
+/// evaluation; a wide integer's magnitude never overflows, since every
+/// argument is a fixnum or a product of two.
+[[nodiscard]] constexpr auto magnitude(wide_integer n) -> wide_integer {
+    return n < 0 ? -n : n;
+}
+
+/// Folds @p numbers with @p combine from @p init, checking each partial
+/// result against the fixnum range.
+template <class Numbers, class Combine>
+[[nodiscard]] constexpr auto checked_fold(Numbers const &numbers, int init,
+                                          Combine combine)
+    -> foundation::result<int> {
+    return foundation::fold_left_short(
+        numbers, init, [combine](int so_far, int n) {
+            return checked_fixnum(
+                combine(wide_integer{so_far}, wide_integer{n}));
+        });
+}
+
+/// The two values of an integer division: the quotient, rounded, and the
+/// remainder that goes with it.
+struct integer_division {
+    int quotient = 0;  ///< The rounded quotient.
+    int remainder = 0; ///< `number` less `quotient` times `divisor`.
+};
+
+/// Divides @p number by @p divisor, rounding the quotient as @p how says.
+///
+/// C++ division truncates, so TRUNCATE is the C++ answer and the others
+/// adjust it. FLOOR moves a quotient down when the remainder and the divisor
+/// differ in sign, and CEILING moves it up when they agree. ROUND starts from
+/// FLOOR, whose remainder has the divisor's sign, and moves up when twice the
+/// remainder is past the divisor, or reaches it and the quotient is odd. The
+/// remainder never leaves the fixnum range; the quotient can, as the
+/// smallest fixnum divided by -1 does.
+[[nodiscard]] constexpr auto divide_rounding(rounding how, int number,
+                                             int divisor)
+    -> foundation::result<integer_division> {
+    if (divisor == 0) {
+        return foundation::parse_error{{}, "division by zero"};
+    }
+    wide_integer const d = divisor;
+    wide_integer quotient = wide_integer{number} / d;
+    wide_integer remainder = wide_integer{number} % d;
+    bool const signs_differ = remainder != 0 && (remainder < 0) != (d < 0);
+    bool const signs_agree = remainder != 0 && (remainder < 0) == (d < 0);
+    if ((how == rounding::floor || how == rounding::round) && signs_differ) {
+        --quotient;
+        remainder += d;
+    }
+    if (how == rounding::ceiling && signs_agree) {
+        ++quotient;
+        remainder -= d;
+    }
+    if (how == rounding::round) {
+        wide_integer const twice = magnitude(2 * remainder);
+        if (twice > magnitude(d) ||
+            (twice == magnitude(d) && quotient % 2 != 0)) {
+            ++quotient;
+            remainder -= d;
+        }
+    }
+    return foundation::fmap(
+        [remainder](int q) {
+            return integer_division{q, static_cast<int>(remainder)};
+        },
+        checked_fixnum(quotient));
+}
+
+/// Divides @p number by @p divisor exactly, as `/` does for integers.
+///
+/// A quotient that is not an integer is a ratio, which `cl` does not have
+/// yet, so it is diagnosed rather than rounded (DIV-0046). The caller has
+/// already found any zero divisor.
+[[nodiscard]] constexpr auto divide_exactly(int number, int divisor)
+    -> foundation::result<int> {
+    if (wide_integer{number} % divisor != 0) {
+        return foundation::parse_error{
+            {}, "the quotient is a ratio, and ratios are not implemented"};
+    }
+    return checked_fixnum(wide_integer{number} / wide_integer{divisor});
+}
+
+/// Returns an integer result as the outcome of a call.
+[[nodiscard]] constexpr auto fixnum_outcome(foundation::result<int> const &n)
+    -> outcome {
+    return to_outcome(
+        foundation::fmap([](int k) { return value{value_fixnum{k}}; }, n));
+}
+
+/// Returns true if @p v is the fixnum zero.
+[[nodiscard]] constexpr auto is_zero(value const &v) -> bool {
+    auto const *number = std::get_if<value_fixnum>(&v);
+    return number != nullptr && number->value == 0;
+}
+
+/// Returns true if one of the divisors in @p args, the arguments to `/`
+/// or to one of FLOOR through REM, is zero.
+///
+/// `/` of one argument divides one by it, so its one argument is its
+/// divisor; otherwise the divisors are every argument after the first.
+template <class Args>
+[[nodiscard]] constexpr auto divides_by_zero(builtin_op op, Args const &args)
+    -> bool {
+    if (op == builtin_op::divide && args.size() == 1) {
+        return is_zero(args[0]);
+    }
+    return std::ranges::any_of(args | std::views::drop(1), is_zero);
+}
+
+/// Applies FLOOR, CEILING, TRUNCATE or ROUND, which return the quotient and
+/// the remainder, or MOD or REM, which return the remainder alone.
+template <class Numbers>
+[[nodiscard]] constexpr auto apply_division(builtin_op op, rounding how,
+                                            Numbers const &numbers,
+                                            standard_symbols known) -> outcome {
+    int const divisor = std::ranges::size(numbers) > 1 ? numbers[1] : 1;
+    auto const divided = divide_rounding(how, numbers.front(), divisor);
+    if (!divided.has_value()) {
+        return outcome{divided.error()};
+    }
+    auto const [quotient, remainder] = divided.value();
+    if (op == builtin_op::mod || op == builtin_op::rem) {
+        return outcome{value{value_fixnum{remainder}}};
+    }
+    std::array const both{value{value_fixnum{quotient}},
+                          value{value_fixnum{remainder}}};
+    multiple_values::list all;
+    all.append_range(both);
+    return outcome{multiple_values{all, nil_value(known)}};
+}
+
+/// Applies an arithmetic, comparison or predicate operation on numbers to
+/// @p args.
+///
+/// NUMBERP and INTEGERP take any object. Every other one needs its arguments
+/// to be numbers, so the check is made once here and the operations below
+/// see a range of `int`. Each result is computed in @ref wide_integer and
+/// checked before it becomes a fixnum.
 template <class Args>
 [[nodiscard]] constexpr auto apply_numeric(builtin_op op, Args const &args,
                                            standard_symbols known) -> outcome {
+    if (op == builtin_op::numberp || op == builtin_op::integerp) {
+        return outcome{boolean_value(is_fixnum(args[0]), known)};
+    }
     if (!std::ranges::all_of(args, is_fixnum)) {
         return foundation::parse_error{{}, "argument must be a number"};
     }
@@ -1421,38 +1677,81 @@ template <class Args>
         return std::ranges::adjacent_find(numbers, violation) ==
                std::ranges::end(numbers);
     };
+    auto const truth = [known](bool holds) {
+        return outcome{boolean_value(holds, known)};
+    };
+    if (auto const how = rounding_of(op)) {
+        return apply_division(op, *how, numbers, known);
+    }
+    // Only + and * take no arguments; every other operation has a first.
+    if (op == builtin_op::add) {
+        return fixnum_outcome(checked_fold(numbers, 0, std::plus<>{}));
+    }
+    if (op == builtin_op::multiply) {
+        return fixnum_outcome(checked_fold(numbers, 1, std::multiplies<>{}));
+    }
+    int const first = numbers.front();
     switch (op) {
-    case builtin_op::add:
-        return outcome{value{value_fixnum{
-            std::ranges::fold_left(numbers, 0, std::plus<int>{})}}};
-    case builtin_op::multiply:
-        return outcome{value{value_fixnum{
-            std::ranges::fold_left(numbers, 1, std::multiplies<int>{})}}};
     case builtin_op::subtract:
         if (args.size() == 1) {
-            return outcome{value{value_fixnum{-numbers.front()}}};
+            return fixnum_outcome(checked_fixnum(-wide_integer{first}));
         }
-        return outcome{value{value_fixnum{
-            std::ranges::fold_left(numbers | std::views::drop(1),
-                                   numbers.front(), std::minus<int>{})}}};
+        return fixnum_outcome(
+            checked_fold(numbers | std::views::drop(1), first, std::minus<>{}));
+    case builtin_op::divide:
+        if (divides_by_zero(op, args)) {
+            return foundation::parse_error{{}, "division by zero"};
+        }
+        if (args.size() == 1) {
+            return fixnum_outcome(divide_exactly(1, first));
+        }
+        return fixnum_outcome(foundation::fold_left_short(
+            numbers | std::views::drop(1), first, divide_exactly));
+    case builtin_op::one_plus:
+        return fixnum_outcome(checked_fixnum(wide_integer{first} + 1));
+    case builtin_op::one_minus:
+        return fixnum_outcome(checked_fixnum(wide_integer{first} - 1));
+    case builtin_op::abs:
+        return fixnum_outcome(checked_fixnum(magnitude(wide_integer{first})));
+    case builtin_op::min:
+        return outcome{value{value_fixnum{std::ranges::min(numbers)}}};
+    case builtin_op::max:
+        return outcome{value{value_fixnum{std::ranges::max(numbers)}}};
+    case builtin_op::zerop:
+        return truth(first == 0);
+    case builtin_op::plusp:
+        return truth(first > 0);
+    case builtin_op::minusp:
+        return truth(first < 0);
+    case builtin_op::evenp:
+        return truth(first % 2 == 0);
+    case builtin_op::oddp:
+        return truth(first % 2 != 0);
     case builtin_op::numeric_equal:
+        return truth(ordered(std::ranges::not_equal_to{}));
     case builtin_op::less:
+        return truth(ordered(std::ranges::greater_equal{}));
     case builtin_op::greater:
-        if (op == builtin_op::numeric_equal) {
-            return outcome{
-                boolean_value(ordered(std::ranges::not_equal_to{}), known)};
-        }
-        if (op == builtin_op::less) {
-            return outcome{
-                boolean_value(ordered(std::ranges::greater_equal{}), known)};
-        }
-        return outcome{
-            boolean_value(ordered(std::ranges::less_equal{}), known)};
+        return truth(ordered(std::ranges::less_equal{}));
+    case builtin_op::less_equal:
+        return truth(ordered(std::ranges::greater{}));
+    case builtin_op::greater_equal:
+        return truth(ordered(std::ranges::less{}));
+    case builtin_op::not_equal:
+        // `/=` holds when no two arguments are equal, adjacent or not: each
+        // number is looked for among the numbers after it.
+        return truth(std::ranges::none_of(
+            std::views::enumerate(numbers), [&numbers](auto const &indexed) {
+                auto const &[position, n] = indexed;
+                return std::ranges::contains(
+                    numbers | std::views::drop(position + 1), n);
+            }));
     default:
         break;
     }
     return foundation::parse_error{{}, "not a numeric operation"};
 }
+// 1ff49ac6-fc5b-4c9b-89db-bc86919ce612 end
 
 // b7287297-13b5-4a8b-890e-4662aed306aa
 /// Returns the character @p v holds, if it holds one.
@@ -1741,6 +2040,9 @@ template <class Heap, class Args>
         }
         return outcome{*read};
     }
+    if (is_numeric(op)) {
+        return detail::apply_numeric(op, args, known);
+    }
     switch (op) {
     case builtin_op::gensym:
     case builtin_op::funcall:
@@ -1779,6 +2081,8 @@ template <class Heap, class Args>
     case builtin_op::datum:
     case builtin_op::expected_type:
     case builtin_op::name:
+    case builtin_op::operation:
+    case builtin_op::operands:
         break;
     case builtin_op::car:
         return detail::cons_half(store, args[0], known,
@@ -1863,13 +2167,6 @@ template <class Heap, class Args>
     case builtin_op::set_aref:
     case builtin_op::set_char:
         return detail::store_element(op, args, store, known);
-    case builtin_op::add:
-    case builtin_op::subtract:
-    case builtin_op::multiply:
-    case builtin_op::numeric_equal:
-    case builtin_op::less:
-    case builtin_op::greater:
-        return detail::apply_numeric(op, args, known);
     default:
         if (walks_list(op) || reads_names(op)) {
             return foundation::parse_error{
@@ -1883,6 +2180,72 @@ template <class Heap, class Args>
     return foundation::parse_error{{}, "unknown builtin function"};
 }
 // 1f9a4b57-2c1d-4a75-9a17-6b8b4b0f2a63 end
+
+// 68f38180-f921-478c-8a50-bf9277209c72
+/// The numeric type names TYPEP answers. Every number `cl` has is a fixnum,
+/// so each of these holds of exactly the fixnums; the later numeric steps
+/// add the types that tell them apart.
+inline constexpr std::array<std::string_view, 5> numeric_type_names{
+    "NUMBER", "REAL", "RATIONAL", "INTEGER", "FIXNUM"};
+
+/// TYPEP for a type specifier that is one of @ref numeric_type_names, or
+/// nothing if @p specifier is not one of them.
+template <class Symbols>
+[[nodiscard]] constexpr auto numeric_typep(value const &object,
+                                           value const &specifier,
+                                           Symbols const &symbols)
+    -> std::optional<bool> {
+    if (!std::ranges::any_of(numeric_type_names, [&](std::string_view name) {
+            return names_standard(specifier, name, symbols);
+        })) {
+        return std::nullopt;
+    }
+    return detail::is_fixnum(object);
+}
+
+/// Returns the type a numeric function's arguments must have: an integer for
+/// EVENP and ODDP, a real for the functions that order numbers or round
+/// them, and a number for the rest.
+[[nodiscard]] constexpr auto numeric_argument_type(builtin_op op)
+    -> std::string_view {
+    switch (op) {
+    case builtin_op::evenp:
+    case builtin_op::oddp:
+        return "INTEGER";
+    case builtin_op::less:
+    case builtin_op::greater:
+    case builtin_op::less_equal:
+    case builtin_op::greater_equal:
+    case builtin_op::min:
+    case builtin_op::max:
+    case builtin_op::plusp:
+    case builtin_op::minusp:
+        return "REAL";
+    default:
+        return rounding_of(op) ? "REAL" : "NUMBER";
+    }
+}
+
+/// Returns the condition type a numeric function signals when it fails on
+/// numbers, if @p op is one: `division-by-zero` for a zero divisor, and
+/// `arithmetic-error` for a result `cl` cannot represent, which is a fixnum
+/// overflow or a ratio.
+///
+/// Like @ref argument_type_failure, this reads the arguments again rather
+/// than the diagnostic. The machine asks it only after a type failure has
+/// been ruled out, so every argument is a number.
+template <class Args>
+[[nodiscard]] constexpr auto arithmetic_failure(builtin_op op, Args const &args)
+    -> std::optional<condition_type> {
+    if (!is_numeric(op) || !std::ranges::all_of(args, detail::is_fixnum)) {
+        return std::nullopt;
+    }
+    bool const divides = op == builtin_op::divide || rounding_of(op);
+    return divides && detail::divides_by_zero(op, args)
+               ? condition_type::division_by_zero
+               : condition_type::arithmetic_error;
+}
+// 68f38180-f921-478c-8a50-bf9277209c72 end
 
 // 9e322aed-e59f-4c25-9c43-3412585a32df
 /// An argument a builtin rejected for its type, and the name of the type it
@@ -1913,6 +2276,13 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
         auto const owner = condition_slots[static_cast<int>(*slot)].owner;
         return type_failure{args[0],
                             condition_types[static_cast<int>(owner)].name};
+    }
+    if (is_numeric(op)) {
+        auto const bad = std::ranges::find_if_not(args, detail::is_fixnum);
+        if (bad == std::ranges::end(args)) {
+            return std::nullopt;
+        }
+        return type_failure{*bad, numeric_argument_type(op)};
     }
     switch (op) {
     case builtin_op::car:
@@ -2052,18 +2422,6 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
             return std::nullopt;
         }
         return type_failure{args[0], "RESTART"};
-    case builtin_op::add:
-    case builtin_op::subtract:
-    case builtin_op::multiply:
-    case builtin_op::numeric_equal:
-    case builtin_op::less:
-    case builtin_op::greater: {
-        auto const bad = std::ranges::find_if_not(args, detail::is_fixnum);
-        if (bad == std::ranges::end(args)) {
-            return std::nullopt;
-        }
-        return type_failure{*bad, "NUMBER"};
-    }
     default:
         if (detail::handles_text(op)) {
             auto const bad =

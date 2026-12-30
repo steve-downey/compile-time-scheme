@@ -593,6 +593,12 @@ class machine {
     constexpr auto signal_type_error(value datum, std::string_view expected,
                                      char const *message) -> void;
 
+    /// Signals an `arithmetic-error` of type @p type for the builtin @p op
+    /// applied to @p args, which become its operation and operands.
+    constexpr auto signal_arithmetic_error(condition_type type, builtin_op op,
+                                           arg_list const &args,
+                                           char const *message) -> void;
+
     /// Signals the error a function designator that names nothing callable
     /// stands for: an undefined function, or a type error.
     constexpr auto fail_designator(value const &designator,
@@ -1721,6 +1727,10 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         complete(to_outcome(make_condition(store_, args, known_, symbols_)));
         return;
     case builtin_op::typep:
+        if (auto const numeric = numeric_typep(args[0], args[1], symbols_)) {
+            complete(outcome{boolean_value(*numeric, known_)});
+            return;
+        }
         complete(to_outcome(foundation::fmap(
             [this](bool holds) { return boolean_value(holds, known_); },
             condition_typep(args[0], args[1], known_, symbols_))));
@@ -1743,6 +1753,11 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
                     argument_type_failure(*op, args, store_, known_)) {
                 signal_type_error(failure->datum, failure->expected,
                                   applied.as_error().message);
+                return;
+            }
+            if (auto const type = arithmetic_failure(*op, args)) {
+                signal_arithmetic_error(*type, *op, args,
+                                        applied.as_error().message);
                 return;
             }
         }
@@ -2271,6 +2286,28 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::signal_error(
     }
     begin_signal(made.value(), detail::signal_kind::error, message);
 }
+
+// 79ad3abc-f720-4987-8106-9ac17ff2a382
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::signal_arithmetic_error(
+    condition_type type, builtin_op op, arg_list const &args,
+    char const *message) -> void {
+    // The operation is the symbol that names the builtin, which installing
+    // the builtins interned. The operands are a fresh list of the arguments;
+    // with no room for it, the slot holds nil and the error is still
+    // signaled.
+    auto const entry = std::ranges::find(builtins, op, &builtin_entry::op);
+    auto const named = symbols_.find(entry->name);
+    auto const operands = foundation::fold_left_short(
+        args | std::views::reverse, nil_value(known_),
+        [this](value tail, value const &head) {
+            return store_.cons(head, std::move(tail));
+        });
+    signal_error(type, named ? symbol_value(*named) : nil_value(known_),
+                 operands.has_value() ? operands.value() : nil_value(known_),
+                 message);
+}
+// 79ad3abc-f720-4987-8106-9ac17ff2a382 end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::signal_type_error(

@@ -31,3 +31,10 @@ No test may pin this: it is a defect.
 
 Closed when `+`, `-` and `*` either produce an integer of the right value or signal an error for a result they cannot hold.
 The second is a small change to `apply_numeric` in `eval/builtin.hpp`, and fits before the numeric tower if a step needs it.
+
+## 2026-12-26: closed
+
+The first step of the numeric tower (`step-brief-language.md`, branch `cl-numeric-policy`) closes this record.
+`+`, `-` and `*`, and every integer function that step adds, compute in a 64-bit integer and check the result against the fixnum range before narrowing it, so no arithmetic overflows `int`, in a constant evaluation or at run time.
+A result outside the range signals an `arithmetic-error`, which a program can handle; it is not a compile failure and not a wrapped value.
+That the result is an error rather than SBCL's bignum is a scope decision, recorded in DIV-0046, which a test may pin.

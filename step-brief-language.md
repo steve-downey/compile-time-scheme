@@ -1,58 +1,59 @@
-# Numeric tower: integer arithmetic and the shared numeric policy
+# Numeric tower: bignums
 
-Start in a new worktree, branch `cl-numeric-policy`, on top of `cl-destructive-sequences`, the sequence functions that change a sequence in place.
+Start in a new worktree, branch `cl-bignums`, on top of `cl-numeric-policy`, integer arithmetic and the shared numeric policy.
 Its pull request stacks on that one's and retargets to `main` when it merges.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-`cl` has one kind of number, a fixnum held in a C++ `int`, and six numeric builtins: `+`, `-`, `*`, `=`, `<` and `>`.
-DIV-0045 records that `+`, `-` and `*` overflow `int` unchecked, a defect.
-The plan's numeric tower lane asks that the representation and the cross-type arithmetic and equality policy be fixed before float, ratio and bignum each get a step of their own.
-This step fixes that policy, closes DIV-0045, and completes integer arithmetic on fixnums:
+`cl`'s integers are fixnums, C++ `int`s, and a result outside their range signals an `arithmetic-error` (DIV-0046, item 1).
+ANSI integers have no bound, and SBCL makes a result outside the fixnum range a bignum.
+This step adds bignums, as the numeric policy in `docs/compiler_architecture.org` describes them:
 
-- the policy, written in `docs/compiler_architecture.org`: which numeric types exist and in what order they arrive, how an operation on two types chooses its result type (CLHS 12.1.4.1 contagion), how `=`, EQL, EQUAL and EQUALP compare numbers of different types, and what an operation does with a result its types cannot hold;
-- `+`, `-` and `*` signal an error for a result outside the fixnum range, or produce the right integer if this step chooses to add bignums; say which, and why;
-- `/=`, `<=`, `>=`, `1+`, `1-`, ABS, MIN, MAX, ZEROP, PLUSP, MINUSP, EVENP, ODDP, NUMBERP, INTEGERP and the type names they need for TYPEP;
-- FLOOR, CEILING, TRUNCATE and ROUND of integers, with their two values, and MOD and REM;
-- `/` of integers only where this step can give ANSI's answer; say what it does for a quotient that is not an integer before ratios exist.
+- a bignum value: a handle, an offset, a length and a sign, into a new heap pool of digits, as a string is a handle into the pool of characters;
+- every integer function the previous step added, and `+`, `-` and `*`, give the right integer for any size of argument and result, and never signal for size;
+- a result inside the fixnum range is always a fixnum, so an integer has one representation and EQL, EQUAL and `=` of two integers compare values;
+- the reader's integer syntax outside the fixnum range, which it already keeps as a bignum datum, evaluates to the bignum;
+- integers print in decimal, wherever the conformance driver or a test reads one back;
+- TYPEP of BIGNUM, and of FIXNUM, which no longer holds of every integer;
+- MOST-POSITIVE-FIXNUM and MOST-NEGATIVE-FIXNUM as constants.
+
+Running out of the digit pool is a capacity failure, a plain machine error like running out of cells, not an `arithmetic-error`.
 
 Demonstrate red before implementation; check semantic results against SBCL.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- `src/smd/cl/eval/value.hpp`, `builtin.hpp`, `machine.hpp`, `condition.hpp` and their tests
-- `src/smd/cl/reader/` only if a numeric spelling must change, named before editing
+- `src/smd/cl/eval/value.hpp`, `heap.hpp`, `builtin.hpp`, `machine.hpp`, `condition.hpp` and their tests
+- a new `src/smd/cl/eval/bignum.hpp` and its test, if the digit arithmetic is its own component
+- `src/smd/cl/elaborator/elaborate.hpp`, which rejects a bignum literal today ("numeric tower literal is not yet executable"), and the core node a literal becomes
 - `src/smd/cl/conformance/` corpus, corpus test, corpus slices in `CMakeLists.txt`, differential, driver and driver test
 - `docs/compiler_architecture.org`, `docs/divergences/`, `checklist.md`, `docs/cl-language-plan.md`, this brief
 
-This lane owns `eval/value.hpp` and `eval/machine.hpp` until it merges.
+This lane owns `eval/value.hpp`, `eval/heap.hpp` and `eval/machine.hpp` until it merges.
 Make additional required file scope concrete before editing it.
 
 ## Satisfied dependencies
 
-The sequence functions that change a sequence in place: architecture custom ID `9e8e5924-f811-4d85-a02e-83c882d480a6` in `docs/compiler_architecture.org`, section "Sequence functions that change a sequence in place".
-Source anchors for that step's eventual post: FILL, REPLACE and the case conversions in place, `eval/machine.hpp`, `8b8be8a2-3457-4e5b-af6f-8e50ceb7e097`; `store_elements`, `eval/builtin.hpp`, `3dd07104-488b-4cb6-ab1f-9819d0a081a7`.
-
-Multiple values exist, so FLOOR and its relatives can return two values.
-Conditions exist, so an arithmetic error can be an `arithmetic-error` or a `division-by-zero` with its operation and operands, if the step adds those condition types.
+Integer arithmetic and the shared numeric policy: architecture custom ID `7e614e55-bb28-4a30-a01c-760cad477fe2` in `docs/compiler_architecture.org`, section "The numeric policy and integer arithmetic".
+Source anchors for that step's eventual post: the checked arithmetic and the four roundings, `eval/builtin.hpp`, `1ff49ac6-fc5b-4c9b-89db-bc86919ce612`; numeric TYPEP and the classification of an arithmetic failure, `eval/builtin.hpp`, `68f38180-f921-478c-8a50-bf9277209c72`; signaling an `arithmetic-error` with its operation and operands, `eval/machine.hpp`, `79ad3abc-f720-4987-8106-9ac17ff2a382`.
 
 ## Design obligations
 
-Say how `value_fixnum` relates to ANSI's fixnum: its range, MOST-POSITIVE-FIXNUM and MOST-NEGATIVE-FIXNUM, and whether a wider integer arrives in this step or the bignum step.
-Detect overflow without undefined behaviour, in a constant evaluation as well as at run time: `std::ckd_add` and its relatives, or arithmetic in a wider type, checked before narrowing.
-A result out of range must not be a compile failure in a constant evaluation; it is an error the program can handle, or the right integer.
+Say what a digit is, how wide, and in what order a bignum's digits are stored, and how a result's digits are allocated when its size is known only after the arithmetic.
+Say how a bignum that the heap no longer reaches is handled, given that the string pool never reclaims characters either.
+Multiplication and division may be the schoolbook algorithms; say so, and state their cost in digits.
 
-Fix the contagion and equality rules for the types the later steps add, even though only integers exist after this one, so that the float, ratio and bignum steps each implement a stated rule and change no earlier answer.
-Say where a later type's value lives, given that no runtime value type may be parameterised on a capacity (decision D14).
+Keep the arithmetic free of undefined behaviour in a constant evaluation as well as at run time, as the previous step's checked fixnum arithmetic is.
+A bignum computation must be a fold or a range algorithm over digits, not a raw loop (`docs/cpp-rules.md`).
 
-Division by zero signals `division-by-zero`, which is an `arithmetic-error`; say whether this step adds those types to `eval/condition.hpp`, and record any it does not as a divergence.
+Every answer the previous step gave without an error must stay the same; only the cases that signaled for size change, and DIV-0046's items 1, 3 and 4 close with dated notes.
+State the corpus cases whose answers change from an error to an integer, and check each against SBCL.
+Bignums wider than a test's limits will be hard to write as literals in a form of at most 8 children; build them by arithmetic where needed.
 
-If new builtins are needed, say whether the symbol tables grow; they are 256 entries and 2,048 characters for 180 names and 1,534 characters.
-Measure the largest corpus slice's peak memory against `cl-destructive-sequences`, and keep every slice under about 4 GB.
-
-Close DIV-0045 with a dated note, and record each deliberate limit as a divergence that a test may pin.
+If new builtins are needed, say whether the symbol tables grow; they are 256 entries and 2,048 characters for 204 names and 1,676 characters.
+Measure the largest corpus slice's peak memory against `cl-numeric-policy`, and keep every slice under about 4 GB.
 
 Preserve I1/I2 when synthesizing source.
 Do not draft the blog post as the implementing agent.

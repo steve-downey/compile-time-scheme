@@ -32,6 +32,9 @@ if(SCHEMEPOC_ENABLE_TESTING)
         PRIVATE
             corpus.test.cpp
             driver.test.cpp
+            driver_keyword_lists.test.cpp
+            driver_lambda_lists.test.cpp
+            driver_macros.test.cpp
             reader_differential.test.cpp
             sbcl_differential.test.cpp
     )
@@ -75,19 +78,19 @@ if(SCHEMEPOC_ENABLE_TESTING)
         endforeach()
     endfunction()
 
-    cl_corpus_slices(ansi_test_adapted 48 1)
-    cl_corpus_slices(spec_derived 48 1)
-    cl_corpus_slices(function_values 48 1)
-    cl_corpus_slices(optional_rest 48 1)
-    cl_corpus_slices(keyword_aux 32 2)
-    cl_corpus_slices(lexical_bindings 48 1)
-    cl_corpus_slices(special_variables 48 1)
-    cl_corpus_slices(host_conditionals 48 1)
-    cl_corpus_slices(backquote_gensym 48 1)
+    cl_corpus_slices(ansi_test_adapted 16 3)
+    cl_corpus_slices(spec_derived 16 3)
+    cl_corpus_slices(function_values 16 3)
+    cl_corpus_slices(optional_rest 16 3)
+    cl_corpus_slices(keyword_aux 16 4)
+    cl_corpus_slices(lexical_bindings 16 3)
+    cl_corpus_slices(special_variables 12 4)
+    cl_corpus_slices(host_conditionals 16 3)
+    cl_corpus_slices(backquote_gensym 16 3)
     cl_corpus_slices(macro_functions 12 4)
     cl_corpus_slices(macro_integration 16 3)
-    cl_corpus_slices(nonlocal_control 32 3)
-    cl_corpus_slices(multiple_values 32 3)
+    cl_corpus_slices(nonlocal_control 16 6)
+    cl_corpus_slices(multiple_values 16 6)
     cl_corpus_slices(conditions 8 14)
     cl_corpus_slices(restarts 6 19)
     cl_corpus_slices(list_sequences 8 17)
@@ -98,6 +101,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     cl_corpus_slices(places 8 16)
     cl_corpus_slices(place_macros 8 16)
     cl_corpus_slices(destructive_sequences 8 17)
+    cl_corpus_slices(integer_arithmetic 10 15)
 
     include(Catch)
     catch_discover_tests(cl_conformance_test)
