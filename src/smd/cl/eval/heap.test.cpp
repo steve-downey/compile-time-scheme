@@ -23,6 +23,8 @@ using smd::cl::eval::standard_symbols;
 using smd::cl::eval::value;
 using smd::cl::eval::value_fixnum;
 using smd::cl::eval::value_string;
+using smd::cl::eval::value_symbol;
+using smd::cl::eval::value_vector;
 using smd::cl::foundation::result;
 using smd::cl::symbol::symbol_id;
 
@@ -139,6 +141,26 @@ constexpr auto empty_strings_are_distinct() -> bool {
            store.string(std::get<value_string>(first.value()).ref).empty();
 }
 
+// A vector takes the list it is given as its own, and its header cell gives
+// it an identity, so two empty vectors are distinct.
+constexpr auto a_vector_holds_its_list_and_length() -> bool {
+    store_type store;
+    auto const nil = value{value_symbol{}};
+    auto const tail = store.cons(value{value_fixnum{2}}, nil);
+    auto const list = store.cons(value{value_fixnum{1}}, tail.value());
+    auto const made = store.make_vector(list.value());
+    auto const empty = store.make_vector(nil);
+    auto const other = store.make_vector(nil);
+    if (!made.has_value() || !empty.has_value() || !other.has_value()) {
+        return false;
+    }
+    auto const vector = std::get<value_vector>(made.value());
+    return store.vector_length(vector) == 2 &&
+           store.vector_contents(vector) == list.value() &&
+           store.vector_length(std::get<value_vector>(empty.value())) == 0 &&
+           empty.value() != other.value();
+}
+
 constexpr auto closures_remember_node_and_environment() -> bool {
     store_type store;
     auto const made = store.make_closure(9, number(3));
@@ -187,6 +209,7 @@ static_assert(strings_own_their_characters());
 static_assert(a_range_of_characters_makes_a_string());
 static_assert(an_unmeasured_range_makes_a_string());
 static_assert(empty_strings_are_distinct());
+static_assert(a_vector_holds_its_list_and_length());
 static_assert(closures_remember_node_and_environment());
 static_assert(a_full_heap_is_diagnosed());
 static_assert(a_full_string_pool_is_diagnosed());
@@ -206,6 +229,7 @@ TEST_CASE("HeapTest - Allocation") {
     CHECK(a_range_of_characters_makes_a_string());
     CHECK(an_unmeasured_range_makes_a_string());
     CHECK(empty_strings_are_distinct());
+    CHECK(a_vector_holds_its_list_and_length());
     CHECK(closures_remember_node_and_environment());
 }
 

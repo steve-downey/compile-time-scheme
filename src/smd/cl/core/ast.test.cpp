@@ -32,6 +32,7 @@ using smd::cl::core::core_tag;
 using smd::cl::core::core_tree;
 using smd::cl::core::core_unwind_protect;
 using smd::cl::core::core_variable;
+using smd::cl::core::core_vector;
 using smd::cl::core::max_lambda_params;
 using smd::cl::foundation::fmap;
 using smd::cl::foundation::fold_left;
@@ -74,7 +75,7 @@ constexpr auto leaves_are_comparable_values() -> bool {
            !(core_call{symbol_id{2}} == core_call{symbol_id{4}}) &&
            core_character{'a'} == core_character{'a'} &&
            !(core_character{'a'} == core_character{'b'}) &&
-           core_cons{} == core_cons{};
+           core_cons{} == core_cons{} && core_vector{} == core_vector{};
 }
 
 // A symbol as data and the same symbol as a variable reference are

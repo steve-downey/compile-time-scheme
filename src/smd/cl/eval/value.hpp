@@ -97,6 +97,19 @@ struct value_string {
         -> bool = default;
 };
 
+/// A simple vector, by handle to its header cell in the heap.
+///
+/// The header's car is the length as a fixnum and its cdr is a list of the
+/// elements, so a vector lives in the cons pool and adds no capacity of its
+/// own. The header gives each vector its identity, empty ones included.
+struct value_vector {
+    cons_ref cell{}; ///< The header cell.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_vector, value_vector)
+        -> bool = default;
+};
+
 /// A cons cell, by handle into the heap.
 struct value_cons {
     cons_ref ref{}; ///< The cell.
@@ -189,9 +202,9 @@ struct value_function {
 };
 
 /// One Common Lisp object. Capacities belong to the owning storage.
-using value =
-    std::variant<value_fixnum, value_character, value_symbol, value_string,
-                 value_cons, value_function, value_condition, value_restart>;
+using value = std::variant<value_fixnum, value_character, value_symbol,
+                           value_string, value_cons, value_function,
+                           value_condition, value_restart, value_vector>;
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38 end
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11 end
 

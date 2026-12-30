@@ -54,12 +54,14 @@ static_assert(round_trip("(a (b . 7) \"s\" #\\c :k)",
 static_assert(round_trip("'(x #'f)", "(QUOTE (X (FUNCTION F)))"));
 static_assert(round_trip("(1 . (2 3))", "(1 2 3)"));
 static_assert(round_trip("()", "NIL"));
-static_assert(round_trip("#(1 2)", "error"));
+static_assert(round_trip("#(1 2)", "#(1 2)"));
+static_assert(round_trip("(a #(b #()) \"s\")", "(A #(B #()) \"s\")"));
 static_assert(round_trip("(1.5)", "error"));
 TEST_CASE("DatumValueTest - RoundTrip") {
     CHECK(round_trip("(a (b . 7) \"s\" #\\c :k)", "(A (B . 7) \"s\" #\\c :K)"));
     CHECK(round_trip("'(x #'f)", "(QUOTE (X (FUNCTION F)))"));
-    CHECK(round_trip("#(1 2)", "error"));
+    CHECK(round_trip("#(1 2)", "#(1 2)"));
+    CHECK(round_trip("(a #(b #()) \"s\")", "(A #(B #()) \"s\")"));
 }
 
 namespace {

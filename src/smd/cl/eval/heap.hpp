@@ -108,6 +108,26 @@ class heap {
     [[nodiscard]] constexpr auto string(string_ref ref) const
         -> std::string_view;
 
+    /// Makes a fresh vector whose elements are the proper list @p elements,
+    /// or diagnoses a full heap.
+    ///
+    /// The vector takes the list as its own, so the caller passes a list
+    /// that nothing else holds. One header cell records the length and
+    /// gives the vector its identity.
+    [[nodiscard]] constexpr auto make_vector(value elements)
+        -> foundation::result<value>;
+
+    /// Returns the number of elements of @p vector.
+    /// @pre vector names a vector of this heap
+    [[nodiscard]] constexpr auto vector_length(value_vector vector) const
+        -> int;
+
+    /// Returns the list of the elements of @p vector, which belongs to the
+    /// vector: a caller that hands it on copies it first.
+    /// @pre vector names a vector of this heap
+    [[nodiscard]] constexpr auto vector_contents(value_vector vector) const
+        -> value const &;
+
     /// Allocates a closure over @p lambda_node capturing @p env and @p blocks,
     /// or diagnoses a full heap.
     [[nodiscard]] constexpr auto make_closure(int lambda_node, value env,
@@ -279,6 +299,32 @@ heap<MaxCells, MaxStringChars, MaxClosures>::string(string_ref ref) const
     return std::string_view{chars_.begin() + ref.offset,
                             static_cast<std::size_t>(ref.length)};
 }
+
+// 06633b1c-9134-489b-b099-e87ca33d30d3
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures>::make_vector(value elements)
+    -> foundation::result<value> {
+    int const length = static_cast<int>(std::ranges::distance(list(elements)));
+    auto header = cons(value{value_fixnum{length}}, std::move(elements));
+    if (!header.has_value()) {
+        return header;
+    }
+    return value{value_vector{as_cons(header.value())}};
+}
+
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::vector_length(
+    value_vector vector) const -> int {
+    return std::get<value_fixnum>(cell(vector.cell).car).value;
+}
+
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::vector_contents(
+    value_vector vector) const -> value const & {
+    return cell(vector.cell).cdr;
+}
+// 06633b1c-9134-489b-b099-e87ca33d30d3 end
 
 template <int MaxCells, int MaxStringChars, int MaxClosures>
 constexpr auto heap<MaxCells, MaxStringChars, MaxClosures>::make_closure(

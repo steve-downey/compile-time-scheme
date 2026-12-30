@@ -111,6 +111,12 @@ enum class builtin_op : unsigned char {
     acons,             ///< `(acons key datum alist)`
     pairlis,           ///< `(pairlis keys data [alist])`
     elt,               ///< `(elt sequence index)`
+    vector_,           ///< `(vector object...)`
+    vectorp,           ///< `(vectorp object)`; true of a string too.
+    simple_vector_p,   ///< `(simple-vector-p object)`
+    svref,             ///< `(svref simple-vector index)`
+    aref,              ///< `(aref vector index)`, of one index only.
+    make_array,        ///< `(make-array dimension &key ...)`, of one.
     characterp,        ///< `(characterp object)`
     stringp,           ///< `(stringp object)`
     string,            ///< `(string designator)`; reads a symbol's name.
@@ -286,16 +292,17 @@ enum class builtin_op : unsigned char {
 /// it.
 [[nodiscard]] constexpr auto reads_names(builtin_op op) -> bool {
     return op == builtin_op::string || op == builtin_op::make_string ||
-           op == builtin_op::concatenate || string_order_of(op).has_value() ||
+           op == builtin_op::make_array || op == builtin_op::concatenate ||
+           string_order_of(op).has_value() ||
            case_conversion_of(op).has_value() ||
            trimmed_ends_of(op).has_value();
 }
 
 /// Returns true if @p op is a sequence function that the machine runs on
-/// a list or a string alike, by walking a list of the string's characters.
-/// The list functions proper, such as MEMBER, MAPCAR and SORT, take lists
-/// only.
-[[nodiscard]] constexpr auto takes_strings(builtin_op op) -> bool {
+/// a list, a string or a vector alike, by walking a fresh list of the
+/// elements. The list functions proper, such as MEMBER, MAPCAR and SORT,
+/// take lists only.
+[[nodiscard]] constexpr auto takes_sequences(builtin_op op) -> bool {
     return (static_cast<int>(op) >= static_cast<int>(builtin_op::some) &&
             static_cast<int>(op) <=
                 static_cast<int>(builtin_op::delete_if_not)) ||
@@ -337,6 +344,8 @@ struct builtin_arity {
     case builtin_op::rplaca:
     case builtin_op::rplacd:
     case builtin_op::elt:
+    case builtin_op::svref:
+    case builtin_op::aref:
     case builtin_op::string_trim:
     case builtin_op::string_left_trim:
     case builtin_op::string_right_trim:
@@ -365,6 +374,7 @@ struct builtin_arity {
     case builtin_op::schar:
         return {2, 2};
     case builtin_op::make_string:
+    case builtin_op::make_array:
     case builtin_op::concatenate:
     case builtin_op::string_upcase:
     case builtin_op::string_downcase:
@@ -376,6 +386,7 @@ struct builtin_arity {
         return {3, -1};
     case builtin_op::append:
     case builtin_op::list:
+    case builtin_op::vector_:
     case builtin_op::add:
     case builtin_op::multiply:
     case builtin_op::values:
@@ -442,7 +453,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 165> builtins{{
+inline constexpr std::array<builtin_entry, 171> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -513,6 +524,12 @@ inline constexpr std::array<builtin_entry, 165> builtins{{
     {"RPLACD", builtin_op::rplacd},
     {"SUBSEQ", builtin_op::subseq},
     {"ELT", builtin_op::elt},
+    {"VECTOR", builtin_op::vector_},
+    {"VECTORP", builtin_op::vectorp},
+    {"SIMPLE-VECTOR-P", builtin_op::simple_vector_p},
+    {"SVREF", builtin_op::svref},
+    {"AREF", builtin_op::aref},
+    {"MAKE-ARRAY", builtin_op::make_array},
     {"COPY-TREE", builtin_op::copy_tree},
     {"ACONS", builtin_op::acons},
     {"PAIRLIS", builtin_op::pairlis},
@@ -1004,22 +1021,73 @@ template <class Heap>
 }
 
 /// Returns the number of elements of @p sequence: a string's characters,
-/// or a list's cells.
+/// a vector's elements, or a list's cells.
 template <class Heap>
 [[nodiscard]] constexpr auto sequence_length(Heap const &store,
                                              value const &sequence) -> int {
     if (auto const *text = std::get_if<value_string>(&sequence)) {
         return text->ref.length;
     }
+    if (auto const *vector = std::get_if<value_vector>(&sequence)) {
+        return store.vector_length(*vector);
+    }
     return list_end(store, sequence).cells;
 }
 
-/// Returns true if @p v is a list or a string, the two sequences there are.
-[[nodiscard]] constexpr auto is_sequence(value const &v, standard_symbols known)
-    -> bool {
-    return is_false(v, known) || is_cons(v) ||
+// d69a301a-9c24-4fe1-85e6-fb8db1eb2121
+/// Returns true if @p v is a vector or a string, the vectors there are.
+[[nodiscard]] constexpr auto is_vector(value const &v) -> bool {
+    return std::holds_alternative<value_vector>(v) ||
            std::holds_alternative<value_string>(v);
 }
+
+/// Returns true if @p v is a list or a vector, the two kinds of sequence.
+[[nodiscard]] constexpr auto is_sequence(value const &v, standard_symbols known)
+    -> bool {
+    return is_false(v, known) || is_cons(v) || is_vector(v);
+}
+
+/// Returns the list a list operation reads for @p sequence: a vector's own
+/// list of elements, or @p sequence itself. The result is read, never
+/// handed on: a vector's list belongs to the vector.
+template <class Heap>
+[[nodiscard]] constexpr auto listed(Heap const &store, value const &sequence)
+    -> value const & {
+    if (auto const *vector = std::get_if<value_vector>(&sequence)) {
+        return store.vector_contents(*vector);
+    }
+    return sequence;
+}
+
+/// Makes a fresh vector of @p elements, in order.
+template <class Heap, class Elements>
+[[nodiscard]] constexpr auto make_vector_of(Heap &store, Elements &&elements,
+                                            standard_symbols known) -> outcome {
+    auto const list = build_list(store, std::forward<Elements>(elements),
+                                 nil_value(known), known);
+    if (!list.has_value()) {
+        return to_outcome(list);
+    }
+    return to_outcome(store.make_vector(list.value()));
+}
+
+/// Makes a fresh vector of the elements of the vector @p vector in reverse
+/// order.
+template <class Heap>
+[[nodiscard]] constexpr auto reversed_vector(Heap &store, value_vector vector,
+                                             standard_symbols known)
+    -> outcome {
+    auto const backwards = foundation::fold_left_short(
+        store.list(store.vector_contents(vector)), nil_value(known),
+        [&store](value reversed, value const &element) {
+            return store.cons(element, std::move(reversed));
+        });
+    if (!backwards.has_value()) {
+        return to_outcome(backwards);
+    }
+    return to_outcome(store.make_vector(backwards.value()));
+}
+// d69a301a-9c24-4fe1-85e6-fb8db1eb2121 end
 
 /// Makes a string of the characters of @p text in reverse order.
 template <class Heap>
@@ -1104,6 +1172,10 @@ template <class Heap, class Args>
         if (op == builtin_op::reverse && text != nullptr) {
             return reversed_string(store, *text);
         }
+        auto const *vector = std::get_if<value_vector>(&args[0]);
+        if (op == builtin_op::reverse && vector != nullptr) {
+            return reversed_vector(store, *vector, known);
+        }
         if (!is_false(args[0], known) && !is_cons(args[0])) {
             return foundation::parse_error{{}, "argument must be a list"};
         }
@@ -1153,9 +1225,13 @@ template <class Heap, class Args>
                 .head};
     }
     case builtin_op::nreverse:
-        // A string cannot yet change, so NREVERSE makes a fresh one.
+        // A string cannot yet change, so NREVERSE makes a fresh one, and
+        // a vector follows it.
         if (auto const *text = std::get_if<value_string>(&args[0])) {
             return reversed_string(store, *text);
+        }
+        if (auto const *vector = std::get_if<value_vector>(&args[0])) {
+            return reversed_vector(store, *vector, known);
         }
         if (!is_false(args[0], known) && !is_cons(args[0])) {
             return foundation::parse_error{{}, "argument must be a list"};
@@ -1191,11 +1267,13 @@ template <class Heap, class Args>
             return to_outcome(store.make_string(
                 store.string(text->ref).substr(start, end - start)));
         }
-        return to_outcome(
-            build_list(store,
-                       store.list(follow_cdrs(store, args[0], start).tail) |
-                           std::views::take(end - start),
-                       nil_value(known), known));
+        auto const elements =
+            store.list(follow_cdrs(store, listed(store, args[0]), start).tail) |
+            std::views::take(end - start);
+        if (std::holds_alternative<value_vector>(args[0])) {
+            return make_vector_of(store, elements, known);
+        }
+        return to_outcome(build_list(store, elements, nil_value(known), known));
     }
     case builtin_op::elt: {
         if (!is_sequence(args[0], known)) {
@@ -1210,7 +1288,29 @@ template <class Heap, class Args>
                 value{value_character{store.string(text->ref)[*index]}}};
         }
         return outcome{
-            store.cell(as_cons(follow_cdrs(store, args[0], *index).tail)).car};
+            store
+                .cell(as_cons(
+                    follow_cdrs(store, listed(store, args[0]), *index).tail))
+                .car};
+    }
+    case builtin_op::vector_:
+        return make_vector_of(store, args, known);
+    case builtin_op::vectorp:
+        return outcome{boolean_value(is_vector(args[0]), known)};
+    case builtin_op::simple_vector_p:
+        return outcome{boolean_value(
+            std::holds_alternative<value_vector>(args[0]), known)};
+    case builtin_op::svref:
+    case builtin_op::aref: {
+        bool const simple = std::holds_alternative<value_vector>(args[0]);
+        if (op == builtin_op::svref ? !simple : !is_vector(args[0])) {
+            return foundation::parse_error{{}, "argument must be a vector"};
+        }
+        auto const index = as_index(args[1]);
+        if (!index || *index >= sequence_length(store, args[0])) {
+            return foundation::parse_error{{}, "array index out of range"};
+        }
+        return apply_list_operation(builtin_op::elt, args, store, known);
     }
     case builtin_op::copy_tree:
         return to_outcome(copy_tree(store, args[0]));
@@ -1364,6 +1464,10 @@ template <class Heap, class Args>
     case builtin_op::copy_seq:
         if (auto const *text = std::get_if<value_string>(&args[0])) {
             return to_outcome(store.make_string(store.string(text->ref)));
+        }
+        if (auto const *vector = std::get_if<value_vector>(&args[0])) {
+            return make_vector_of(
+                store, store.list(store.vector_contents(*vector)), known);
         }
         return apply_list_operation(builtin_op::copy_list, args, store, known);
     default:
@@ -1631,8 +1735,9 @@ template <class Heap, class Args>
     case builtin_op::values_list:
         return detail::spread_list(store, args[0], known);
     case builtin_op::length:
-        if (auto const *text = std::get_if<value_string>(&args[0])) {
-            return outcome{value{value_fixnum{text->ref.length}}};
+        if (detail::is_vector(args[0])) {
+            return outcome{
+                value{value_fixnum{detail::sequence_length(store, args[0])}}};
         }
         if (!is_false(args[0], known) && !detail::is_cons(args[0])) {
             return foundation::parse_error{{}, "argument must be a sequence"};
@@ -1774,6 +1879,16 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
         }
         return type_failure{args[2], "INTEGER"};
     }
+    case builtin_op::svref:
+        if (!std::holds_alternative<value_vector>(args[0])) {
+            return type_failure{args[0], "SIMPLE-VECTOR"};
+        }
+        return type_failure{args[1], "INTEGER"};
+    case builtin_op::aref:
+        if (!detail::is_vector(args[0])) {
+            return type_failure{args[0], "ARRAY"};
+        }
+        return type_failure{args[1], "INTEGER"};
     case builtin_op::length:
     case builtin_op::copy_seq:
         if (detail::is_sequence(args[0], known)) {

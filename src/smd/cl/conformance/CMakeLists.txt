@@ -97,6 +97,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     cl_corpus_slices(list_library 8 17)
     cl_corpus_slices(characters_and_strings 8 20)
     cl_corpus_slices(string_sequences 8 19)
+    cl_corpus_slices(vectors 8 18)
 
     include(Catch)
     catch_discover_tests(cl_conformance_test)

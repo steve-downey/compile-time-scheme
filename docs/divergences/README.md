@@ -48,7 +48,7 @@ Five classes:
 | DIV-0004 | orgit transclusion worktree path | `process` | already resolved, then superseded by tag pinning; it is the evidence D1 is obsolete |
 | DIV-0006 | reserved temp names instead of `gensym` | `defect` | Closed for live host macros at C5b; COND/CASE require fresh identities at C5d |
 | DIV-0007 | datum arena is caller-owned | `defect` | dangling-view lifetime design; closes under D12 |
-| DIV-0008 | nested backquote has no depth tracking | `defect` | Closed for live list templates at C5b; vectors remain diagnosed under DIV-0036 |
+| DIV-0008 | nested backquote has no depth tracking | `defect` | Closed for live list templates at C5b, and for vector templates by the vectors lane (DIV-0036) |
 | DIV-0009 | recursive `defun` unsupported | `defect` | **the headline defect**; closes under D12, witnessed in R5 |
 | DIV-0010 | `defmacro` scope and lambda list | mixed | per-form scope `defect` closed for `cl` at C5c; remaining macro limits are DIV-0037 |
 | DIV-0011 | uncaught `throw` runs cleanups | `scope-decision` | closed for `cl` by the conditions lane: the throw signals `control-error` before unwinding; archived iterations unchanged |
@@ -72,13 +72,14 @@ Five classes:
 | DIV-0029 | superseding a ratified decision | `process` | accepted-permanent; establishes the pattern D32 (`docs/cl-language-scoping.md`) follows |
 | DIV-0034 | `sbcl_differential.test.cpp` validates the corpus, not `cl` | `process` | accepted-permanent; the reader-layer differential the name promised lands separately, in `conformance/reader_differential.test.cpp` (A4, broadened A5) |
 | DIV-0035 | SBCL 2.2.9 copies a parameter captured by an optional default | `toolchain` | C3 uses the interpreter for this witness; `cl` retains shared locations |
-| DIV-0036 | vector backquote templates await value storage | `scope-decision` | diagnosed per the C5b plan; reopen when vectors execute |
+| DIV-0036 | vector backquote templates await value storage | `scope-decision` | closed by the vectors lane: a vector template applies VECTOR to the list it builds |
 | DIV-0037 | top-level DEFMACRO, source-data expansions, no keyword destructuring | `scope-decision` | diagnosed per C5c; may be pinned |
 | DIV-0038 | SBCL compiles a top-level `progn` as one unit | `toolchain` | the SBCL differential runs every form under SBCL's interpreter |
 | DIV-0039 | malformed COND and CASE clauses are diagnosed | `scope-decision` | SBCL warns for some; revisit if a program needs that reading |
 | DIV-0040 | condition system is a fixed set of standard types, without restarts | `scope-decision` | no DEFINE-CONDITION, compound type specifiers or debugger; restarts since 2026-12-13, without condition association, reports or machine-established restarts; some machine errors stay unsignaled; may be pinned |
-| DIV-0041 | list operations take lists only, and a subset of the library | `scope-decision` | no strings or vectors as sequences, no `:count`, many list functions absent; improper lists rejected before a walk; may be pinned |
-| DIV-0042 | characters are bytes with ASCII meaning, and strings do not change | `scope-decision` | 256 codes, only ASCII letters and digits; no SETF of CHAR or destructive string functions; a literal is fresh each evaluation; strings are simple and not yet sequences; may be pinned |
+| DIV-0041 | list operations take lists only, and a subset of the library | `scope-decision` | strings and vectors are sequences since 2026-12-24 and 2026-12-25, except to SORT; many sequence functions absent; improper lists rejected before a walk; may be pinned |
+| DIV-0042 | characters are bytes with ASCII meaning, and strings do not change | `scope-decision` | 256 codes, only ASCII letters and digits; no SETF of CHAR or destructive string functions; a literal is fresh each evaluation; strings are simple, and sequences since 2026-12-24; may be pinned |
+| DIV-0043 | vectors are simple, of one dimension, and do not change | `scope-decision` | no SETF of SVREF or AREF, no specialized or adjustable arrays; a literal is fresh each evaluation; reads walk a list; may be pinned |
 
 There is no DIV-0005; the number was never issued.
 There are no DIV-0030 through DIV-0033 either; DIV-0034 is the next number issued after DIV-0029.
