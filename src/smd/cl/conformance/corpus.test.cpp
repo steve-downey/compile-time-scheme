@@ -298,3 +298,12 @@ TEST_CASE("CorpusTest - Places") {
         CHECK(satisfies(c));
     });
 }
+
+TEST_CASE("CorpusTest - PlaceMacros") {
+    std::ranges::for_each(smd::cl::conformance::place_macros,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

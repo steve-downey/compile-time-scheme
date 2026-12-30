@@ -777,6 +777,44 @@ NREVERSE and DELETE of a string or a vector still make a fresh one, which ANSI a
 This step adds four builtins, taking their number from 171 to 175 and their characters from 1,439 to 1,475, so the symbol tables stay at 256 entries and 2,048 characters.
 The largest of the 16 new conformance slices peaks at 2.87 GB under Asan, and the driver test at 8.98 GB, against 8.95 GB before.
 
+** Macros that read a place and then store into it
+:PROPERTIES:
+:CUSTOM_ID: 1306fc60-5d72-4d3d-872f-c60f22ec7018
+:END:
+
+SETF evaluates a place's arguments once because it uses each of them once.
+INCF, DECF, PUSH, POP, PSETF, ROTATEF and SHIFTF read a place and then store into it, so they use the arguments twice, and have to evaluate them into variables first.
+ANSI describes that with a setf expansion: temporaries, their values, a store variable, a storing form and a reading form.
+=cl= has no DEFSETF and no GET-SETF-EXPANSION for a program to see one, so the expander keeps a smaller shape inside itself, a /place access/: the place's operator, a fresh uninterned temporary for each of its arguments, and the LET* bindings of those temporaries to the arguments.
+A variable has no arguments, and so no bindings.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::a9c4f5f4-a7e3-4eb7-ab19-7cd81a1b16c3]] :lines 2- :src cpp :end "a9c4f5f4-a7e3-4eb7-ab19-7cd81a1b16c3 end"
+
+The reading form calls the place's operator on the temporaries, and the storing form is SETF's, built over the temporaries instead of the arguments.
+So a list place still stores with =(car (rplaca cell object))=, with NTHCDR for NTH and SECOND through TENTH, and the expansion walks the list twice: once to read and once to store.
+Binding the cell itself instead would save the second walk, at the cost of a second storing form for each kind of list place.
+=(incf (svref v (f)) d)= becomes, with each =place= a different uninterned symbol,
+
+#+begin_src lisp
+(let* ((place v) (place (f)))
+  (%set-svref place place (+ (svref place place) d)))
+#+end_src
+
+so =v=, then =(f)=, then the element, then =d= are evaluated once each, in that order, as CLHS 5.1.1.1 requires.
+The temporaries are made by the same =fresh= as OR's, so the expansion captures no name of the program's (DIV-0006).
+
+PUSH binds its item first when the place has arguments, since the item is evaluated before them.
+POP binds the list it reads, stores its CDR and returns its CAR; from an empty list it stores and returns =nil=, as =(cdr nil)= and =(car nil)= are both =nil=.
+PSETF, ROTATEF and SHIFTF take several places, and each place gets its own LET*, nested in order, binding its arguments and then one more temporary: the new object for PSETF, and the place's old value for the other two.
+SHIFTF's new value is bound last, after every place has been read.
+The stores then run in order inside the innermost LET*.
+One LET* per place keeps every binding list to at most four bindings, where a single LET* for three SVREF places would need nine, wider than the eight children a form may have in the tests.
+
+INCF and DECF add with =+= and =-=, which take fixnums only, so a place holding anything else signals a =type-error=, as SBCL does.
+Neither checks for overflow, because =+= and =-= do not: DIV-0045 records that a sum outside =int= is undefined in the machine, as it was before this step.
+
+The largest of the 16 new conformance slices peaks at 3.48 GB under Asan, and the driver test at 9.03 GB, against 8.98 GB before.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.
