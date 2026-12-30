@@ -751,12 +751,67 @@ constexpr auto strings_are_read_and_copied() -> bool {
            copied != text &&
            store.string(std::get<value_string>(copied).ref) == "abc";
 }
+
+// REVERSE, NREVERSE and SUBSEQ return a fresh string for a string, and ELT
+// reads an element of either sequence.
+constexpr auto strings_are_sequences() -> bool {
+    store_type store;
+    auto const text = store.make_string("abc").value();
+    auto const at = [&](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known);
+    };
+    auto const spelled = [&store](outcome const &made) {
+        return store.string(std::get<value_string>(made.as_value()).ref);
+    };
+    auto const xs = at(builtin_op::list, {number(1), number(2)}).as_value();
+    auto const reversed = at(builtin_op::reverse, {text});
+    auto const turned = at(builtin_op::nreverse, {text});
+    return spelled(reversed) == "cba" && spelled(turned) == "cba" &&
+           reversed.as_value() != turned.as_value() &&
+           store.string(std::get<value_string>(text).ref) == "abc" &&
+           spelled(at(builtin_op::subseq, {text, number(1)})) == "bc" &&
+           spelled(at(builtin_op::subseq, {text, number(1), number(1)})) ==
+               "" &&
+           at(builtin_op::subseq, {text, number(2), number(4)}).is_error() &&
+           at(builtin_op::elt, {text, number(2)}).as_value() ==
+               character('c') &&
+           at(builtin_op::elt, {xs, number(1)}).as_value() == number(2) &&
+           at(builtin_op::elt, {text, number(3)}).is_error() &&
+           at(builtin_op::elt, {xs, number(2)}).is_error();
+}
+
+// A sequence function given an object that is no sequence names SEQUENCE,
+// and a bad index names INTEGER.
+constexpr auto sequence_type_failures_name_the_type() -> bool {
+    store_type store;
+    auto const text = store.make_string("abc").value();
+    auto const failure = [&](builtin_op op, std::initializer_list<value> vs) {
+        return smd::cl::eval::argument_type_failure(op, args_of(vs), store,
+                                                    known);
+    };
+    auto const reversed = failure(builtin_op::reverse, {number(5)});
+    auto const cut = failure(builtin_op::subseq, {number(5), number(0)});
+    auto const past = failure(builtin_op::subseq, {text, number(4)});
+    auto const read = failure(builtin_op::elt, {number(5), number(0)});
+    auto const index = failure(builtin_op::elt, {text, number(3)});
+    return reversed && reversed->expected == "SEQUENCE" && cut &&
+           cut->expected == "SEQUENCE" && past && past->expected == "INTEGER" &&
+           read && read->expected == "SEQUENCE" && index &&
+           index->datum == number(3) && index->expected == "INTEGER" &&
+           !failure(builtin_op::reverse, {text});
+}
 } // namespace
 static_assert(characters_convert_and_compare());
 static_assert(character_type_failures_name_the_type());
 static_assert(strings_are_read_and_copied());
+static_assert(strings_are_sequences());
+static_assert(sequence_type_failures_name_the_type());
 TEST_CASE("BuiltinTest - CharactersAndStrings") {
     CHECK(characters_convert_and_compare());
     CHECK(character_type_failures_name_the_type());
     CHECK(strings_are_read_and_copied());
+}
+TEST_CASE("BuiltinTest - StringsAreSequences") {
+    CHECK(strings_are_sequences());
+    CHECK(sequence_type_failures_name_the_type());
 }
