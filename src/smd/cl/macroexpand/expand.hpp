@@ -115,15 +115,16 @@ enum class host_macro {
     conditional,
     selection,
     exit,
-    value_binding, ///< MULTIPLE-VALUE-BIND.
-    value_list,    ///< MULTIPLE-VALUE-LIST.
-    value_prog1,   ///< MULTIPLE-VALUE-PROG1.
-    handler_bind,  ///< HANDLER-BIND.
-    handler_case,  ///< HANDLER-CASE.
-    ignore_errors, ///< IGNORE-ERRORS.
-    restart_bind,  ///< RESTART-BIND.
-    restart_case,  ///< RESTART-CASE.
-    simple_restart ///< WITH-SIMPLE-RESTART.
+    value_binding,  ///< MULTIPLE-VALUE-BIND.
+    value_list,     ///< MULTIPLE-VALUE-LIST.
+    value_prog1,    ///< MULTIPLE-VALUE-PROG1.
+    handler_bind,   ///< HANDLER-BIND.
+    handler_case,   ///< HANDLER-CASE.
+    ignore_errors,  ///< IGNORE-ERRORS.
+    restart_bind,   ///< RESTART-BIND.
+    restart_case,   ///< RESTART-CASE.
+    simple_restart, ///< WITH-SIMPLE-RESTART.
+    places          ///< SETF.
 };
 enum class syntax {
     quote,
@@ -245,6 +246,10 @@ struct builder {
                                               children const &clauses)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto with_simple_restart(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto setf(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto store(int place, int object)
         -> foundation::result<int>;
 };
 
@@ -575,6 +580,9 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
     }
     if (op == host_macro::simple_restart) {
         return with_simple_restart(values);
+    }
+    if (op == host_macro::places) {
+        return setf(values);
     }
     if (op == host_macro::handler_case) {
         if (values.size() < 2) {
@@ -1783,6 +1791,133 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::with_simple_restart(
 }
 // d6224306-79ce-4336-9790-cff4d33be2b5 end
 
+// 7c8067c3-ba7d-452e-97b7-ce4b7eea7d8a
+/// `(setf place object...)` stores each object in its place in turn, and
+/// returns the last object, or `nil` with none (CLHS SETF).
+///
+/// One pair becomes one storing form, and several become a PROGN of them,
+/// so each pair's place and object are evaluated before the next pair's.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::setf(
+    children const &values) -> foundation::result<int> {
+    auto const pairs = values | std::views::drop(1);
+    if (pairs.size() % 2 != 0) {
+        return foundation::parse_error{
+            {}, "setf takes places and objects in pairs"};
+    }
+    if (pairs.empty()) {
+        return named("NIL");
+    }
+    auto const stores = foundation::fold_left_short(
+        pairs | std::views::chunk(2), children{},
+        [&](children made, auto const &pair) -> foundation::result<children> {
+            return foundation::fmap(
+                [&](int stored) {
+                    made.push_back(stored);
+                    return made;
+                },
+                store(pair[0], pair[1]));
+        });
+    return foundation::and_then(stores, [&](children const &forms) {
+        return forms.size() == 1 ? foundation::result<int>{forms[0]}
+                                 : form("PROGN", forms);
+    });
+}
+
+/// The form that stores @p object in @p place, and returns it.
+///
+/// A variable is stored by SETQ. A place on a list stores through RPLACA
+/// or RPLACD, and reads the object back with CAR or CDR, since RPLACA
+/// returns the cons: `(setf (nth n list) v)` becomes
+/// `(car (rplaca (nthcdr n list) v))`. ELT, SVREF, AREF, CHAR and SCHAR
+/// call a store builtin that takes the place's arguments and the object
+/// and returns the object. Every form calls functions only, so each of the
+/// place's arguments, and then the object, is evaluated once, left to
+/// right, as CLHS 5.1.1.1 requires, and no temporary variable is bound.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::store(
+    int place, int object) -> foundation::result<int> {
+    if (out.is_leaf(place)) {
+        if (!symbol_at(out, place).valid()) {
+            return foundation::parse_error{
+                {}, "setf place must be a variable or a form"};
+        }
+        return form("SETQ", pack({place, object}));
+    }
+    // The kinds of place, and how many arguments each takes.
+    enum class kind { first, rest, nth, builtin };
+    struct place_form {
+        std::string_view name;
+        kind how;
+        int arguments;
+        int ordinal = 0; ///< Which element FIRST to TENTH names.
+        std::string_view store = {};
+    };
+    constexpr std::array<place_form, 19> forms{{
+        {"CAR", kind::first, 1},
+        {"CDR", kind::rest, 1},
+        {"REST", kind::rest, 1},
+        {"FIRST", kind::first, 1},
+        {"SECOND", kind::first, 1, 1},
+        {"THIRD", kind::first, 1, 2},
+        {"FOURTH", kind::first, 1, 3},
+        {"FIFTH", kind::first, 1, 4},
+        {"SIXTH", kind::first, 1, 5},
+        {"SEVENTH", kind::first, 1, 6},
+        {"EIGHTH", kind::first, 1, 7},
+        {"NINTH", kind::first, 1, 8},
+        {"TENTH", kind::first, 1, 9},
+        {"NTH", kind::nth, 2},
+        {"ELT", kind::builtin, 2, 0, "%SET-ELT"},
+        {"SVREF", kind::builtin, 2, 0, "%SET-SVREF"},
+        {"AREF", kind::builtin, 2, 0, "%SET-AREF"},
+        {"CHAR", kind::builtin, 2, 0, "%SET-CHAR"},
+        {"SCHAR", kind::builtin, 2, 0, "%SET-CHAR"},
+    }};
+    auto const id = head_id(out, place);
+    auto const names = [&](place_form const &candidate) {
+        auto const found = symbols.find(candidate.name);
+        return id.valid() && found && *found == id;
+    };
+    auto const found = std::ranges::find_if(forms, names);
+    if (found == forms.end()) {
+        return foundation::parse_error{{}, "setf place is not supported"};
+    }
+    place_form const &shape = *found;
+    children operands;
+    operands.append_range(out.branch(place).children | std::views::drop(1));
+    if (operands.size() != shape.arguments) {
+        return foundation::parse_error{
+            {}, "setf place has the wrong number of arguments"};
+    }
+    if (shape.how == kind::builtin) {
+        operands.push_back(object);
+        return form(shape.store, std::move(operands));
+    }
+    auto const cell = [&]() -> foundation::result<int> {
+        if (shape.how == kind::nth) {
+            return form("NTHCDR", pack({operands[0], operands[1]}));
+        }
+        if (shape.ordinal == 0) {
+            return operands[0];
+        }
+        return foundation::and_then(
+            leaf(reader::datum_atom{reader::datum_fixnum{shape.ordinal}}),
+            [&](int index) {
+                return form("NTHCDR", pack({index, operands[0]}));
+            });
+    };
+    bool const tail = shape.how == kind::rest;
+    return foundation::and_then(cell(), [&](int at) {
+        return foundation::and_then(
+            form(tail ? "RPLACD" : "RPLACA", pack({at, object})),
+            [&](int replaced) {
+                return form(tail ? "CDR" : "CAR", pack({replaced}));
+            });
+    });
+}
+// 7c8067c3-ba7d-452e-97b7-ce4b7eea7d8a end
+
 // fd714faf-0d6c-43e8-9936-d15b035255fc
 template <class Tree, class Symbols>
 constexpr auto smd::cl::macroexpand::detail::guard_statement(
@@ -1822,7 +1957,8 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
                                "IGNORE-ERRORS",
                                "RESTART-BIND",
                                "RESTART-CASE",
-                               "WITH-SIMPLE-RESTART"};
+                               "WITH-SIMPLE-RESTART",
+                               "SETF"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);

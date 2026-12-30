@@ -308,8 +308,8 @@ Conditions and restarts are complete.
 The sequence library's two list steps are implemented, and its functions take strings and vectors.
 Both steps of strings and characters, executable characters and strings and then the sequence functions on strings, are implemented.
 The first step of vectors, simple vectors as values and as sequences, is implemented.
-Changing a string or a vector in place waits for SETF.
-The next step, SETF of the built-in places, is briefed in `step-brief-language.md`.
+The first step of places and SETF, SETF of the built-in places, is implemented, so strings and vectors can change.
+The next step, the macros that read and write a place, is briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

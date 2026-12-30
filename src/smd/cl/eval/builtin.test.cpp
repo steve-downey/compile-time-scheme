@@ -859,9 +859,66 @@ constexpr auto vector_type_failures_name_the_type() -> bool {
            index->expected == "INTEGER" && !reversed;
 }
 
+// The store builtins under SETF of ELT, SVREF, AREF and CHAR change the
+// object in place and return the object stored. A vector made from a list
+// does not share it, so the store leaves the list alone.
+constexpr auto stores_change_the_sequence() -> bool {
+    store_type store;
+    auto const at = [&](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known);
+    };
+    auto const list = at(builtin_op::list, {number(1), number(2)}).as_value();
+    auto const v = at(builtin_op::vector_, {number(1), number(2)}).as_value();
+    auto const text = store.make_string("ab").value();
+    auto const stored = at(builtin_op::set_svref, {v, number(1), number(7)});
+    auto const in_list = at(builtin_op::set_elt, {list, number(0), number(5)});
+    auto const in_text =
+        at(builtin_op::set_char, {text, number(1), character('z')});
+    auto const by_aref =
+        at(builtin_op::set_aref, {text, number(0), character('y')});
+    return stored.as_value() == number(7) &&
+           at(builtin_op::svref, {v, number(1)}).as_value() == number(7) &&
+           in_list.as_value() == number(5) &&
+           at(builtin_op::car, {list}).as_value() == number(5) &&
+           in_text.as_value() == character('z') &&
+           by_aref.as_value() == character('y') &&
+           store.string(std::get<value_string>(text).ref) == "yz" &&
+           at(builtin_op::set_char, {text, number(0), number(1)}).is_error() &&
+           at(builtin_op::set_svref, {text, number(0), number(1)}).is_error() &&
+           at(builtin_op::set_elt, {v, number(2), number(1)}).is_error();
+}
+
+// A store names the sequence's type for an object that cannot hold one,
+// INTEGER for a bad index, and CHARACTER for a string's non-character.
+constexpr auto store_type_failures_name_the_type() -> bool {
+    store_type store;
+    auto const text = store.make_string("a").value();
+    auto const failure = [&](builtin_op op, std::initializer_list<value> vs) {
+        return smd::cl::eval::argument_type_failure(op, args_of(vs), store,
+                                                    known);
+    };
+    auto const named = [](auto const &found, std::string_view type) {
+        return found && found->expected == type;
+    };
+    return named(failure(builtin_op::set_elt, {number(5), number(0), nil()}),
+                 "SEQUENCE") &&
+           named(failure(builtin_op::set_svref, {text, number(0), nil()}),
+                 "SIMPLE-VECTOR") &&
+           named(failure(builtin_op::set_aref, {nil(), number(0), nil()}),
+                 "ARRAY") &&
+           named(failure(builtin_op::set_char, {nil(), number(0), nil()}),
+                 "STRING") &&
+           named(failure(builtin_op::set_char, {text, number(3), nil()}),
+                 "INTEGER") &&
+           named(failure(builtin_op::set_char, {text, number(0), nil()}),
+                 "CHARACTER");
+}
+
 static_assert(strings_are_sequences());
 static_assert(vectors_are_sequences());
 static_assert(vector_type_failures_name_the_type());
+static_assert(stores_change_the_sequence());
+static_assert(store_type_failures_name_the_type());
 static_assert(sequence_type_failures_name_the_type());
 TEST_CASE("BuiltinTest - CharactersAndStrings") {
     CHECK(characters_convert_and_compare());
@@ -875,4 +932,8 @@ TEST_CASE("BuiltinTest - StringsAreSequences") {
 TEST_CASE("BuiltinTest - VectorsAreSequences") {
     CHECK(vectors_are_sequences());
     CHECK(vector_type_failures_name_the_type());
+}
+TEST_CASE("BuiltinTest - StoresChangeTheSequence") {
+    CHECK(stores_change_the_sequence());
+    CHECK(store_type_failures_name_the_type());
 }

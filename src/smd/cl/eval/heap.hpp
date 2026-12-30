@@ -108,6 +108,13 @@ class heap {
     [[nodiscard]] constexpr auto string(string_ref ref) const
         -> std::string_view;
 
+    /// Replaces the character at @p index of the string @p ref names.
+    ///
+    /// A string owns its run of the pool, so the store changes that string
+    /// and no other, and the string keeps its length and its identity.
+    /// @pre 0 <= index < ref.length, and ref names a string of this heap
+    constexpr auto set_char(string_ref ref, int index, char c) -> void;
+
     /// Makes a fresh vector whose elements are the proper list @p elements,
     /// or diagnoses a full heap.
     ///
@@ -299,6 +306,17 @@ heap<MaxCells, MaxStringChars, MaxClosures>::string(string_ref ref) const
     return std::string_view{chars_.begin() + ref.offset,
                             static_cast<std::size_t>(ref.length)};
 }
+
+// 72b9271c-0092-4d72-80d0-5ea54d76a317
+template <int MaxCells, int MaxStringChars, int MaxClosures>
+constexpr auto
+heap<MaxCells, MaxStringChars, MaxClosures>::set_char(string_ref ref, int index,
+                                                      char c) -> void {
+    assert(index >= 0 && index < ref.length &&
+           ref.offset + ref.length <= chars_.size());
+    chars_[ref.offset + index] = c;
+}
+// 72b9271c-0092-4d72-80d0-5ea54d76a317 end
 
 // 06633b1c-9134-489b-b099-e87ca33d30d3
 template <int MaxCells, int MaxStringChars, int MaxClosures>

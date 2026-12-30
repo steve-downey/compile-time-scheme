@@ -470,3 +470,38 @@ TEST_CASE("ExpandTest - MultipleValueMacros") {
     CHECK(expands_to("(multiple-value-bind a (f))", "error"));
     CHECK(offered_calls("(multiple-value-bind (m) (m) (m))") == 2);
 }
+
+// SETF stores each object in its place in turn. A variable stores by SETQ,
+// a place on a list through RPLACA or RPLACD, read back with CAR or CDR,
+// and ELT, SVREF, AREF, CHAR and SCHAR through a store builtin. No
+// temporary is bound: each form calls functions only, so its arguments
+// are evaluated once, left to right.
+static_assert(expands_to("(setf)", "NIL"));
+static_assert(expands_to("(setf x 1)", "(SETQ X 1)"));
+static_assert(expands_to("(setf x 1 y 2)", "(PROGN (SETQ X 1) (SETQ Y 2))"));
+static_assert(expands_to("(setf (car p) v)", "(CAR (RPLACA P V))"));
+static_assert(expands_to("(setf (rest p) v)", "(CDR (RPLACD P V))"));
+static_assert(expands_to("(setf (first p) v)", "(CAR (RPLACA P V))"));
+static_assert(expands_to("(setf (third p) v)",
+                         "(CAR (RPLACA (NTHCDR 2 P) V))"));
+static_assert(expands_to("(setf (nth n p) v)",
+                         "(CAR (RPLACA (NTHCDR N P) V))"));
+static_assert(expands_to("(setf (elt s i) v)", "(%SET-ELT S I V)"));
+static_assert(expands_to("(setf (svref s i) v)", "(%SET-SVREF S I V)"));
+static_assert(expands_to("(setf (aref s i) v)", "(%SET-AREF S I V)"));
+static_assert(expands_to("(setf (schar s i) v)", "(%SET-CHAR S I V)"));
+static_assert(expands_to("(setf (car (when a b)) (or c))",
+                         "(CAR (RPLACA (IF A (PROGN B) NIL) C))"));
+static_assert(expands_to("(quote (setf x 1))", "(QUOTE (SETF X 1))"));
+static_assert(expands_to("(setf x)", "error"));
+static_assert(expands_to("(setf (car) 1)", "error"));
+static_assert(expands_to("(setf (aref v 0 0) 1)", "error"));
+static_assert(expands_to("(setf (foo x) 1)", "error"));
+static_assert(expands_to("(setf 5 1)", "error"));
+
+TEST_CASE("ExpandTest - Setf") {
+    CHECK(expands_to("(setf x 1 y 2)", "(PROGN (SETQ X 1) (SETQ Y 2))"));
+    CHECK(expands_to("(setf (nth n p) v)", "(CAR (RPLACA (NTHCDR N P) V))"));
+    CHECK(expands_to("(setf (char s i) v)", "(%SET-CHAR S I V)"));
+    CHECK(expands_to("(setf (foo x) 1)", "error"));
+}
