@@ -264,3 +264,12 @@ TEST_CASE("CorpusTest - ListLibrary") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - CharactersAndStrings") {
+    std::ranges::for_each(smd::cl::conformance::characters_and_strings,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

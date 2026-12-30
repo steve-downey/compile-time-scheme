@@ -6,6 +6,7 @@
 #include <smd/cl/eval/condition.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/outcome.hpp>
+#include <smd/cl/eval/text.hpp>
 #include <smd/cl/eval/value.hpp>
 #include <smd/cl/foundation/fold_left_short.hpp>
 #include <smd/cl/foundation/parse_error.hpp>
@@ -54,104 +55,147 @@ enum class builtin_op : unsigned char {
     add,      ///< `(+ number...)`
     subtract, ///< `(- number number...)`
     multiply, ///< `(* number...)`
-    numeric_equal,    ///< `(= number...)`
-    less,             ///< `(< number...)`
-    greater,          ///< `(> number...)`
-    funcall,          ///< Invoked by the machine, without C++ recursion.
-    apply,            ///< Spreads a proper list and schedules another call.
-    values,           ///< `(values object...)`: returns each argument.
-    values_list,      ///< `(values-list list)`: returns each element.
-    signal,           ///< Signals a condition; invoked by the machine.
-    error,            ///< Signals an error; invoked by the machine.
-    warn,             ///< Signals a warning; invoked by the machine.
-    handler_bind,     ///< Runs a thunk with a handler cluster established.
-    make_condition,   ///< `(make-condition type initarg...)`
-    typep,            ///< `(typep object type)`, for condition types.
-    format_control,   ///< `(simple-condition-format-control condition)`
-    format_arguments, ///< `(simple-condition-format-arguments condition)`
-    datum,            ///< `(type-error-datum condition)`
-    expected_type,    ///< `(type-error-expected-type condition)`
-    name,             ///< `(cell-error-name condition)`
-    restart_bind,     ///< Runs a thunk with a restart cluster established.
-    compute_restarts, ///< `(compute-restarts [condition])`
-    find_restart,     ///< `(find-restart identifier [condition])`
-    invoke_restart,   ///< `(invoke-restart restart argument...)`
-    restart_name,     ///< `(restart-name restart)`
-    abort,            ///< `(abort [condition])`
-    continue_,        ///< `(continue [condition])`
-    muffle_warning,   ///< `(muffle-warning [condition])`
-    store_value,      ///< `(store-value value [condition])`
-    use_value,        ///< `(use-value value [condition])`
-    cerror,           ///< `(cerror continue-format-control datum argument...)`
-    equal,            ///< `(equal a b)`; compares structure on the machine.
-    first,            ///< `(first list)`; FIRST through TENTH are adjacent.
-    second,           ///< `(second list)`
-    third,            ///< `(third list)`
-    fourth,           ///< `(fourth list)`
-    fifth,            ///< `(fifth list)`
-    sixth,            ///< `(sixth list)`
-    seventh,          ///< `(seventh list)`
-    eighth,           ///< `(eighth list)`
-    ninth,            ///< `(ninth list)`
-    tenth,            ///< `(tenth list)`
-    rest,             ///< `(rest list)`
-    nth,              ///< `(nth n list)`
-    nthcdr,           ///< `(nthcdr n list)`
-    last,             ///< `(last list [n])`
-    list_star,        ///< `(list* object... list)`
-    copy_list,        ///< `(copy-list list)`
-    reverse,          ///< `(reverse list)`
-    nconc,            ///< `(nconc list...)`; joins the lists in place.
-    nreverse,         ///< `(nreverse list)`; reverses the cells in place.
-    rplaca,           ///< `(rplaca cons object)`
-    rplacd,           ///< `(rplacd cons object)`
-    subseq,           ///< `(subseq list start [end])`
-    copy_tree,        ///< `(copy-tree tree)`
-    acons,            ///< `(acons key datum alist)`
-    pairlis,          ///< `(pairlis keys data [alist])`
-    member,           ///< `(member item list &key test test-not key)`
-    assoc,            ///< `(assoc item alist &key test test-not key)`
-    rassoc,           ///< `(rassoc item alist &key test test-not key)`
-    member_if,        ///< `(member-if predicate list &key key)`
-    member_if_not,    ///< `(member-if-not predicate list &key key)`
-    assoc_if,         ///< `(assoc-if predicate alist &key key)`
-    assoc_if_not,     ///< `(assoc-if-not predicate alist &key key)`
-    rassoc_if,        ///< `(rassoc-if predicate alist &key key)`
-    rassoc_if_not,    ///< `(rassoc-if-not predicate alist &key key)`
-    mapcar,           ///< `(mapcar function list...)`
-    mapc,             ///< `(mapc function list...)`
-    mapcan,           ///< `(mapcan function list...)`
-    maplist,          ///< `(maplist function list...)`
-    mapl,             ///< `(mapl function list...)`
-    mapcon,           ///< `(mapcon function list...)`
-    some,             ///< `(some predicate list...)`
-    every,            ///< `(every predicate list...)`
-    notany,           ///< `(notany predicate list...)`
-    notevery,         ///< `(notevery predicate list...)`
-    reduce,           ///< `(reduce function list &key ...)`
-    find,             ///< `(find item list &key ...)`
-    find_if,          ///< `(find-if predicate list &key ...)`
-    find_if_not,      ///< `(find-if-not predicate list &key ...)`
-    position,         ///< `(position item list &key ...)`
-    position_if,      ///< `(position-if predicate list &key ...)`
-    position_if_not,  ///< `(position-if-not predicate list &key ...)`
-    count,            ///< `(count item list &key ...)`
-    count_if,         ///< `(count-if predicate list &key ...)`
-    count_if_not,     ///< `(count-if-not predicate list &key ...)`
-    remove,           ///< `(remove item list &key ...)`
-    remove_if,        ///< `(remove-if predicate list &key ...)`
-    remove_if_not,    ///< `(remove-if-not predicate list &key ...)`
-    delete_,          ///< `(delete item list &key ...)`
-    delete_if,        ///< `(delete-if predicate list &key ...)`
-    delete_if_not,    ///< `(delete-if-not predicate list &key ...)`
-    sort,             ///< `(sort list predicate &key key)`
-    stable_sort,      ///< `(stable-sort list predicate &key key)`
-    union_,           ///< `(union list list &key test test-not key)`
-    intersection,     ///< `(intersection list list &key ...)`
-    set_difference,   ///< `(set-difference list list &key ...)`
-    subsetp,          ///< `(subsetp list list &key ...)`
-    adjoin,           ///< `(adjoin item list &key test test-not key)`
-    subst             ///< `(subst new old tree &key test test-not key)`
+    numeric_equal,     ///< `(= number...)`
+    less,              ///< `(< number...)`
+    greater,           ///< `(> number...)`
+    funcall,           ///< Invoked by the machine, without C++ recursion.
+    apply,             ///< Spreads a proper list and schedules another call.
+    values,            ///< `(values object...)`: returns each argument.
+    values_list,       ///< `(values-list list)`: returns each element.
+    signal,            ///< Signals a condition; invoked by the machine.
+    error,             ///< Signals an error; invoked by the machine.
+    warn,              ///< Signals a warning; invoked by the machine.
+    handler_bind,      ///< Runs a thunk with a handler cluster established.
+    make_condition,    ///< `(make-condition type initarg...)`
+    typep,             ///< `(typep object type)`, for condition types.
+    format_control,    ///< `(simple-condition-format-control condition)`
+    format_arguments,  ///< `(simple-condition-format-arguments condition)`
+    datum,             ///< `(type-error-datum condition)`
+    expected_type,     ///< `(type-error-expected-type condition)`
+    name,              ///< `(cell-error-name condition)`
+    restart_bind,      ///< Runs a thunk with a restart cluster established.
+    compute_restarts,  ///< `(compute-restarts [condition])`
+    find_restart,      ///< `(find-restart identifier [condition])`
+    invoke_restart,    ///< `(invoke-restart restart argument...)`
+    restart_name,      ///< `(restart-name restart)`
+    abort,             ///< `(abort [condition])`
+    continue_,         ///< `(continue [condition])`
+    muffle_warning,    ///< `(muffle-warning [condition])`
+    store_value,       ///< `(store-value value [condition])`
+    use_value,         ///< `(use-value value [condition])`
+    cerror,            ///< `(cerror continue-format-control datum argument...)`
+    equal,             ///< `(equal a b)`; compares structure on the machine.
+    first,             ///< `(first list)`; FIRST through TENTH are adjacent.
+    second,            ///< `(second list)`
+    third,             ///< `(third list)`
+    fourth,            ///< `(fourth list)`
+    fifth,             ///< `(fifth list)`
+    sixth,             ///< `(sixth list)`
+    seventh,           ///< `(seventh list)`
+    eighth,            ///< `(eighth list)`
+    ninth,             ///< `(ninth list)`
+    tenth,             ///< `(tenth list)`
+    rest,              ///< `(rest list)`
+    nth,               ///< `(nth n list)`
+    nthcdr,            ///< `(nthcdr n list)`
+    last,              ///< `(last list [n])`
+    list_star,         ///< `(list* object... list)`
+    copy_list,         ///< `(copy-list list)`
+    reverse,           ///< `(reverse list)`
+    nconc,             ///< `(nconc list...)`; joins the lists in place.
+    nreverse,          ///< `(nreverse list)`; reverses the cells in place.
+    rplaca,            ///< `(rplaca cons object)`
+    rplacd,            ///< `(rplacd cons object)`
+    subseq,            ///< `(subseq list start [end])`
+    copy_tree,         ///< `(copy-tree tree)`
+    acons,             ///< `(acons key datum alist)`
+    pairlis,           ///< `(pairlis keys data [alist])`
+    characterp,        ///< `(characterp object)`
+    stringp,           ///< `(stringp object)`
+    string,            ///< `(string designator)`; reads a symbol's name.
+    char_code,         ///< `(char-code character)`
+    code_char,         ///< `(code-char code)`
+    char_upcase,       ///< `(char-upcase character)`
+    char_downcase,     ///< `(char-downcase character)`
+    upper_case_p,      ///< `(upper-case-p character)`
+    lower_case_p,      ///< `(lower-case-p character)`
+    alpha_char_p,      ///< `(alpha-char-p character)`
+    alphanumericp,     ///< `(alphanumericp character)`
+    digit_char_p,      ///< `(digit-char-p character [radix])`
+    char_eq,           ///< `(char= character...)`; CHAR= to CHAR>= in order.
+    char_ne,           ///< `(char/= character...)`
+    char_lt,           ///< `(char< character...)`
+    char_gt,           ///< `(char> character...)`
+    char_le,           ///< `(char<= character...)`
+    char_ge,           ///< `(char>= character...)`
+    char_equal,        ///< `(char-equal character...)`, ignoring case.
+    char_not_equal,    ///< `(char-not-equal character...)`
+    char_lessp,        ///< `(char-lessp character...)`
+    char_greaterp,     ///< `(char-greaterp character...)`
+    char_not_greaterp, ///< `(char-not-greaterp character...)`
+    char_not_lessp,    ///< `(char-not-lessp character...)`
+    char_,             ///< `(char string index)`
+    schar,             ///< `(schar string index)`
+    copy_seq,          ///< `(copy-seq sequence)`
+    make_string,       ///< `(make-string size &key initial-element)`
+    string_eq,         ///< `(string= a b &key ...)`; STRING= to STRING>=.
+    string_ne,         ///< `(string/= a b &key ...)`
+    string_lt,         ///< `(string< a b &key ...)`
+    string_gt,         ///< `(string> a b &key ...)`
+    string_le,         ///< `(string<= a b &key ...)`
+    string_ge,         ///< `(string>= a b &key ...)`
+    string_equal,      ///< `(string-equal a b &key ...)`, ignoring case.
+    string_not_equal,  ///< `(string-not-equal a b &key ...)`
+    string_lessp,      ///< `(string-lessp a b &key ...)`
+    string_greaterp,   ///< `(string-greaterp a b &key ...)`
+    string_not_greaterp, ///< `(string-not-greaterp a b &key ...)`
+    string_not_lessp,    ///< `(string-not-lessp a b &key ...)`
+    string_upcase,       ///< `(string-upcase designator &key start end)`
+    string_downcase,     ///< `(string-downcase designator &key start end)`
+    string_capitalize,   ///< `(string-capitalize designator &key start end)`
+    member,              ///< `(member item list &key test test-not key)`
+    assoc,               ///< `(assoc item alist &key test test-not key)`
+    rassoc,              ///< `(rassoc item alist &key test test-not key)`
+    member_if,           ///< `(member-if predicate list &key key)`
+    member_if_not,       ///< `(member-if-not predicate list &key key)`
+    assoc_if,            ///< `(assoc-if predicate alist &key key)`
+    assoc_if_not,        ///< `(assoc-if-not predicate alist &key key)`
+    rassoc_if,           ///< `(rassoc-if predicate alist &key key)`
+    rassoc_if_not,       ///< `(rassoc-if-not predicate alist &key key)`
+    mapcar,              ///< `(mapcar function list...)`
+    mapc,                ///< `(mapc function list...)`
+    mapcan,              ///< `(mapcan function list...)`
+    maplist,             ///< `(maplist function list...)`
+    mapl,                ///< `(mapl function list...)`
+    mapcon,              ///< `(mapcon function list...)`
+    some,                ///< `(some predicate list...)`
+    every,               ///< `(every predicate list...)`
+    notany,              ///< `(notany predicate list...)`
+    notevery,            ///< `(notevery predicate list...)`
+    reduce,              ///< `(reduce function list &key ...)`
+    find,                ///< `(find item list &key ...)`
+    find_if,             ///< `(find-if predicate list &key ...)`
+    find_if_not,         ///< `(find-if-not predicate list &key ...)`
+    position,            ///< `(position item list &key ...)`
+    position_if,         ///< `(position-if predicate list &key ...)`
+    position_if_not,     ///< `(position-if-not predicate list &key ...)`
+    count,               ///< `(count item list &key ...)`
+    count_if,            ///< `(count-if predicate list &key ...)`
+    count_if_not,        ///< `(count-if-not predicate list &key ...)`
+    remove,              ///< `(remove item list &key ...)`
+    remove_if,           ///< `(remove-if predicate list &key ...)`
+    remove_if_not,       ///< `(remove-if-not predicate list &key ...)`
+    delete_,             ///< `(delete item list &key ...)`
+    delete_if,           ///< `(delete-if predicate list &key ...)`
+    delete_if_not,       ///< `(delete-if-not predicate list &key ...)`
+    sort,                ///< `(sort list predicate &key key)`
+    stable_sort,         ///< `(stable-sort list predicate &key key)`
+    union_,              ///< `(union list list &key test test-not key)`
+    intersection,        ///< `(intersection list list &key ...)`
+    set_difference,      ///< `(set-difference list list &key ...)`
+    subsetp,             ///< `(subsetp list list &key ...)`
+    adjoin,              ///< `(adjoin item list &key test test-not key)`
+    subst                ///< `(subst new old tree &key test test-not key)`
 };
 
 /// Returns true if @p op walks a list and calls a function the program
@@ -176,6 +220,52 @@ enum class builtin_op : unsigned char {
 }
 
 /// Returns the slot a condition reader reads, if @p op is one.
+/// Returns the comparison @p op makes and whether it ignores case, if it is
+/// one of CHAR= through CHAR-NOT-LESSP.
+[[nodiscard]] constexpr auto char_order_of(builtin_op op)
+    -> std::optional<std::pair<text_order, bool>> {
+    int const offset =
+        static_cast<int>(op) - static_cast<int>(builtin_op::char_eq);
+    if (offset < 0 || offset >= 2 * text_order_count) {
+        return std::nullopt;
+    }
+    return std::pair{static_cast<text_order>(offset % text_order_count),
+                     offset >= text_order_count};
+}
+
+/// Returns the comparison @p op makes and whether it ignores case, if it is
+/// one of STRING= through STRING-NOT-LESSP.
+[[nodiscard]] constexpr auto string_order_of(builtin_op op)
+    -> std::optional<std::pair<text_order, bool>> {
+    int const offset =
+        static_cast<int>(op) - static_cast<int>(builtin_op::string_eq);
+    if (offset < 0 || offset >= 2 * text_order_count) {
+        return std::nullopt;
+    }
+    return std::pair{static_cast<text_order>(offset % text_order_count),
+                     offset >= text_order_count};
+}
+
+/// Returns the conversion @p op makes, if it is STRING-UPCASE,
+/// STRING-DOWNCASE or STRING-CAPITALIZE.
+[[nodiscard]] constexpr auto case_conversion_of(builtin_op op)
+    -> std::optional<text_case> {
+    int const offset =
+        static_cast<int>(op) - static_cast<int>(builtin_op::string_upcase);
+    if (offset < 0 || offset > 2) {
+        return std::nullopt;
+    }
+    return static_cast<text_case>(offset);
+}
+
+/// Returns true if @p op reads a string designator or keyword arguments,
+/// which need the symbol table's names, so that the machine runs it.
+[[nodiscard]] constexpr auto reads_names(builtin_op op) -> bool {
+    return op == builtin_op::string || op == builtin_op::make_string ||
+           string_order_of(op).has_value() ||
+           case_conversion_of(op).has_value();
+}
+
 [[nodiscard]] constexpr auto slot_read_by(builtin_op op)
     -> std::optional<condition_slot> {
     int const offset =
@@ -229,6 +319,16 @@ struct builtin_arity {
     case builtin_op::subseq:
     case builtin_op::pairlis:
         return {2, 3};
+    case builtin_op::digit_char_p:
+        return {1, 2};
+    case builtin_op::char_:
+    case builtin_op::schar:
+        return {2, 2};
+    case builtin_op::make_string:
+    case builtin_op::string_upcase:
+    case builtin_op::string_downcase:
+    case builtin_op::string_capitalize:
+        return {1, -1};
     case builtin_op::acons:
         return {3, 3};
     case builtin_op::subst:
@@ -256,6 +356,12 @@ struct builtin_arity {
     case builtin_op::cerror:
         return {2, -1};
     default:
+        if (char_order_of(op)) {
+            return {1, -1};
+        }
+        if (string_order_of(op)) {
+            return {2, -1};
+        }
         return walks_list(op) ? builtin_arity{2, -1} : builtin_arity{1, 1};
     }
 }
@@ -295,7 +401,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 115> builtins{{
+inline constexpr std::array<builtin_entry, 158> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -368,6 +474,49 @@ inline constexpr std::array<builtin_entry, 115> builtins{{
     {"COPY-TREE", builtin_op::copy_tree},
     {"ACONS", builtin_op::acons},
     {"PAIRLIS", builtin_op::pairlis},
+    {"CHARACTERP", builtin_op::characterp},
+    {"STRINGP", builtin_op::stringp},
+    {"STRING", builtin_op::string},
+    {"CHAR-CODE", builtin_op::char_code},
+    {"CODE-CHAR", builtin_op::code_char},
+    {"CHAR-UPCASE", builtin_op::char_upcase},
+    {"CHAR-DOWNCASE", builtin_op::char_downcase},
+    {"UPPER-CASE-P", builtin_op::upper_case_p},
+    {"LOWER-CASE-P", builtin_op::lower_case_p},
+    {"ALPHA-CHAR-P", builtin_op::alpha_char_p},
+    {"ALPHANUMERICP", builtin_op::alphanumericp},
+    {"DIGIT-CHAR-P", builtin_op::digit_char_p},
+    {"CHAR=", builtin_op::char_eq},
+    {"CHAR/=", builtin_op::char_ne},
+    {"CHAR<", builtin_op::char_lt},
+    {"CHAR>", builtin_op::char_gt},
+    {"CHAR<=", builtin_op::char_le},
+    {"CHAR>=", builtin_op::char_ge},
+    {"CHAR-EQUAL", builtin_op::char_equal},
+    {"CHAR-NOT-EQUAL", builtin_op::char_not_equal},
+    {"CHAR-LESSP", builtin_op::char_lessp},
+    {"CHAR-GREATERP", builtin_op::char_greaterp},
+    {"CHAR-NOT-GREATERP", builtin_op::char_not_greaterp},
+    {"CHAR-NOT-LESSP", builtin_op::char_not_lessp},
+    {"CHAR", builtin_op::char_},
+    {"SCHAR", builtin_op::schar},
+    {"COPY-SEQ", builtin_op::copy_seq},
+    {"MAKE-STRING", builtin_op::make_string},
+    {"STRING=", builtin_op::string_eq},
+    {"STRING/=", builtin_op::string_ne},
+    {"STRING<", builtin_op::string_lt},
+    {"STRING>", builtin_op::string_gt},
+    {"STRING<=", builtin_op::string_le},
+    {"STRING>=", builtin_op::string_ge},
+    {"STRING-EQUAL", builtin_op::string_equal},
+    {"STRING-NOT-EQUAL", builtin_op::string_not_equal},
+    {"STRING-LESSP", builtin_op::string_lessp},
+    {"STRING-GREATERP", builtin_op::string_greaterp},
+    {"STRING-NOT-GREATERP", builtin_op::string_not_greaterp},
+    {"STRING-NOT-LESSP", builtin_op::string_not_lessp},
+    {"STRING-UPCASE", builtin_op::string_upcase},
+    {"STRING-DOWNCASE", builtin_op::string_downcase},
+    {"STRING-CAPITALIZE", builtin_op::string_capitalize},
     {"MEMBER", builtin_op::member},
     {"ASSOC", builtin_op::assoc},
     {"RASSOC", builtin_op::rassoc},
@@ -1061,6 +1210,122 @@ template <class Args>
     return foundation::parse_error{{}, "not a numeric operation"};
 }
 
+// b7287297-13b5-4a8b-890e-4662aed306aa
+/// Returns the character @p v holds, if it holds one.
+[[nodiscard]] constexpr auto as_character(value const &v)
+    -> std::optional<char> {
+    auto const *held = std::get_if<value_character>(&v);
+    return held != nullptr ? std::optional<char>{held->value} : std::nullopt;
+}
+
+/// Returns true if @p v is a character.
+[[nodiscard]] constexpr auto is_character(value const &v) -> bool {
+    return std::holds_alternative<value_character>(v);
+}
+
+/// The operations on characters and strings that read no symbol's name:
+/// the character predicates and conversions, CHAR= and its relatives, CHAR
+/// and SCHAR, and COPY-SEQ.
+template <class Heap, class Args>
+[[nodiscard]] constexpr auto apply_text_operation(builtin_op op,
+                                                  Args const &args, Heap &store,
+                                                  standard_symbols known)
+    -> outcome {
+    switch (op) {
+    case builtin_op::characterp:
+        return outcome{boolean_value(is_character(args[0]), known)};
+    case builtin_op::stringp:
+        return outcome{boolean_value(
+            std::holds_alternative<value_string>(args[0]), known)};
+    case builtin_op::code_char: {
+        auto const code = as_index(args[0]);
+        if (!code) {
+            return foundation::parse_error{
+                {}, "code-char needs a nonnegative integer"};
+        }
+        if (*code >= char_code_limit) {
+            return outcome{nil_value(known)};
+        }
+        return outcome{value{value_character{static_cast<char>(*code)}}};
+    }
+    case builtin_op::char_:
+    case builtin_op::schar: {
+        auto const *text = std::get_if<value_string>(&args[0]);
+        if (text == nullptr) {
+            return foundation::parse_error{{}, "argument must be a string"};
+        }
+        auto const index = as_index(args[1]);
+        if (!index || *index >= text->ref.length) {
+            return foundation::parse_error{{}, "string index out of range"};
+        }
+        return outcome{value{value_character{store.string(text->ref)[*index]}}};
+    }
+    case builtin_op::copy_seq:
+        if (auto const *text = std::get_if<value_string>(&args[0])) {
+            return to_outcome(store.make_string(store.string(text->ref)));
+        }
+        return apply_list_operation(builtin_op::copy_list, args, store, known);
+    default:
+        break;
+    }
+    auto const characters =
+        args |
+        std::views::take(op == builtin_op::digit_char_p ? 1 : args.size());
+    if (!std::ranges::all_of(characters, is_character)) {
+        return foundation::parse_error{{}, "argument must be a character"};
+    }
+    if (auto const order = char_order_of(op)) {
+        auto const chars = args | std::views::transform([](value const &v) {
+                               return std::get<value_character>(v).value;
+                           });
+        return outcome{boolean_value(
+            chars_in_order(order->first, order->second, chars), known)};
+    }
+    char const c = std::get<value_character>(args[0]).value;
+    auto const character = [](char made) {
+        return outcome{value{value_character{made}}};
+    };
+    switch (op) {
+    case builtin_op::char_code:
+        return outcome{value{value_fixnum{eval::char_code(c)}}};
+    case builtin_op::char_upcase:
+        return character(upcase(c));
+    case builtin_op::char_downcase:
+        return character(downcase(c));
+    case builtin_op::upper_case_p:
+        return outcome{boolean_value(is_upper(c), known)};
+    case builtin_op::lower_case_p:
+        return outcome{boolean_value(is_lower(c), known)};
+    case builtin_op::alpha_char_p:
+        return outcome{boolean_value(is_alpha(c), known)};
+    case builtin_op::alphanumericp:
+        return outcome{boolean_value(is_alphanumeric(c), known)};
+    case builtin_op::digit_char_p: {
+        auto const radix =
+            args.size() > 1 ? as_index(args[1]) : std::optional<int>{10};
+        if (!radix || *radix < 2 || *radix > 36) {
+            return foundation::parse_error{
+                {}, "radix must be an integer from 2 to 36"};
+        }
+        auto const weight = digit_weight(c, *radix);
+        return outcome{weight ? value{value_fixnum{*weight}}
+                              : nil_value(known)};
+    }
+    default:
+        break;
+    }
+    return foundation::parse_error{{}, "not a character operation"};
+}
+
+/// Returns true if @p op is one of the operations
+/// @ref apply_text_operation runs.
+[[nodiscard]] constexpr auto handles_text(builtin_op op) -> bool {
+    return static_cast<int>(op) >= static_cast<int>(builtin_op::characterp) &&
+           static_cast<int>(op) <= static_cast<int>(builtin_op::copy_seq) &&
+           !reads_names(op);
+}
+// b7287297-13b5-4a8b-890e-4662aed306aa end
+
 } // namespace detail
 
 } // namespace smd::cl::eval
@@ -1265,8 +1530,11 @@ template <class Heap, class Args>
     case builtin_op::values_list:
         return detail::spread_list(store, args[0], known);
     case builtin_op::length:
+        if (auto const *text = std::get_if<value_string>(&args[0])) {
+            return outcome{value{value_fixnum{text->ref.length}}};
+        }
         if (!is_false(args[0], known) && !detail::is_cons(args[0])) {
-            return foundation::parse_error{{}, "argument must be a list"};
+            return foundation::parse_error{{}, "argument must be a sequence"};
         }
         return outcome{value{value_fixnum{
             static_cast<int>(std::ranges::distance(store.list(args[0])))}}};
@@ -1278,9 +1546,12 @@ template <class Heap, class Args>
     case builtin_op::greater:
         return detail::apply_numeric(op, args, known);
     default:
-        if (walks_list(op)) {
+        if (walks_list(op) || reads_names(op)) {
             return foundation::parse_error{
                 {}, "function requires machine invocation"};
+        }
+        if (detail::handles_text(op)) {
+            return detail::apply_text_operation(op, args, store, known);
         }
         return detail::apply_list_operation(op, args, store, known);
     }
@@ -1321,7 +1592,6 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
     switch (op) {
     case builtin_op::car:
     case builtin_op::cdr:
-    case builtin_op::length:
     case builtin_op::values_list:
     case builtin_op::first:
     case builtin_op::second:
@@ -1394,6 +1664,28 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
         }
         return type_failure{args[2], "INTEGER"};
     }
+    case builtin_op::length:
+    case builtin_op::copy_seq:
+        if (is_list(args[0]) || std::holds_alternative<value_string>(args[0])) {
+            return std::nullopt;
+        }
+        return type_failure{args[0], "SEQUENCE"};
+    case builtin_op::code_char:
+        if (detail::as_index(args[0])) {
+            return std::nullopt;
+        }
+        return type_failure{args[0], "INTEGER"};
+    case builtin_op::char_:
+    case builtin_op::schar:
+        if (!std::holds_alternative<value_string>(args[0])) {
+            return type_failure{args[0], "STRING"};
+        }
+        return type_failure{args[1], "INTEGER"};
+    case builtin_op::digit_char_p:
+        if (!detail::is_character(args[0])) {
+            return type_failure{args[0], "CHARACTER"};
+        }
+        return type_failure{args[1], "INTEGER"};
     case builtin_op::restart_name:
         if (std::holds_alternative<value_restart>(args[0])) {
             return std::nullopt;
@@ -1412,6 +1704,13 @@ argument_type_failure(builtin_op op, Args const &args, Heap const &store,
         return type_failure{*bad, "NUMBER"};
     }
     default:
+        if (detail::handles_text(op)) {
+            auto const bad =
+                std::ranges::find_if_not(args, detail::is_character);
+            if (bad != std::ranges::end(args)) {
+                return type_failure{*bad, "CHARACTER"};
+            }
+        }
         return std::nullopt;
     }
 }

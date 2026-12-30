@@ -16,7 +16,7 @@
 #include <variant>
 
 namespace {
-using table = smd::cl::eval::symbol_table<192, 1536>;
+using table = smd::cl::eval::symbol_table<256, 2048>;
 using store = smd::cl::eval::heap<64, 64, 4>;
 using tree = smd::cl::reader::datum_tree<64, 16>;
 using smd::cl::eval::standard_symbols;
