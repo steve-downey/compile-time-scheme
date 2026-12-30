@@ -85,3 +85,16 @@ A store replaces one character in the string's own run of the pool, so it change
   The destructive string functions, such as NSTRING-UPCASE, FILL and REPLACE, are still absent, and NREVERSE and DELETE of a string still make a fresh one.
 - **Item 3 now matters to a store.**
   Storing into a string literal changes only the string that evaluation made, as DIV-0044 item 5 says.
+
+## 2026-12-26: the functions that change a string in place
+
+The third step of the sequence library (`step-brief-language.md`, branch `cl-destructive-sequences`) adds FILL, REPLACE, NSTRING-UPCASE, NSTRING-DOWNCASE and NSTRING-CAPITALIZE, and makes SORT, STABLE-SORT and NREVERSE take a string and change it in place.
+
+- **Item 2 closes.**
+  Each of these changes the string's own run of the pool and returns the string itself.
+  DELETE of a string still makes a fresh one, which ANSI allows: a simple string cannot get shorter.
+- **Item 7 narrows.**
+  The N- forms of the case conversions are present.
+  NSTRING-UPCASE and its relatives take a string only, as ANSI says; given a symbol they signal a `type-error` naming `STRING`.
+- **Item 6 covers the new bounds.**
+  FILL, REPLACE and the N- forms given bounds that do not fit signal a `type-error` naming `INTEGER`.

@@ -164,6 +164,11 @@ enum class builtin_op : unsigned char {
     string_upcase,       ///< `(string-upcase designator &key start end)`
     string_downcase,     ///< `(string-downcase designator &key start end)`
     string_capitalize,   ///< `(string-capitalize designator &key start end)`
+    nstring_upcase,      ///< `(nstring-upcase string &key start end)`
+    nstring_downcase,    ///< `(nstring-downcase string &key start end)`
+    nstring_capitalize,  ///< `(nstring-capitalize string &key start end)`
+    fill,                ///< `(fill sequence item &key start end)`
+    replace,             ///< `(replace sequence sequence &key ...)`
     concatenate,         ///< `(concatenate result-type sequence...)`
     string_trim,         ///< `(string-trim bag designator)`
     string_left_trim,    ///< `(string-left-trim bag designator)`
@@ -264,15 +269,25 @@ enum class builtin_op : unsigned char {
 }
 
 /// Returns the conversion @p op makes, if it is STRING-UPCASE,
-/// STRING-DOWNCASE or STRING-CAPITALIZE.
+/// STRING-DOWNCASE or STRING-CAPITALIZE, or one of the NSTRING- forms that
+/// follow them in the same order.
 [[nodiscard]] constexpr auto case_conversion_of(builtin_op op)
     -> std::optional<text_case> {
     int const offset =
         static_cast<int>(op) - static_cast<int>(builtin_op::string_upcase);
-    if (offset < 0 || offset > 2) {
+    if (offset < 0 || offset >= 6) {
         return std::nullopt;
     }
-    return static_cast<text_case>(offset);
+    return static_cast<text_case>(offset % 3);
+}
+
+/// Returns true if @p op is NSTRING-UPCASE, NSTRING-DOWNCASE or
+/// NSTRING-CAPITALIZE, which convert a string in place.
+[[nodiscard]] constexpr auto converts_in_place(builtin_op op) -> bool {
+    return static_cast<int>(op) >=
+               static_cast<int>(builtin_op::nstring_upcase) &&
+           static_cast<int>(op) <=
+               static_cast<int>(builtin_op::nstring_capitalize);
 }
 
 /// Returns which ends STRING-TRIM, STRING-LEFT-TRIM or STRING-RIGHT-TRIM
@@ -299,7 +314,8 @@ enum class builtin_op : unsigned char {
            op == builtin_op::make_array || op == builtin_op::concatenate ||
            string_order_of(op).has_value() ||
            case_conversion_of(op).has_value() ||
-           trimmed_ends_of(op).has_value();
+           trimmed_ends_of(op).has_value() || op == builtin_op::fill ||
+           op == builtin_op::replace;
 }
 
 /// Returns true if @p op is a sequence function that the machine runs on
@@ -383,7 +399,13 @@ struct builtin_arity {
     case builtin_op::string_upcase:
     case builtin_op::string_downcase:
     case builtin_op::string_capitalize:
+    case builtin_op::nstring_upcase:
+    case builtin_op::nstring_downcase:
+    case builtin_op::nstring_capitalize:
         return {1, -1};
+    case builtin_op::fill:
+    case builtin_op::replace:
+        return {2, -1};
     case builtin_op::acons:
     case builtin_op::set_elt:
     case builtin_op::set_svref:
@@ -461,7 +483,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 175> builtins{{
+inline constexpr std::array<builtin_entry, 180> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -588,6 +610,11 @@ inline constexpr std::array<builtin_entry, 175> builtins{{
     {"STRING-UPCASE", builtin_op::string_upcase},
     {"STRING-DOWNCASE", builtin_op::string_downcase},
     {"STRING-CAPITALIZE", builtin_op::string_capitalize},
+    {"NSTRING-UPCASE", builtin_op::nstring_upcase},
+    {"NSTRING-DOWNCASE", builtin_op::nstring_downcase},
+    {"NSTRING-CAPITALIZE", builtin_op::nstring_capitalize},
+    {"FILL", builtin_op::fill},
+    {"REPLACE", builtin_op::replace},
     {"CONCATENATE", builtin_op::concatenate},
     {"STRING-TRIM", builtin_op::string_trim},
     {"STRING-LEFT-TRIM", builtin_op::string_left_trim},
@@ -1237,13 +1264,17 @@ template <class Heap, class Args>
                 .head};
     }
     case builtin_op::nreverse:
-        // A string cannot yet change, so NREVERSE makes a fresh one, and
-        // a vector follows it.
+        // A string reverses its own characters, and a vector relinks its
+        // own list of elements, so each keeps its identity and its storage.
         if (auto const *text = std::get_if<value_string>(&args[0])) {
-            return reversed_string(store, *text);
+            std::ranges::reverse(store.characters(text->ref));
+            return outcome{args[0]};
         }
         if (auto const *vector = std::get_if<value_vector>(&args[0])) {
-            return reversed_vector(store, *vector, known);
+            value const elements = store.vector_contents(*vector);
+            store.set_vector_contents(*vector,
+                                      reverse_in_place(store, elements, known));
+            return outcome{args[0]};
         }
         if (!is_false(args[0], known) && !is_cons(args[0])) {
             return foundation::parse_error{{}, "argument must be a list"};
@@ -1593,6 +1624,24 @@ template <class Heap, class Args>
         as_cons(follow_cdrs(store, listed(store, args[0]), *index).tail),
         args[2]);
     return outcome{args[2]};
+}
+
+/// Stores each of @p objects in the car of a cell of a list, from the cell
+/// @p tail on, in order, as FILL and REPLACE do to a list or a vector.
+///
+/// The cursor is the fold's state, as in @ref follow_cdrs. Each object is
+/// read before it is stored and before the cursor moves on, so @p objects
+/// may be a view of the same list starting at or after @p tail.
+/// @pre the list has a cell from @p tail on for each of @p objects
+template <class Heap, std::ranges::input_range Objects>
+constexpr auto store_elements(Heap &store, value tail, Objects &&objects)
+    -> void {
+    std::ranges::fold_left(std::forward<Objects>(objects), std::move(tail),
+                           [&store](value at, auto const &object) {
+                               cons_ref const cell = as_cons(at);
+                               store.set_car(cell, value{object});
+                               return store.cell(cell).cdr;
+                           });
 }
 // 3dd07104-488b-4cb6-ab1f-9819d0a081a7 end
 

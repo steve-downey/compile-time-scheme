@@ -176,6 +176,34 @@ constexpr auto a_store_changes_one_string() -> bool {
            store.string(std::get<value_string>(second.value()).ref) == "abc";
 }
 
+// A string's characters change through the span it gives, and only that
+// string's; a vector given a new list of elements keeps its identity.
+constexpr auto sequences_change_through_the_heap() -> bool {
+    store_type store;
+    auto const first = store.make_string("abc");
+    auto const second = store.make_string("abc");
+    auto const tail = store.cons(number(2), nil());
+    if (!first.has_value() || !second.has_value() || !tail.has_value()) {
+        return false;
+    }
+    auto const changed = std::get<value_string>(first.value()).ref;
+    std::ranges::reverse(store.characters(changed));
+    auto const elements = store.cons(number(1), tail.value());
+    auto const made = store.make_vector(elements.value());
+    auto const other = store.cons(number(3), nil());
+    if (!made.has_value() || !other.has_value()) {
+        return false;
+    }
+    auto const vector = std::get<value_vector>(made.value());
+    auto const replacement = store.cons(number(4), other.value());
+    store.set_vector_contents(vector, replacement.value());
+    return store.string(changed) == "cba" &&
+           store.string(std::get<value_string>(second.value()).ref) == "abc" &&
+           store.characters(changed).size() == 3 &&
+           store.vector_contents(vector) == replacement.value() &&
+           store.vector_length(vector) == 2;
+}
+
 constexpr auto closures_remember_node_and_environment() -> bool {
     store_type store;
     auto const made = store.make_closure(9, number(3));
@@ -226,6 +254,7 @@ static_assert(an_unmeasured_range_makes_a_string());
 static_assert(empty_strings_are_distinct());
 static_assert(a_vector_holds_its_list_and_length());
 static_assert(a_store_changes_one_string());
+static_assert(sequences_change_through_the_heap());
 static_assert(closures_remember_node_and_environment());
 static_assert(a_full_heap_is_diagnosed());
 static_assert(a_full_string_pool_is_diagnosed());
@@ -246,6 +275,8 @@ TEST_CASE("HeapTest - Allocation") {
     CHECK(an_unmeasured_range_makes_a_string());
     CHECK(empty_strings_are_distinct());
     CHECK(a_vector_holds_its_list_and_length());
+    CHECK(a_store_changes_one_string());
+    CHECK(sequences_change_through_the_heap());
     CHECK(closures_remember_node_and_environment());
 }
 

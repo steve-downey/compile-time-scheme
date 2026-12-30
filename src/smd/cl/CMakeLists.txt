@@ -8,6 +8,13 @@
 # test programs room without moving any check to run time.
 add_compile_options($<$<CXX_COMPILER_ID:GNU>:-fconstexpr-ops-limit=134217728>)
 
+# Constant evaluation holds several gigabytes per translation unit until the
+# unit ends.  Ninja runs at most two compiles from this pool at once, so a
+# build fits in the memory of a CI runner; other generators ignore pools.  The
+# pool takes every test target with a unit over about 3 GB: the conformance
+# test and its slices, the machine test, and the macro expander test.
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS cl_constexpr_heavy=2)
+
 add_subdirectory(foundation)
 add_subdirectory(symbol)
 add_subdirectory(reader)

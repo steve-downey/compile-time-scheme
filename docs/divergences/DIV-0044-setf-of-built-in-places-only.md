@@ -66,3 +66,16 @@ The second step of the places lane (`step-brief-language.md`, branch `cl-place-m
   A wrong number of arguments to any of them, an odd number to PSETF, or a place that is not supported is an error when the program is expanded, and HANDLER-CASE cannot catch it.
   The messages name the macro where the macro's own arguments are wrong, and SETF where the place is.
 - INCF and DECF of a sum outside `int` are undefined, as `+` and `-` are; DIV-0045 records that.
+
+## 2026-12-26: PUSHNEW, and the functions that change a sequence in place
+
+The third step of the sequence library (`step-brief-language.md`, branch `cl-destructive-sequences`) adds PUSHNEW, FILL, REPLACE and the N- case conversions, and makes NREVERSE of a string or a vector work in place.
+
+- **Item 2 narrows.**
+  PUSHNEW expands as PUSH does, into SETF's storing form, with ADJOIN in place of CONS and its keyword arguments passed on in the call.
+  DEFINE-MODIFY-MACRO is still absent.
+- **Item 4 covers PUSHNEW.**
+  PUSHNEW with no place, or with an odd number of keyword arguments, is an error when the program is expanded; an unknown keyword is an error from ADJOIN when the form runs.
+- **Item 6 changes.**
+  NREVERSE of a string or a vector now changes it and returns it.
+  DELETE of a string or a vector still makes a fresh one.

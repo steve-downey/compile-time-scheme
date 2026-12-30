@@ -66,3 +66,17 @@ Every builtin that makes a vector builds a fresh list for it, and a walk over a 
   FILL, REPLACE, VECTOR-PUSH and VECTOR-POP are still absent, and NREVERSE and DELETE of a vector still make a fresh one.
 - **The reason a walk may read the list freely changes.**
   It was that nothing could change the list; now it is that the walk reads a copy.
+
+## 2026-12-26: the functions that change a vector in place
+
+The third step of the sequence library (`step-brief-language.md`, branch `cl-destructive-sequences`) adds FILL and REPLACE, and makes SORT, STABLE-SORT and NREVERSE take a vector and change it in place.
+
+- **Item 2 narrows.**
+  FILL and REPLACE store into the cars of the vector's own list, and NREVERSE relinks that list, so each returns the vector itself.
+  DELETE of a vector still makes a fresh one, which ANSI allows, and VECTOR-PUSH and VECTOR-POP are still absent, since there are no fill pointers.
+- **Item 6 gains two costs.**
+  SORT and STABLE-SORT of a vector, or of a string, sort a fresh list of the elements and store them back, so a sort takes a cell per element that the heap never gets back.
+  The copy keeps the vector whole while the predicate runs; sorting the vector's own cells would cut its list into runs that a predicate reading the vector would walk off.
+  REPLACE of a list or a vector into itself, written to later positions than it reads, finds each pair of cells by walking from the head, so it takes time in proportion to the square of the length.
+- **Item 7 narrows.**
+  SORT and STABLE-SORT take a vector, and SORT given an object that is no sequence names `SEQUENCE`.

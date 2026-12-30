@@ -131,7 +131,8 @@ enum class host_macro {
     pop,            ///< POP.
     parallel_set,   ///< PSETF.
     rotate,         ///< ROTATEF.
-    shift           ///< SHIFTF.
+    shift,          ///< SHIFTF.
+    push_new        ///< PUSHNEW.
 };
 
 /// How a place on a list or a sequence stores an object.
@@ -331,7 +332,7 @@ struct builder {
            children const &body) -> foundation::result<int>;
     [[nodiscard]] constexpr auto modify(host_macro op, children const &values)
         -> foundation::result<int>;
-    [[nodiscard]] constexpr auto push(children const &values)
+    [[nodiscard]] constexpr auto push(host_macro op, children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto pop(children const &values)
         -> foundation::result<int>;
@@ -692,8 +693,8 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
     if (op == host_macro::increment || op == host_macro::decrement) {
         return modify(op, values);
     }
-    if (op == host_macro::push) {
-        return push(values);
+    if (op == host_macro::push || op == host_macro::push_new) {
+        return push(op, values);
     }
     if (op == host_macro::pop) {
         return pop(values);
@@ -2206,13 +2207,22 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::modify(
 }
 
 /// `(push item place)` stores `(cons item place)` in the place and returns
-/// it. The item is evaluated first, so it gets its own temporary when the
-/// place has arguments.
+/// it, and `(pushnew item place &key ...)` stores
+/// `(adjoin item place &key ...)`. The item is evaluated first, so it gets
+/// its own temporary when the place has arguments. PUSHNEW's keyword
+/// arguments stay in the call to ADJOIN, after the place is read, so they
+/// are evaluated after the place's arguments, as CLHS 5.1.1.1 requires,
+/// and need no temporaries.
 template <class Tree, class Symbols>
 constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::push(
-    children const &values) -> foundation::result<int> {
-    if (values.size() != 3) {
+    host_macro op, children const &values) -> foundation::result<int> {
+    bool const adjoins = op == host_macro::push_new;
+    if (!adjoins && values.size() != 3) {
         return foundation::parse_error{{}, "push takes an item and a place"};
+    }
+    if (adjoins && (values.size() < 3 || values.size() % 2 == 0)) {
+        return foundation::parse_error{
+            {}, "pushnew takes an item, a place and keyword arguments"};
     }
     return foundation::and_then(
         access(values[2]), [&](place_access const &place) {
@@ -2235,8 +2245,12 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::push(
                 bindings.append_range(made | std::views::take(made.size() - 1));
                 bindings.append_range(place.bindings);
                 return foundation::and_then(reading(place), [&](int old) {
+                    children operands;
+                    operands.push_back(made[made.size() - 1]);
+                    operands.push_back(old);
+                    operands.append_range(values | std::views::drop(3));
                     return foundation::and_then(
-                        form("CONS", pack({made[made.size() - 1], old})),
+                        form(adjoins ? "ADJOIN" : "CONS", std::move(operands)),
                         [&](int cell) {
                             return foundation::and_then(
                                 storing(place, cell), [&](int stored) {
@@ -2460,7 +2474,8 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
                                "POP",
                                "PSETF",
                                "ROTATEF",
-                               "SHIFTF"};
+                               "SHIFTF",
+                               "PUSHNEW"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);

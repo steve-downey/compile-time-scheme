@@ -815,6 +815,48 @@ Neither checks for overflow, because =+= and =-= do not: DIV-0045 records that a
 
 The largest of the 16 new conformance slices peaks at 3.48 GB under Asan, and the driver test at 9.03 GB, against 8.98 GB before.
 
+** Sequence functions that change a sequence in place
+:PROPERTIES:
+:CUSTOM_ID: 9e8e5924-f811-4d85-a02e-83c882d480a6
+:END:
+
+SETF stores one element at a time.
+FILL, REPLACE, NSTRING-UPCASE and its relatives, and SORT, STABLE-SORT and NREVERSE of a string or a vector change many elements at once, through the same two kinds of store.
+A string's characters are a run of the heap's string pool, and the heap now hands out that run as a =std::span<char>=, so a change to a string is a range algorithm on the span: =std::ranges::fill= for FILL, =std::ranges::reverse= for NREVERSE, and =copy= or =copy_backward= for REPLACE.
+A list's elements, and a vector's, are the cars of the cells of a list, so a change to them stores into those cars, one after another.
+=store_elements= does that as a fold whose state is the cursor, the same shape as =follow_cdrs=, so no loop is written out.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::3dd07104-488b-4cb6-ab1f-9819d0a081a7]] :lines 2- :src cpp :end "3dd07104-488b-4cb6-ab1f-9819d0a081a7 end"
+
+None of these makes a new object, so each keeps the identity of the sequence it was given, and EQ of the result and the argument is true.
+FILL, REPLACE and the case conversions read keyword arguments, so they run on the machine beside STRING-UPCASE and the other functions that read a name, and none of them calls a function of the program's.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::8b8be8a2-3457-4e5b-af6f-8e50ceb7e097]] :lines 2- :src cpp :end "8b8be8a2-3457-4e5b-af6f-8e50ceb7e097 end"
+
+REPLACE of a sequence into itself, where the region read overlaps the region written, has to behave as if the region read were copied first (CLHS REPLACE).
+A string does that by copying away from the overlap: forwards when it writes before where it reads, backwards otherwise.
+A list or a vector written to positions before those it reads is safe the same way, since the fold reads each element before it stores and moves on.
+Written to later positions, it moves each element from the last back, finding both cells by walking from the head; that is quadratic in the length, and copying the region to fresh cells first would be linear but would take a cell per element that the heap never gets back.
+Two different lists that share cells are not the same object, and ANSI leaves REPLACE between them unpredictable.
+
+NSTRING-CAPITALIZE reads the character before each one it converts, to see whether a word starts there, and by then that character has been converted.
+Converting case keeps a letter a letter and a digit a digit, so what it reads still says where a word starts, and converting in place gives what STRING-CAPITALIZE gives.
+
+NREVERSE of a vector relinks the vector's own list of elements, as NREVERSE of a list does, and sets the vector's header cell to the new first cell, so the vector keeps its identity and uses no new cell.
+DELETE of a string or a vector still makes a fresh one: a simple string or vector cannot get shorter, and ANSI lets DELETE return a fresh sequence.
+
+SORT and STABLE-SORT of a string or a vector sort a fresh list of its elements, by the merge sort lists use, and then store the elements back in order.
+Sorting the vector's own cells would save the copy, but while a merge is in progress the vector's list is cut into runs, and a predicate that read the vector would walk off the end of a run.
+The copy keeps the vector whole for as long as the predicate can run, at the price of a cell per element.
+A string has no cells to relink, so it is sorted as a list of its characters, and those are written back through the span.
+The sort frame records the string or vector in =target=, and =sort_finish= does the storing back; a list's sort leaves =target= =nil= and returns the merged list, as before.
+
+PUSHNEW expands as PUSH does, with ADJOIN in place of CONS and the keyword arguments passed on to it.
+They stay in the call, after the place is read, so they are evaluated after the item and the place's arguments, as CLHS 5.1.1.1 requires, and need no temporaries.
+
+The 133 cases are checked at compile time in 17 slices of 8, and the largest slice peaks at 3.34 GB under Asan.
+The conformance driver test peaks at 9.06 GB, against 9.03 GB before this step.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

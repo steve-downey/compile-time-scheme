@@ -752,11 +752,13 @@ constexpr auto strings_are_read_and_copied() -> bool {
            store.string(std::get<value_string>(copied).ref) == "abc";
 }
 
-// REVERSE, NREVERSE and SUBSEQ return a fresh string for a string, and ELT
-// reads an element of either sequence.
+// REVERSE and SUBSEQ return a fresh string for a string, NREVERSE reverses
+// the string it is given and returns it, and ELT reads an element of either
+// sequence.
 constexpr auto strings_are_sequences() -> bool {
     store_type store;
     auto const text = store.make_string("abc").value();
+    auto const other = store.make_string("abc").value();
     auto const at = [&](builtin_op op, std::initializer_list<value> vs) {
         return apply_builtin(op, args_of(vs), store, known);
     };
@@ -765,9 +767,9 @@ constexpr auto strings_are_sequences() -> bool {
     };
     auto const xs = at(builtin_op::list, {number(1), number(2)}).as_value();
     auto const reversed = at(builtin_op::reverse, {text});
-    auto const turned = at(builtin_op::nreverse, {text});
+    auto const turned = at(builtin_op::nreverse, {other});
     return spelled(reversed) == "cba" && spelled(turned) == "cba" &&
-           reversed.as_value() != turned.as_value() &&
+           reversed.as_value() != text && turned.as_value() == other &&
            store.string(std::get<value_string>(text).ref) == "abc" &&
            spelled(at(builtin_op::subseq, {text, number(1)})) == "bc" &&
            spelled(at(builtin_op::subseq, {text, number(1), number(1)})) ==
@@ -914,7 +916,42 @@ constexpr auto store_type_failures_name_the_type() -> bool {
                  "CHARACTER");
 }
 
+// NREVERSE of a vector relinks the vector's own list and returns the
+// vector. NSTRING-UPCASE and its relatives make the conversions STRING-UPCASE
+// and its relatives make, and run on the machine, as FILL and REPLACE do,
+// since all of them read keyword arguments.
+constexpr auto sequences_change_in_place() -> bool {
+    store_type store;
+    auto const at = [&](builtin_op op, std::initializer_list<value> vs) {
+        return apply_builtin(op, args_of(vs), store, known);
+    };
+    auto const v =
+        at(builtin_op::vector_, {number(1), number(2), number(3)}).as_value();
+    auto const turned = at(builtin_op::nreverse, {v});
+    using smd::cl::eval::case_conversion_of;
+    using smd::cl::eval::converts_in_place;
+    using smd::cl::eval::reads_names;
+    using smd::cl::eval::text_case;
+    return turned.as_value() == v &&
+           at(builtin_op::svref, {v, number(0)}).as_value() == number(3) &&
+           at(builtin_op::svref, {v, number(2)}).as_value() == number(1) &&
+           at(builtin_op::length, {v}).as_value() == number(3) &&
+           case_conversion_of(builtin_op::nstring_upcase) ==
+               text_case::upcase &&
+           case_conversion_of(builtin_op::nstring_capitalize) ==
+               text_case::capitalize &&
+           case_conversion_of(builtin_op::string_downcase) ==
+               text_case::downcase &&
+           !case_conversion_of(builtin_op::fill) &&
+           converts_in_place(builtin_op::nstring_downcase) &&
+           !converts_in_place(builtin_op::string_downcase) &&
+           reads_names(builtin_op::fill) && reads_names(builtin_op::replace) &&
+           reads_names(builtin_op::nstring_upcase) &&
+           at(builtin_op::fill, {v, number(0)}).is_error();
+}
+
 static_assert(strings_are_sequences());
+static_assert(sequences_change_in_place());
 static_assert(vectors_are_sequences());
 static_assert(vector_type_failures_name_the_type());
 static_assert(stores_change_the_sequence());
@@ -928,6 +965,9 @@ TEST_CASE("BuiltinTest - CharactersAndStrings") {
 TEST_CASE("BuiltinTest - StringsAreSequences") {
     CHECK(strings_are_sequences());
     CHECK(sequence_type_failures_name_the_type());
+}
+TEST_CASE("BuiltinTest - SequencesChangeInPlace") {
+    CHECK(sequences_change_in_place());
 }
 TEST_CASE("BuiltinTest - VectorsAreSequences") {
     CHECK(vectors_are_sequences());

@@ -802,8 +802,57 @@ constexpr auto a_store_into_a_literal_changes_one_object() -> bool {
                   "(svref (funcall f) 0))",
                   1);
 }
+
+// SORT and NREVERSE of a string or a vector change that object and return
+// it, which ANSI allows and does not require, so these are pinned here and
+// not in the corpus checked against SBCL. The predicate sees the vector
+// whole while the sort runs, because the sort works on a copy of its list.
+constexpr auto sequences_change_in_place() -> bool {
+    return yields("(let ((v (vector 3 1 2))) (sort v #'<) "
+                  "(+ (* 100 (svref v 0)) (* 10 (svref v 1)) (svref v 2)))",
+                  123) &&
+           yields("(let ((s (copy-seq \"cab\"))) "
+                  "(if (eq s (sort s #'char<)) (char-code (char s 0)) 0))",
+                  97) &&
+           yields("(let ((v (vector 3 1 2))) (if (eq v (stable-sort v #'<)) "
+                  "(svref v 2) 0))",
+                  3) &&
+           yields("(let ((v (vector 3 1 2))) "
+                  "(sort v (lambda (a b) (svref v 2) (< a b))) (length v))",
+                  3) &&
+           yields("(let ((v (vector 1 2 3))) (if (eq v (nreverse v)) "
+                  "(svref v 0) 0))",
+                  3) &&
+           yields("(let ((s (copy-seq \"ab\"))) (if (eq s (nreverse s)) "
+                  "(char-code (char s 0)) 0))",
+                  98) &&
+           yields("(let ((v (vector 1 2 1))) (if (eq v (delete 1 v)) 0 "
+                  "(length v)))",
+                  3);
+}
+
+// FILL and REPLACE of a vector store into its own list of elements, so a
+// copy made before is unchanged; REPLACE of a list into itself, to later
+// positions, moves each element before it is overwritten.
+constexpr auto stores_reach_the_sequence() -> bool {
+    return yields("(let* ((v (vector 1 2 3)) (w (copy-seq v))) (fill v 0) "
+                  "(+ (svref w 0) (svref w 1) (svref w 2)))",
+                  6) &&
+           yields("(let ((l (list 1 2 3 4))) (replace l l :start1 2) "
+                  "(+ (* 1000 (first l)) (* 100 (second l)) "
+                  "(* 10 (third l)) (fourth l)))",
+                  1212) &&
+           yields("(let ((v (vector 1 2 3 4))) (replace v v :start1 1) "
+                  "(+ (* 1000 (svref v 0)) (* 100 (svref v 1)) "
+                  "(* 10 (svref v 2)) (svref v 3)))",
+                  1123) &&
+           is_error("(fill (cons 1 2) 0)") &&
+           is_error("(replace (list 1) (cons 1 2))");
+}
 } // namespace
 
+static_assert(sequences_change_in_place());
+static_assert(stores_reach_the_sequence());
 static_assert(a_store_into_a_literal_changes_one_object());
 static_assert(strings_compare_on_the_machine());
 static_assert(a_walk_visits_a_vector());
@@ -829,6 +878,11 @@ TEST_CASE("MachineTest - Stores") {
 TEST_CASE("MachineTest - Vectors") {
     CHECK(a_walk_visits_a_vector());
     CHECK(make_array_fills_a_vector());
+}
+
+TEST_CASE("MachineTest - DestructiveSequences") {
+    CHECK(sequences_change_in_place());
+    CHECK(stores_reach_the_sequence());
 }
 
 TEST_CASE("MachineTest - ListLibrary") {
