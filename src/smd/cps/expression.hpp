@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cstddef>
+#include <functional>
+#include <numeric>
 #include <optional>
 #include <string_view>
 #include <system_error>
@@ -21,11 +23,16 @@
 #include <vector>
 
 /// The toy source language: fully parenthesised prefix arithmetic over
-/// integers, with one free variable `x`.
+/// integers, with one free variable `x` and one serious operator, `!`.
 ///
-/// This is scaffolding for the generator in <smd/cps/compile_program.hpp>
-/// and is meant to be replaced by the real reader and elaborator. It is an
-/// ordinary `constexpr` parser; nothing in it knows about reflection.
+/// `(! e)` has the value of `e`. It stands for a term that may call a
+/// function or suspend, so an encoding that separates serious terms from
+/// trivial ones has to complete it through a continuation.
+///
+/// This is scaffolding for the generators in <smd/cps/compile_program.hpp>
+/// and <smd/cps/linear_plan.hpp>, and is meant to be replaced by the real
+/// reader and elaborator. It is an ordinary `constexpr` parser; nothing in it
+/// knows about reflection.
 namespace smd::cps {
 
 /// An integer literal in source.
@@ -46,9 +53,27 @@ struct variable_term {
 /// What a leaf of an expression can be.
 using term = std::variant<literal_term, variable_term>;
 
+/// The serious operator, `!`, of one operand.
+struct perform_form {
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(perform_form, perform_form)
+        -> bool = default;
+};
+
+/// What a branch of an expression can be.
+using form = std::variant<operation, perform_form>;
+
+/// How many operands @p head takes.
+[[nodiscard]] constexpr auto operand_count(form const &head) -> int;
+
 /// A parsed expression of at most @p Capacity nodes.
 template <int Capacity>
-using expression = cl::foundation::tagged_tree<term, operation, Capacity, 2>;
+using expression = cl::foundation::tagged_tree<term, form, Capacity, 2>;
+
+/// Counts the nodes of the expression in @p source, without parsing it:
+/// every node is written with exactly one atom, its operator or itself. For
+/// malformed source the count is still enough to parse it with.
+[[nodiscard]] constexpr auto count_nodes(std::string_view source) -> int;
 
 /// Parses @p source as one expression.
 ///
@@ -62,11 +87,12 @@ namespace detail {
 
 /// A parenthesised form whose closing parenthesis has not been read.
 struct open_form {
-    std::optional<operation> op{};                    ///< Set once read.
+    form head{};                                      ///< Its operator.
     cl::foundation::static_vector<int, 2> operands{}; ///< Finished operands.
 };
 
-/// The parser as a small-step machine that consumes one token a step.
+/// The parser as a small-step machine. A step consumes one token, or an
+/// opening parenthesis with the operator that must follow it.
 ///
 /// The nesting is held in @c open_ and not in the C++ call stack, so source
 /// depth is not limited by `-fconstexpr-depth`.
@@ -76,7 +102,7 @@ class parse_machine {
     /// Starts a parse at the beginning of @p source.
     constexpr explicit parse_machine(std::string_view source);
 
-    /// Consumes one token, or finishes.
+    /// Consumes the next token, or finishes.
     constexpr auto step() -> cl::foundation::step_status;
 
     /// The outcome.
@@ -86,10 +112,19 @@ class parse_machine {
 
   private:
     constexpr auto fail(char const *message) -> cl::foundation::step_status;
+    constexpr auto fail_operand_count(form const &head)
+        -> cl::foundation::step_status;
     constexpr auto finish() -> cl::foundation::step_status;
+    constexpr auto open() -> cl::foundation::step_status;
     constexpr auto close() -> cl::foundation::step_status;
     constexpr auto atom(std::string_view text) -> cl::foundation::step_status;
     constexpr auto deliver(int node) -> cl::foundation::step_status;
+
+    /// Moves @c at_ to the next token, or to the end of the source.
+    constexpr auto find_token() -> void;
+
+    /// Consumes and returns the atom at @c at_; empty if there is none.
+    constexpr auto take_atom() -> std::string_view;
 
     std::string_view source_;
     std::size_t at_ = 0;   // start of the current token
@@ -99,9 +134,12 @@ class parse_machine {
     std::optional<cl::foundation::parse_error> failure_{};
 };
 
+/// Whether @p character ends an atom.
+[[nodiscard]] constexpr auto is_delimiter(char character) -> bool;
+
 /// Reads an operator name.
-[[nodiscard]] constexpr auto as_operation(std::string_view text)
-    -> std::optional<operation>;
+[[nodiscard]] constexpr auto as_form(std::string_view text)
+    -> std::optional<form>;
 
 /// Reads a whole token as a decimal @c int; empty if it is not one or does
 /// not fit.
@@ -117,8 +155,30 @@ class parse_machine {
 
 } // namespace smd::cps
 
-constexpr auto smd::cps::detail::as_operation(std::string_view text)
-    -> std::optional<operation> {
+constexpr auto smd::cps::operand_count(form const &head) -> int {
+    return std::holds_alternative<perform_form>(head) ? 1 : 2;
+}
+
+constexpr auto smd::cps::count_nodes(std::string_view source) -> int {
+    auto const starts_atom = [](char before, char here) {
+        return detail::is_delimiter(before) && !detail::is_delimiter(here) ? 1
+                                                                           : 0;
+    };
+    if (source.empty()) {
+        return 0;
+    }
+    return std::transform_reduce(
+        source.begin(), source.end() - 1, source.begin() + 1,
+        starts_atom(' ', source.front()), std::plus{}, starts_atom);
+}
+
+constexpr auto smd::cps::detail::is_delimiter(char character) -> bool {
+    return character == ' ' || character == '\t' || character == '\n' ||
+           character == '(' || character == ')';
+}
+
+constexpr auto smd::cps::detail::as_form(std::string_view text)
+    -> std::optional<form> {
     if (text == "+") {
         return operation::add;
     }
@@ -127,6 +187,9 @@ constexpr auto smd::cps::detail::as_operation(std::string_view text)
     }
     if (text == "*") {
         return operation::multiply;
+    }
+    if (text == "!") {
+        return perform_form{};
     }
     return std::nullopt;
 }
@@ -157,15 +220,14 @@ constexpr auto smd::cps::detail::position_of(std::string_view source,
 template <int Capacity>
 constexpr smd::cps::detail::parse_machine<Capacity>::parse_machine(
     std::string_view source)
-    : source_{source} {}
+    : source_{source} {
+    open_.reserve(source.size());
+}
 
 template <int Capacity>
 constexpr auto smd::cps::detail::parse_machine<Capacity>::step()
     -> cl::foundation::step_status {
-    constexpr std::string_view blank = " \t\n";
-    constexpr std::string_view delimiter = " \t\n()";
-
-    at_ = std::min(source_.find_first_not_of(blank, next_), source_.size());
+    find_token();
     if (at_ == source_.size()) {
         return finish();
     }
@@ -174,15 +236,25 @@ constexpr auto smd::cps::detail::parse_machine<Capacity>::step()
     }
     if (source_[at_] == '(') {
         next_ = at_ + 1;
-        open_.push_back({});
-        return cl::foundation::step_status::running;
+        return open();
     }
     if (source_[at_] == ')') {
         next_ = at_ + 1;
         return close();
     }
-    next_ = std::min(source_.find_first_of(delimiter, at_), source_.size());
-    return atom(source_.substr(at_, next_ - at_));
+    return atom(take_atom());
+}
+
+template <int Capacity>
+constexpr auto smd::cps::detail::parse_machine<Capacity>::find_token() -> void {
+    at_ = std::min(source_.find_first_not_of(" \t\n", next_), source_.size());
+}
+
+template <int Capacity>
+constexpr auto smd::cps::detail::parse_machine<Capacity>::take_atom()
+    -> std::string_view {
+    next_ = std::min(source_.find_first_of(" \t\n()", at_), source_.size());
+    return source_.substr(at_, next_ - at_);
 }
 
 template <int Capacity>
@@ -203,6 +275,14 @@ smd::cps::detail::parse_machine<Capacity>::fail(char const *message)
 }
 
 template <int Capacity>
+constexpr auto
+smd::cps::detail::parse_machine<Capacity>::fail_operand_count(form const &head)
+    -> cl::foundation::step_status {
+    return fail(operand_count(head) == 1 ? "! takes one operand"
+                                         : "an operator takes two operands");
+}
+
+template <int Capacity>
 constexpr auto smd::cps::detail::parse_machine<Capacity>::finish()
     -> cl::foundation::step_status {
     if (!open_.empty()) {
@@ -215,35 +295,41 @@ constexpr auto smd::cps::detail::parse_machine<Capacity>::finish()
 }
 
 template <int Capacity>
+constexpr auto smd::cps::detail::parse_machine<Capacity>::open()
+    -> cl::foundation::step_status {
+    find_token();
+    if (at_ == source_.size()) {
+        return fail("missing closing parenthesis");
+    }
+    std::optional<form> const head = as_form(take_atom());
+    if (!head.has_value()) {
+        return fail("expected an operator: +, -, * or !");
+    }
+    open_.push_back({*head, {}});
+    return cl::foundation::step_status::running;
+}
+
+template <int Capacity>
 constexpr auto smd::cps::detail::parse_machine<Capacity>::close()
     -> cl::foundation::step_status {
     if (open_.empty()) {
         return fail("unmatched closing parenthesis");
     }
-    open_form const form = open_.back();
-    if (!form.op.has_value()) {
-        return fail("expected an operator: +, - or *");
-    }
-    if (form.operands.size() != 2) {
-        return fail("an operator takes two operands");
+    open_form const closed = open_.back();
+    if (closed.operands.size() != operand_count(closed.head)) {
+        return fail_operand_count(closed.head);
     }
     if (tree_.size() == Capacity) {
         return fail("expression has too many nodes");
     }
     open_.pop_back();
-    return deliver(tree_.add_branch(*form.op, form.operands));
+    return deliver(tree_.add_branch(closed.head, closed.operands));
 }
 
 template <int Capacity>
 constexpr auto
 smd::cps::detail::parse_machine<Capacity>::atom(std::string_view text)
     -> cl::foundation::step_status {
-    if (!open_.empty() && !open_.back().op.has_value()) {
-        open_.back().op = as_operation(text);
-        return open_.back().op.has_value()
-                   ? cl::foundation::step_status::running
-                   : fail("expected an operator: +, - or *");
-    }
     if (tree_.size() == Capacity) {
         return fail("expression has too many nodes");
     }
@@ -263,23 +349,22 @@ constexpr auto smd::cps::detail::parse_machine<Capacity>::deliver(int node)
         tree_.set_root(node);
         return cl::foundation::step_status::running;
     }
-    if (open_.back().operands.size() == 2) {
-        return fail("an operator takes two operands");
+    open_form &inner = open_.back();
+    if (inner.operands.size() == operand_count(inner.head)) {
+        return fail_operand_count(inner.head);
     }
-    open_.back().operands.push_back(node);
+    inner.operands.push_back(node);
     return cl::foundation::step_status::running;
 }
 
 template <int Capacity>
 constexpr auto smd::cps::parse_expression(std::string_view source)
     -> cl::foundation::result<expression<Capacity>> {
-    // Every step but the last consumes at least one character.
-    int const budget = static_cast<int>(source.size()) + 1;
     detail::parse_machine<Capacity> machine{source};
-    auto const taken = cl::foundation::trampoline(
-        machine, budget, [](auto &state) { return state.step(); });
-    if (!taken.has_value()) {
-        return taken.error();
+    // A loop and not foundation::trampoline, whose std::invoke is about a
+    // third of what parsing costs against `-fconstexpr-ops-limit`. It ends,
+    // because every step but the last consumes at least one character.
+    while (machine.step() == cl::foundation::step_status::running) {
     }
     return machine.outcome();
 }

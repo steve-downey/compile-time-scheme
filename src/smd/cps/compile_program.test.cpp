@@ -107,8 +107,8 @@ TEST_CASE("CompileProgramTest - ProgramsComposeWithBemanAlgorithms") {
 }
 
 TEST_CASE("CompileProgramTest - MalformedSourceIsRejected") {
-    static_assert(
-        is_rejected_with("(+ 1\n   (? x 2))",
-                         "line 2, column 5: expected an operator: +, - or *"));
+    static_assert(is_rejected_with(
+        "(+ 1\n   (? x 2))",
+        "line 2, column 5: expected an operator: +, -, * or !"));
     SUCCEED();
 }

@@ -62,8 +62,8 @@ namespace detail {
 /// The generator's algebra: one layer of tree whose children are already
 /// sender types, to the sender type for the layer. The carrier is
 /// `std::meta::info`, and the recursion is the scheme's.
-[[nodiscard]] consteval auto generate(
-    cl::foundation::node_f<term, operation, std::meta::info, 2> const &layer)
+[[nodiscard]] consteval auto
+generate(cl::foundation::node_f<term, form, std::meta::info, 2> const &layer)
     -> std::meta::info;
 
 } // namespace detail
@@ -98,7 +98,7 @@ consteval auto smd::cps::detail::generate(variable_term) -> std::meta::info {
 }
 
 consteval auto smd::cps::detail::generate(
-    cl::foundation::node_f<term, operation, std::meta::info, 2> const &layer)
+    cl::foundation::node_f<term, form, std::meta::info, 2> const &layer)
     -> std::meta::info {
     if (auto const *leaf = std::get_if<term>(&layer)) {
         return std::visit(
@@ -106,9 +106,15 @@ consteval auto smd::cps::detail::generate(
             *leaf);
     }
     auto const &branch = std::get<1>(layer);
+    auto const *op = std::get_if<operation>(&branch.tag);
+    if (op == nullptr) {
+        // `!`: every node of this encoding already completes through a
+        // continuation, so there is nothing to add to the operand.
+        return branch.children[0];
+    }
     return std::meta::substitute(^^binary,
                                  {
-                                     std::meta::reflect_constant(branch.tag),
+                                     std::meta::reflect_constant(*op),
                                      branch.children[0], branch.children[1]});
 }
 
@@ -121,7 +127,7 @@ consteval auto smd::cps::compile_program(std::string_view source)
     }
     return cl::foundation::cata<std::meta::info>(
         parsed.value(),
-        [](cl::foundation::node_f<term, operation, std::meta::info, 2> const
+        [](cl::foundation::node_f<term, form, std::meta::info, 2> const
                &layer) consteval { return detail::generate(layer); });
 }
 
