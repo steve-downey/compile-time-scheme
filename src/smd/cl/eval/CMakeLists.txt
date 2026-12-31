@@ -14,6 +14,7 @@ target_sources(
                 condition.hpp
                 environment.hpp
                 floating.hpp
+                print.hpp
                 heap.hpp
                 machine.hpp
                 outcome.hpp
@@ -35,6 +36,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
             condition.test.cpp
             environment.test.cpp
             floating.test.cpp
+            print.test.cpp
             heap.test.cpp
             machine.test.cpp
             outcome.test.cpp

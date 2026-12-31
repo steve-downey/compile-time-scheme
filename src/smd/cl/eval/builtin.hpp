@@ -172,6 +172,10 @@ enum class builtin_op : unsigned char {
     set_svref,         ///< `(%set-svref vector index object)`: of SVREF.
     set_aref,          ///< `(%set-aref vector index object)`: of AREF.
     set_char,          ///< `(%set-char string index character)`: of CHAR.
+    prin1_to_string,   ///< `(prin1-to-string object)`
+    princ_to_string,   ///< `(princ-to-string object)`
+    write_to_string,   ///< `(write-to-string object &key escape base radix)`
+    format_,           ///< `(format nil control argument...)`
     characterp,        ///< `(characterp object)`
     stringp,           ///< `(stringp object)`
     string,            ///< `(string designator)`; reads a symbol's name.
@@ -495,6 +499,7 @@ struct builtin_arity {
         return {2, 2};
     case builtin_op::make_string:
     case builtin_op::make_array:
+    case builtin_op::write_to_string:
     case builtin_op::concatenate:
     case builtin_op::string_upcase:
     case builtin_op::string_downcase:
@@ -548,6 +553,7 @@ struct builtin_arity {
         return {1, -1};
     case builtin_op::apply:
     case builtin_op::cerror:
+    case builtin_op::format_:
         return {2, -1};
     default:
         if (char_order_of(op)) {
@@ -600,7 +606,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 225> builtins{{
+inline constexpr std::array<builtin_entry, 229> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -726,6 +732,10 @@ inline constexpr std::array<builtin_entry, 225> builtins{{
     {"%SET-SVREF", builtin_op::set_svref},
     {"%SET-AREF", builtin_op::set_aref},
     {"%SET-CHAR", builtin_op::set_char},
+    {"PRIN1-TO-STRING", builtin_op::prin1_to_string},
+    {"PRINC-TO-STRING", builtin_op::princ_to_string},
+    {"WRITE-TO-STRING", builtin_op::write_to_string},
+    {"FORMAT", builtin_op::format_},
     {"COPY-TREE", builtin_op::copy_tree},
     {"ACONS", builtin_op::acons},
     {"PAIRLIS", builtin_op::pairlis},

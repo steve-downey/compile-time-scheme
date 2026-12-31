@@ -17,6 +17,19 @@
 
 namespace smd::cl::symbol {
 
+/// Returns true if @p name is a standard special variable that `cl` gives
+/// a meaning to without installing it: `*PRINT-BASE*` and
+/// `*PRINT-RADIX*`.
+///
+/// Interning either name makes its symbol special, so a program that binds
+/// one binds it dynamically, as ANSI requires, and a program that never
+/// names one pays nothing for it. Its global value is the machine's
+/// default until the program assigns one.
+[[nodiscard]] constexpr auto is_standard_special(std::string_view name)
+    -> bool {
+    return name == "*PRINT-BASE*" || name == "*PRINT-RADIX*";
+}
+
 /// The interned symbol table of decision D12.
 ///
 /// A symbol is an entry in this table, referred to by a stable
@@ -368,6 +381,7 @@ constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
     e.name_offset = chars_.size();
     e.name_length = static_cast<int>(name.size());
     e.interned = interned;
+    e.special = interned && is_standard_special(name);
     chars_.append_range(name);
     entries_.push_back(std::move(e));
     return symbol_id{entries_.size() - 1};

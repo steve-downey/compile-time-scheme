@@ -186,4 +186,5 @@ The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-pla
 - [ ] ratios: ratios in lowest terms, and `/` that gives them — implemented; post and pin pending
 - [ ] integer-functions: GCD, LCM, ISQRT, EXPT, SIGNUM and the bit functions — implemented; post and pin pending
 - [ ] floats: SINGLE-FLOAT and DOUBLE-FLOAT, float contagion, FLOAT and floating-point conditions — implemented; post and pin pending
-- [ ] value-printer: PRIN1-TO-STRING, PRINC-TO-STRING, WRITE-TO-STRING, FORMAT NIL and `*print-base*` — briefed in `step-brief-language.md`, not dispatched
+- [ ] value-printer: PRIN1-TO-STRING, PRINC-TO-STRING, WRITE-TO-STRING, FORMAT NIL and `*print-base*` — implemented; post and pin pending
+- [ ] float-functions: SQRT, EXP, LOG, the trigonometric functions, FFLOOR, DECODE-FLOAT, the float constants and COERCE to a float — briefed in `step-brief-language.md`, not dispatched

@@ -44,3 +44,8 @@ No test pins item 5: the corpus checks only powers whose results the two `pow`s 
 ## Revisit condition
 
 Item 1 closes if `cl` gains complex numbers; item 2 with a printer of values; item 3 as a step adds each function; item 4 if the reader gains number semantics; item 5 if `cl` computes powers itself, correctly rounded.
+
+## 2026-12-29: item 2 closed
+
+The printer-of-values step (`step-brief-language.md`, branch `cl-value-printer`) writes a float as SBCL does: PRIN1-TO-STRING of 1.5 is `1.5`, of 1.5d0 is `1.5d0`, and of 1e10 is `1.0e10`.
+A float that a macro returns still goes back to source in the reader's spelling, `1.5E0`, which reads back as the same float.

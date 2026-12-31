@@ -314,7 +314,8 @@ The first step of the numeric tower fixed the shared numeric policy and complete
 The second added bignums, so integers have no size limit, and the third added ratios, so `/` of integers gives the exact quotient.
 The fourth added the integer functions, GCD, LCM, ISQRT, EXPT, SIGNUM and the bit functions, for integers of any size.
 The fifth added floats, SINGLE-FLOAT and DOUBLE-FLOAT, the last numeric type, with contagion and exact comparison.
-The next step, a printer of values with PRIN1-TO-STRING, WRITE-TO-STRING and FORMAT to a string, is briefed in `step-brief-language.md`; it is not one of the lanes above, and it closes the printer items DIV-0046 and DIV-0048 record.
+A printer of values followed, outside the lanes above: PRIN1-TO-STRING, PRINC-TO-STRING, WRITE-TO-STRING and FORMAT to a string, which closes the printer items DIV-0046 and DIV-0048 record.
+The next step, the float functions that DIV-0048 lists as absent, is briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

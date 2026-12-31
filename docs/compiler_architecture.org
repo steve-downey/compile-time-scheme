@@ -1208,6 +1208,76 @@ Floats leave =value= at twelve bytes, and each operation's dispatch is one test 
 The float table's 201 cases are 21 slices of ten, the largest of which peaks at 4.08 GB.
 A float case costs about what an integer-function case does, except one that needs the exact path: a double near its largest value is an integer of 1024 bits, and one macro case that returned =1d-300= took 5.9 GB and passed GCC's operation limit, so the corpus uses =1d-30= there, and the unit test of the extreme spellings runs only at run time.
 
+** The printer of values
+:PROPERTIES:
+:CUSTOM_ID: 03e668fd-9b7d-44eb-b30f-3b2da921b324
+:END:
+
+=smd::cl::printer= prints datums, for the SBCL differential, and a value reached it only by going back to source.
+This step adds a printer of values, =eval/print.hpp=, and four builtins that return what it writes: PRIN1-TO-STRING, PRINC-TO-STRING, WRITE-TO-STRING with =:escape=, =:base= and =:radix=, and FORMAT with a destination of NIL.
+=cl= has no streams, so text is all the printer makes, and every result is a fresh string.
+
+*** Text first, then a string
+
+The printer writes into a C++ string, which a constant evaluation may allocate as long as it frees it, and the machine copies the finished text into the heap's string pool, as it copies a string literal.
+So a printing that fails leaves nothing in the pool.
+The printer reads the heap and the symbol table, writes neither, and calls no function of the program's, since no object `cl` has prints itself, so one printing is one machine step.
+
+A list or a vector is a tree, and the printer walks it with an explicit stack of what remains to write: an object, the rest of a list after an element, or fixed text such as a dotted list's closing parenthesis.
+The trampoline drives it, so a deep list costs no C++ stack.
+=*print-circle*= is not supported, and a list whose cdr chain returns to itself has no end; every step of the walk into a cons writes at least one character, so the printer stops as soon as its text is longer than the whole string pool, which no string could hold, with the plain error "printed text is too long".
+
+A list of two elements whose first is QUOTE or FUNCTION is written ='x= or =#'x=, as SBCL writes it with its default =*print-pretty*=; no other part of the pretty printer is.
+
+#+transclude: [[file:../src/smd/cl/eval/print.hpp::798b0921-6ac7-4630-b620-67834f3fcbdd]] :lines 2- :src cpp :end "798b0921-6ac7-4630-b620-67834f3fcbdd end"
+
+*** Spellings
+
+Each kind of atom has a function that spells it, and none needs the heap.
+
+An integer is written in any base from 2 to 36 by the chunked division the bignum printer already used for decimal, generalized: each division by the largest power of the base below 2^32 gives that many digits.
+With =*print-radix*=, a rational is marked =#b=, =#o=, =#x= or =#Nr=, except that an integer in decimal gets a trailing point.
+
+A float is written as SBCL writes it: the shortest digits that read back, which the float step already found and which =shortest_digits= now returns apart from their spelling, in free format from 10^-3 to below 10^7 and with an exponent outside it.
+A single-float, the default format, has no marker in free format and =e= otherwise; a double-float always has =d=.
+
+A character is =#\= and itself, or SBCL's name for a control character, such as =#\Nul= or =#\Rubout=.
+A symbol is written between bars when the reader would not read its name back as itself: when the name is empty or all dots, has a lowercase letter, whitespace or a character the reader treats specially, or reads as a number in the current base or in decimal.
+That last test is the reader's own number classifier, which is stricter than CLHS 2.3.1.1's potential numbers, so a name such as =1+2= that is a potential number but not a number is written without bars (DIV-0049).
+A keyword keeps its colon under PRIN1 and loses it under PRINC, and an uninterned symbol is written with =#:=.
+
+#+transclude: [[file:../src/smd/cl/eval/print.hpp::d8ffd55e-4fba-463d-877b-065448f5a3b7]] :lines 2- :src cpp :end "d8ffd55e-4fba-463d-877b-065448f5a3b7 end"
+
+*** The printer variables
+
+=*print-base*= and =*print-radix*= are special variables, so a LET binds them dynamically and a function called inside the LET sees the binding.
+Installing them at startup would cost two symbols in every program's table and, as the fixnum constants showed (DIV-0047), compile memory in every test.
+Instead the symbol table makes a symbol special when it interns either name, so a program that never names one pays nothing, and the machine supplies the default value, 10 or NIL, when the variable has no binding and no global value, as it supplies MOST-POSITIVE-FIXNUM.
+The printer reads them through the symbol table at each call; a base that is not an integer from 2 to 36 signals a =type-error=.
+
+*** FORMAT
+
+FORMAT reads its control string at each call; nearly every control string is a literal, but nothing in the machine keeps work between calls of a builtin.
+It writes the directives =~A=, =~S=, =~D=, =~B=, =~O=, =~X=, =~nR=, =~%=, =~&=, =~~= and a tilde before a newline.
+An integer directive writes an integer in its base with no radix mark, whatever =*print-radix*= says, and any other argument as =~A= does in decimal, as CLHS 22.3.2.2 says.
+No directive takes a modifier, and only =~R= a parameter; an unknown directive, a modifier or a parameter, too few arguments, or a destination other than NIL signals an =error=, where SBCL signals its own =format-error=.
+
+#+transclude: [[file:../src/smd/cl/eval/print.hpp::88584745-1ad4-4976-b4a3-e924e862a281]] :lines 2- :src cpp :end "88584745-1ad4-4976-b4a3-e924e862a281 end"
+
+The machine's side is one function that reads the printer variables and the keyword arguments and stores the text.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::3638f518-4aa1-4847-8552-e1b12840d6d6]] :lines 2- :src cpp :end "3638f518-4aa1-4847-8552-e1b12840d6d6 end"
+
+*** What the printer costs
+
+The printer is a header of its own, and only the machine includes it, so its cost is in the tests that run programs.
+Compiled one at a time in Debug, the 18 slices of the new corpus table peak at 3.21 GB, and the printer's unit test at 1.35 GB.
+The machine test went from 4.23 to 4.28 GB.
+
+With 229 builtin names installed, the corpus driver's default symbol tables of 256 symbols and 2,048 name characters left too few free for four restart cases, so the defaults are now 384 and 3,072.
+The heaviest slices grow by about 0.05 GB: restarts slice 9 from 5.39 to 5.43 GB, and conditions slice 2 from 5.12 to 5.17 GB.
+The largest compile is still the keyword-list driver test, at 5.87 GB, which sets its own table sizes.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

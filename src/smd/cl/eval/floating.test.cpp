@@ -215,7 +215,8 @@ constexpr auto powers_are_checked_first() -> bool {
     auto const power = [](double base, double p, float_format format) {
         return float_power(base, p, format, base < 0).value();
     };
-    auto const overflow = float_power(10.0, 400.0, float_format::double_, false);
+    auto const overflow =
+        float_power(10.0, 400.0, float_format::double_, false);
     auto const single_overflow =
         float_power(2.0, 200.0, float_format::single, false);
     return power(2.0, 0.5, float_format::single) == f("1.4142135") &&
