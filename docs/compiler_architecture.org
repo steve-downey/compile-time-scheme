@@ -1438,6 +1438,74 @@ TYPEP and TYPE-OF intern no names in advance; a type name a program mentions is 
 The new corpus slices peak between 2.28 and 4.26 GB in Debug, below the float functions' largest, 4.35 GB.
 =driver_keyword_lists= went from 6.00 to 6.03 GB, =machine.test= from 4.53 to 4.57 GB, and =builtin.test= peaks at 1.45 GB.
 
+** String output streams
+:PROPERTIES:
+:CUSTOM_ID: 487f13b9-3136-4110-869a-c3637a73771d
+:END:
+
+The printer wrote only into a fresh string, because =cl= had no stream.
+This step adds the string output stream, the functions that write to one, FORMAT to a stream, and =*standard-output*=.
+It adds no other kind of stream, and DIV-0051 records what that leaves out.
+
+*** A stream is a cell
+
+A stream is the first value whose state changes behind a handle that is not a cons, a string or a vector.
+It is a new alternative of =value=, =value_stream=, holding a handle to one cons cell, so it adds no storage of its own, and the cell's identity is the stream's, which is what EQ compares.
+The cell's car is a list of the strings written since the stream was made or last emptied, the latest first, and its cdr is =nil= while the stream is open and =t= once it is closed.
+
+#+transclude: [[file:../src/smd/cl/eval/value.hpp::27de64b8-61b4-4213-97f6-af7621780b0d]] :lines 2- :src cpp :end "27de64b8-61b4-4213-97f6-af7621780b0d end"
+
+The string pool only grows, and a string is a fixed span of it, so a stream's text cannot be extended where it lies once anything else is allocated after it.
+A write therefore adds a fresh string and a cell, and copies nothing already written: writing n characters in k writes costs k cells and the n characters.
+GET-OUTPUT-STREAM-STRING joins the strings, oldest first, into one fresh string, copying each character once more, and empties the list.
+It returns a fresh string at each call, as CLHS says, so two calls never answer EQ.
+The cells and strings of an emptied stream are not reclaimed, as nothing in the heap is.
+
+A write never adds an empty string, so the stream is at the start of a line exactly when its list is empty or its latest string ends with a newline.
+FRESH-LINE reads that, and so does FORMAT's =~&=: =format_text= now takes whether its destination is at the start of a line, and the machine passes the stream's state, or true for a fresh string as before.
+An emptied stream is at the start of a line, as SBCL's is.
+
+*** Writing
+
+The stream functions are builtins that the machine runs, as it runs the printer's, because they read and change a cell in the heap.
+PRIN1, PRINC, PRINT and WRITE print with =print_value= in the style the printer variables give, as PRIN1-TO-STRING does, and WRITE reads the same keywords as WRITE-TO-STRING and =:stream=.
+WRITE-STRING and WRITE-LINE read =:start= and =:end= with the bounds the string functions use.
+Each function returns what CLHS says: the object, the string, the character, =nil= for TERPRI, and whether FRESH-LINE wrote a newline.
+FORMAT with a stream writes its text there and returns =nil=.
+Writing to a closed stream signals a plain =error=; GET-OUTPUT-STREAM-STRING of a closed stream still returns its text.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::7d078747-958c-422e-a47e-232f024685b5]] :lines 2- :src cpp :end "7d078747-958c-422e-a47e-232f024685b5 end"
+
+*** =*standard-output*=
+
+A =cl= program has no terminal, in a compile-time evaluation or in the runtime program.
+=*standard-output*= is a special variable, like =*print-base*=: interning its name makes the symbol special, so LET binds it dynamically.
+While it has no value, the first read of it, or the first write that defaults to it, makes a string output stream and gives it to the variable as its global value.
+Text written there collects until the program reads it with GET-OUTPUT-STREAM-STRING, and nothing reaches the process's standard output.
+A program collects its printing by binding the variable, =(let ((*standard-output* (make-string-output-stream))) ...)=, or with WITH-OUTPUT-TO-STRING, and that is how the corpus tests it.
+The designators =nil= and =t= both name =*standard-output*=, where CLHS has =t= name =*terminal-io*= for every function but FORMAT.
+
+*** WITH-OUTPUT-TO-STRING
+
+WITH-OUTPUT-TO-STRING is a macro the expander rewrites, like IGNORE-ERRORS:
+=(with-output-to-string (s) form...)= becomes a LET of =s= to a fresh stream around an UNWIND-PROTECT, whose protected form runs the forms and then takes the text, and whose cleanup closes the stream.
+The stream is closed however the forms exit, as CLHS says and SBCL does not.
+A string argument needs a string with a fill pointer, which =cl= does not have, so it is diagnosed when the form is expanded.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::c209d45d-c0db-4323-a33c-7841ea728d4f]] :lines 2- :src cpp :end "c209d45d-c0db-4323-a33c-7841ea728d4f end"
+
+*** Types
+
+TYPEP answers STREAM and STRING-STREAM, and TYPE-OF of a stream is STRING-STREAM, where SBCL answers =SB-IMPL::STRING-OUTPUT-STREAM= (DIV-0050).
+A stream prints as =#<STRING-OUTPUT-STREAM>=.
+
+*** The symbol tables
+
+The sixteen new names bring the builtins to 273 names and 2,233 characters, which the 384-symbol, 3,072-character tables of the unit tests and the corpus driver still hold.
+
+In a Debug build the twenty stream slices peak at 2.13 to 4.50 GB each, against 4.26 GB for the largest slice of MAP, COERCE and EQUALP.
+The largest compiles grow a little: =driver_keyword_lists= from 6.03 to 6.14 GB, =machine.test= from 4.57 to 4.72 GB, and =builtin.test= from 1.45 to 1.56 GB.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

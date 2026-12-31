@@ -445,6 +445,29 @@ static_assert(expands_to(
     "(RETURN-FROM HANDLER-CASE (LET ((CONDITION CONDITION)) (VALUES NIL "
     "CONDITION))))))"));
 
+// WITH-OUTPUT-TO-STRING binds its variable to a fresh stream, takes the
+// text after the forms, and closes the stream however they exit.
+static_assert(expands_to(
+    "(with-output-to-string (s) (f s))",
+    "(LET ((S (MAKE-STRING-OUTPUT-STREAM))) (UNWIND-PROTECT (PROGN (F S) "
+    "(GET-OUTPUT-STREAM-STRING S)) (CLOSE S)))"));
+static_assert(expands_to("(with-output-to-string (s))",
+                         "(LET ((S (MAKE-STRING-OUTPUT-STREAM))) "
+                         "(UNWIND-PROTECT (PROGN (GET-OUTPUT-STREAM-STRING S)) "
+                         "(CLOSE S)))"));
+static_assert(expands_to("(with-output-to-string s)", "error"));
+static_assert(expands_to("(with-output-to-string ())", "error"));
+static_assert(expands_to("(with-output-to-string (1))", "error"));
+static_assert(expands_to("(with-output-to-string (s x))", "error"));
+
+TEST_CASE("ExpandTest - StreamMacros") {
+    CHECK(expands_to("(with-output-to-string (s) 1)",
+                     "(LET ((S (MAKE-STRING-OUTPUT-STREAM))) (UNWIND-PROTECT "
+                     "(PROGN 1 (GET-OUTPUT-STREAM-STRING S)) (CLOSE S)))"));
+    CHECK(expands_to("(with-output-to-string (s x))", "error"));
+    CHECK(offered_calls("(with-output-to-string (s) (m) (m))") == 2);
+}
+
 TEST_CASE("ExpandTest - ConditionMacros") {
     CHECK(expands_to("(handler-bind () 1)",
                      "(%HANDLER-BIND (LIST) (LAMBDA NIL 1))"));
