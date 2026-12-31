@@ -18,6 +18,7 @@ Each becomes a named algorithm or gets a marker that says why it is not one.
 
 **Put the builtins in one table.**
 Most of the switches are over `builtin_op`, and between them they restate what one row for each builtin could say once: its name, its arity, its family and the type its arguments must have.
+With those in rows, one switch is left to select what a builtin does, and it can go without a `default:`, so that the compiler reports a builtin that has no case.
 
 Then, if the gates are wanted, a `.clang-tidy` and a `make` target that loads the plugin.
 
@@ -65,6 +66,25 @@ The census counts 13 uses of `std::views::iota`, 5 of `for_each` and one neighbo
 All fifteen in `builtin.hpp` are over `builtin_op`, among them `arity_of`, whose switch at line 419 has 80 case labels.
 `builtins` at line 566 is already a table, of names and operations only.
 
+**Why there are so many switches over `builtin_op`.**
+A builtin is an enumerator and nothing more, so every other fact about one is written as a function from the enumerator.
+Six of the fifteen switches state such facts: `arity_of`, `arity_message`, `numeric_argument_type`, `argument_type_failure`, `trimmed_ends_of` and `stores_into`.
+Three of the machine's ten do the same: `walk_base`, `negates` and `walk_keywords_of`.
+The other nine in `builtin.hpp` select what a builtin does, in layers.
+`apply_builtin` has 47 labels and hands the rest to `apply_numeric`, `apply_text_operation` or `apply_list_operation`, and `apply_numeric` hands on again to `apply_fixnum`, `apply_rational` or `apply_integer`.
+Each layer switches on the same enumerator, and its `default:` means that the builtin belongs to another layer.
+Selecting one of 209 behaviours needs a switch, or a table of functions, once for each call.
+The facts are data and need none.
+
+**What the count hides.**
+All fifteen switches have a `default:`, so `-Wswitch`, which `-Wall` turns on, never reports an enumerator that has no case.
+`arity_of` lists the exceptions: 80 labels for 209 builtins, and a `default:` at line 515 that answers one argument exactly once three family tests have failed.
+A builtin left out of it is taken to be unary, and nothing says so.
+Seven predicates decide a builtin's family by where its enumerator stands in the declaration, in 13 comparisons of `static_cast<int>(op)`: `walks_list`, `maps_lists`, `compares_sets`, `is_numeric`, `converts_in_place`, `takes_sequences` and `handles_text`.
+Moving an enumerator moves it between families.
+So a new builtin is an enumerator, a row, a place in the order, a case in one of the layers and often a case in `arity_of`, and nothing checks any of these against the others.
+The numbers grow with the language: at `e851f60` the table has 223 rows, `arity_of` has 89 labels, and `builtin.hpp` has 17 switches and 15 such comparisons.
+
 **A named algorithm is not free in constant evaluation.**
 `symbol_table::find` is a `std::ranges::find_if` with a lambda, and it costs about 386 operations for each entry it reads.
 Testing the length before comparing the name, which removes nearly all of the string comparison, took off a quarter of that.
@@ -79,6 +99,8 @@ The measurements are in [BL-0016](BL-0016-standard-name-lookup.md).
 - Is the plugin vendored, fetched, or expected on the machine? A plugin loads only into the clang-tidy of the LLVM it was built against.
 - Does the plugin's list of kinds (`implements`, `scatter`, `effect walk`, `tree walk`, `cursor scan`, `awaiting rewrite`) fit the nine marked loops, or does this tree set its own with the `Kinds` option?
 - Which switches are honest eliminators that want the `// enumeration eliminator:` marker, and which want a table? The machine's switches over a frame's stage are likely the first kind.
+- Does one switch with no `default:` replace the layers, or does each family keep its own over an enumeration of its own?
+- Does reading a row cost fewer operations in constant evaluation than the switch it replaces? That has not been measured.
 - Does the builtin table carry the fixed symbol ids of [BL-0016](BL-0016-standard-name-lookup.md) as well?
 - Should the test files be held to the same gates?
 
