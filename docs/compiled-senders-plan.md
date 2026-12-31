@@ -162,6 +162,7 @@ The front end is now the part that meets a compiler limit: `-fconstexpr-ops-limi
 **Status.** Partly answered: only hand-written types can have a constexpr twin.
 **Leaning.** Hand-written sender types as the instruction set, modelling `sender` so that Beman is used at the boundary for `sync_wait`, `when_all` and schedulers.
 **Still open.** How many distinct sender types the core needs, and whether `let_value` and `then` can be used anywhere inside a program without losing the twin.
+Whether one program can run by the driver loop during constant evaluation and by tail calls through its receivers at runtime.
 **Log.**
 2026-12-30: The three toy instructions run in a `static_assert` through member `connect` and `start`, and the same types run under `sync_wait`, `when_all`, `then` and `write_env`.
 The fallback to the customisation points is needed in practice, because the members of Beman's own receivers are private.
@@ -172,6 +173,15 @@ The sender protocol is whole at the boundary of a program: `connect`, `start`, t
 Inside, an instruction is an index into a plan, and a value goes from one instruction to the next through a slot in the frame.
 A real sender can stand at any serious term: `just(v) | then(f)` is connected to a continuation receiver named by the program and an index, and its `set_value` resumes the program.
 With direct or tail calls that receiver is the continuation of every serious term; with the driver loop it exists only where a host sender does, and a term performed inline stores its value and returns the next index.
+2026-12-31, on review of [linear-encoding](#linear-encoding): the stage does not refute the idea, and it changes what "senders as the continuation-passing form" can mean.
+Giving every term its own sender type is what made names and objects grow with the square of the program, so the terms inside a program cannot each be a sender type that the next one is connected to.
+The receiver can be kept: with direct or tail calls every serious term completes through `set_value` on a receiver named by the program and an index, and that receiver is its continuation.
+The driver loop gives that up for terms performed inline, and it also leaves a table of the instructions' addresses in the executable, which the other two ways do not need.
+The loop is required only during constant evaluation, where `-fconstexpr-depth` counts a tail call.
+At runtime the tail calls run in constant stack at `-O0`, and at `-O3` with sanitizers they cost 2 to 4 ns for each term, where the loop costs 7 to 8 ns at five hundred terms and 33 to 79 ns at five thousand.
+So the candidate to try is one program that uses both, chosen by `if consteval`: the loop in a `static_assert` and tail calls through the receivers at runtime.
+[bounded-stack](#bounded-stack) tries it.
+Among the [decisions the exploration assumes](#decisions-the-exploration-assumes), the one on whether such a program still counts as compiled to senders records the reading this plan takes until a ruling is given.
 
 ### operation-state-naming
 
@@ -222,6 +232,7 @@ The same exception can be caught by another consteval function, so a mode that t
 A free variable that nothing supplies is a different case: it is a constraint failure in `sync_wait`, and its diagnostic is about two hundred lines that name the query `get_x` only near the end.
 2026-12-31: In [linear-encoding](#linear-encoding) the parse is the initialiser of a constexpr variable template, and the diagnostic still carries the line and column.
 An exception there cannot be caught by another consteval function, so a mode that turns the error into a sender would have to store the parser's result and not its value.
+This was reasoned from where the parse now happens and was not tested.
 
 ### value-representation
 
@@ -376,22 +387,38 @@ A straight-line program of about five thousand serious terms runs in a `static_a
 
 ### first-order-core
 
-**Answers.** [instruction-set](#instruction-set), [value-representation](#value-representation), [compile-errors](#compile-errors), and the first numbers for [compile-time-cost](#compile-time-cost).
+**Answers.** [instruction-set](#instruction-set), [value-representation](#value-representation), [compile-errors](#compile-errors), the part of [trivial-terms](#trivial-terms) still open, and the first numbers for [compile-time-cost](#compile-time-cost).
 **Build.** A generator from `core_tree` for literals, variables, `if`, `progn`, immediately applied lambdas, and calls to a handful of pure builtins, carrying `eval::value`.
-Write the same subset once with Beman's `let_value` and `then` for comparison.
+It starts from the encoding of [linear-encoding](#linear-encoding): a program tag, an instruction index and one frame.
+Write the same subset once with Beman's `let_value` and `then` for comparison, on small programs only, because that form nests the continuation in the type.
+**Amended 2026-12-31, after [linear-encoding](#linear-encoding).** The plan of the toy is a straight line, and `if` is the first term that makes it branch: an instruction needs more than one successor, in all three ways of chaining.
+A pure builtin can still signal, as `(+ 1 'a)` does, so the stage has to say how a term evaluated in direct style leaves for the error channel.
+A variable is read where the source reads it, or its value is saved in the frame before a serious term runs, so that the encoding is right once assignment arrives.
+The reader and the elaborator are measured apart from the encoding, because the toy's front end was the part that grew faster than the program.
 **Exit.** The supported corpus entries agree with the machine, and the comparison gives operation-state sizes, instantiation counts and compile times for both instruction sets.
+A type error in a builtin completes on the error channel in a `static_assert` and at runtime.
+The metrics give the cost of the front end and of the encoding separately.
 
 ### calls-and-frames
 
 **Answers.** [calls-and-recursion](#calls-and-recursion), [lexical-environment](#lexical-environment).
 **Build.** `defun`, recursion, closures and `funcall`, with one of the indirections chosen after trying at least the erased frame and the `extract` entry pointer.
+**Amended 2026-12-31, after [linear-encoding](#linear-encoding).** Every name inside a program contains the type of the receiver the program was connected to, so a body is instantiated again for each caller.
+The receiver a function returns to is erased for that reason as well as for recursion.
 **Exit.** Recursive and mutually recursive functions and an escaping counter closure agree with the machine.
+A function called from two places is instantiated once.
 
 ### bounded-stack
 
 **Answers.** [stack-depth](#stack-depth).
 **Build.** A loop and a tail-recursive function run for ten million iterations under `Debug` and `Asan`, with `musttail` and with a trampoline.
+**Amended 2026-12-31, after [linear-encoding](#linear-encoding).** A host sender that completes inside `start` grew the stack by about 1.1 KB for each term in every way of chaining, so the loop body also contains one.
+It needs a handshake that lets `set_value` return to whatever started the sender when `start` has not returned yet.
+The driver loop during constant evaluation and tail calls at runtime are tried as one program, as [instruction-set](#instruction-set) proposes.
+`musttail` is tried with receivers that carry `eval::value` and with frames that have destructors, which the toy did not have.
 **Exit.** One approach runs both in constant stack under both configurations, and its cost per call is measured.
+The same holds when each iteration performs a host sender that completes inline.
+The stage states whether the continuation of a serious term is a receiver at runtime in the approach it chooses.
 **This is the gate.** If neither approach holds, the idea stops here or narrows to programs without unbounded loops, and that is the finding.
 
 ### exits-and-handlers
@@ -501,10 +528,20 @@ The public spelling of a compiled program, host-sender primitives, an example, t
 ## Decisions the exploration assumes
 
 The exploration was started without a ruling on the first two, so they stay assumptions until one is given.
+So does the one on terms that are not sender types, which arose from [linear-encoding](#linear-encoding).
 
 1. Whether the compiled backend sits beside the machine or is meant to replace it.
    The plan assumes beside, because macro expansion needs the machine in any case.
-2. Whether the exploration uses the real core tree from its second stage.
+2. Whether the exploration uses the real core tree from [first-order-core](#first-order-core) on.
    The plan assumes it does.
 3. Whether the exploration is one feature branch closed by a single merge.
    Decided by the user on 2026-12-30: it is, with each stage a stacked pull request into the branch.
+4. Whether a program still counts as compiled to senders when the terms inside it are not sender types.
+   Raised on 2026-12-31 by [linear-encoding](#linear-encoding); the reasoning is in the log of [instruction-set](#instruction-set).
+   The plan assumes it does while the following hold.
+   Nothing of the tree or the plan reaches the executable as data.
+   A program is a sender at its boundary and at every term where a host sender stands.
+   At runtime the continuation of a serious term is a receiver completed through `set_value`.
+   The driver loop at runtime fails the first and the last of these, because of its table of instruction addresses and because a term performed inline has no receiver; the candidate in [instruction-set](#instruction-set) does not use the loop at runtime.
+   That the runtime continuation is a receiver is not yet shown together with a `static_assert` of a long program, and [bounded-stack](#bounded-stack) is where it is tried.
+   If the ruling is that every term must be a sender type, the exploration narrows to programs small enough for the first encoding, or stops.
