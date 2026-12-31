@@ -6,6 +6,7 @@
 #include <smd/cl/core/ast.hpp>
 #include <smd/cl/elaborator/elaborate.hpp>
 #include <smd/cl/eval/builtin.hpp>
+#include <smd/cl/eval/builtin_image.hpp>
 #include <smd/cl/eval/machine.hpp>
 #include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/value.hpp>
@@ -464,11 +465,13 @@ struct basic_program_report {
 using program_report = basic_program_report<>;
 
 // e0cc2579-ecbe-41f7-973e-5649f0ba5bc6
-/// Runs @p source — one or more top-level forms — start to finish: installs
-/// the builtins, then reads, expands, elaborates and runs top-level forms in
-/// order. The core arena and machine heap survive across forms; the evaluation
-/// step budget applies to each top-level form. Top-level PROGN propagates this
-/// order.
+/// Runs @p source — one or more top-level forms — start to finish: starts
+/// from a copy of the table that has the builtins installed, then reads,
+/// expands, elaborates and runs top-level forms in order. Installing is done
+/// once for a table type and not once for a program (see
+/// @ref eval::installed_builtins). The core arena and machine heap survive
+/// across forms; the evaluation step budget applies to each top-level form.
+/// Top-level PROGN propagates this order.
 ///
 /// This formalizes the chain `install_builtins` -> `read` ->
 /// `elaborate` -> `machine::run` that R5 left open-coded in
@@ -511,8 +514,10 @@ evaluate_program(std::string_view source, std::string_view witness_name = {})
     auto &symbols = report.symbols;
     auto &program = report.program;
     auto &known = report.known;
+    auto const &image = eval::installed_builtins<table_type>;
+    symbols = image.symbols;
     auto const ran = foundation::and_then(
-        eval::install_builtins(symbols),
+        image.known,
         [&](eval::standard_symbols k) -> foundation::result<eval::outcome> {
             known = k;
             eval::machine<Limits, program_type, table_type> running{program,
