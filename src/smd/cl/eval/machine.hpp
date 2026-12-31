@@ -244,15 +244,17 @@ struct k_restarts {
 // cbb73754-a56b-4e20-941d-dbba1510e674 end
 
 // 6cd3e3bf-e634-40d2-9abf-d774e9da0719
-/// One pair of objects EQUAL has still to compare.
+/// One pair of objects EQUAL or EQUALP has still to compare.
 ///
 /// EQUAL descends conses, and a descent is a stack. This frame is that
 /// stack's entry, so the depth of a comparison is the machine's diagnosed
 /// frame capacity rather than C++ recursion. A cdr chain reuses its frame;
-/// only a car that is itself a cons pushes another.
+/// only a car that is itself a cons pushes another. EQUALP also descends
+/// strings and vectors, by walking lists of their elements in the frame.
 struct k_equal {
-    value left{};  ///< What remains of the first object.
-    value right{}; ///< What remains of the second.
+    value left{};         ///< What remains of the first object.
+    value right{};        ///< What remains of the second.
+    bool lenient = false; ///< EQUALP rather than EQUAL.
 };
 // 6cd3e3bf-e634-40d2-9abf-d774e9da0719 end
 
@@ -280,13 +282,17 @@ struct k_walk {
     bool negate = false;   ///< `:test-not`, or REMOVE-IF-NOT.
     bool backward = false; ///< Visiting a reversed copy, for `:from-end`.
     bool seeded = false;   ///< REDUCE: @c result holds a value.
-    bool spells = false;   ///< REMOVE of a string: a string of what it keeps.
-    bool vectors = false;  ///< REMOVE of a vector: a vector of what it keeps.
+    bool spells = false;   ///< REMOVE of a string, or MAP to a string type:
+                           ///< a string of what it gathers.
+    bool vectors = false;  ///< REMOVE of a vector, or MAP to a vector type:
+                           ///< a vector of what it gathers.
     value function{};      ///< The test, predicate, or function applied.
     value key{};           ///< The key function, or `nil` for none.
-    value item{};          ///< The item sought; MAPC and MAPL's answer.
+    value item{};          ///< The item sought; MAPC, MAPL and MAP-INTO's
+                           ///< answer.
     value rest{};          ///< The tail not yet visited; MAP: the cursors.
-    value current{};       ///< The tail whose car is being visited.
+    value current{};       ///< The tail whose car is being visited;
+                           ///< MAP-INTO: the cell the next answer goes in.
     value element{};       ///< The element being visited.
     value result{};        ///< What has been gathered so far.
     cons_ref last{};       ///< The last cell of a gathered list.
@@ -295,6 +301,7 @@ struct k_walk {
     int start = 0;         ///< The first position tested.
     int end = 0;           ///< One past the last position tested.
     int remaining = -1;    ///< REMOVE: matches still to drop; -1 for all.
+                           ///< MAP-INTO: places still to store.
 };
 // 5acd5a4f-00b4-4dc8-aaad-487611696802 end
 
@@ -655,6 +662,11 @@ class machine {
     /// EQUAL: compares the next pair of @p f, descending into conses.
     constexpr auto compare_next(detail::k_equal &f) -> void;
 
+    /// Finishes the EQUALP comparison @p f of two objects that are not
+    /// both conses: arrays element by element, characters ignoring case,
+    /// and numbers with `=`.
+    constexpr auto compare_leniently(detail::k_equal &f) -> void;
+
     /// Begins the list operation @p op on @p args, or signals why it
     /// cannot.
     constexpr auto begin_walk(builtin_op op, arg_list const &args) -> void;
@@ -709,6 +721,26 @@ class machine {
     /// number type it already has, or of T, and signals a `type-error` for
     /// one it does not have.
     constexpr auto coerce(arg_list const &args) -> void;
+
+    /// COERCE of @p object to the sequence type or CHARACTER @p type, which
+    /// @p object is not already of.
+    constexpr auto coerce_to_sequence(value const &object, value const &type)
+        -> void;
+
+    /// Completes with the elements of the proper list @p elements as a
+    /// sequence of the kind @p shape: the list itself, or a fresh vector or
+    /// string. With @p owned the list is the machine's own fresh copy, and a
+    /// vector may take its cells.
+    constexpr auto complete_shaped(sequence_shape shape, value const &elements,
+                                   bool owned) -> void;
+
+    /// Starts MAP or MAP-INTO, as @p op says, of @p args.
+    constexpr auto begin_map(builtin_op op, arg_list const &args) -> void;
+
+    /// MAP-INTO: stores @p answer in the next place of the walk @p f's
+    /// result, and returns false if it signaled instead.
+    [[nodiscard]] constexpr auto store_mapped(detail::k_walk &f,
+                                              value const &answer) -> bool;
 
     /// The style `*print-base*` and `*print-radix*` give now, with escaping
     /// as @p escape says, or nothing after signaling a `type-error` for a
@@ -1770,7 +1802,9 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         continuable_error(args);
         return;
     case builtin_op::equal:
-        if (push(frame{detail::k_equal{args[0], args[1]}})) {
+    case builtin_op::equalp:
+        if (push(frame{detail::k_equal{args[0], args[1],
+                                       *op == builtin_op::equalp}})) {
             complete(outcome{boolean_value(true, known_)});
         }
         return;
@@ -1778,16 +1812,29 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         complete(to_outcome(make_condition(store_, args, known_, symbols_)));
         return;
     case builtin_op::typep:
-        if (auto const numeric = numeric_typep(args[0], args[1], symbols_)) {
-            complete(outcome{boolean_value(*numeric, known_)});
+        if (auto const holds =
+                numeric_typep(args[0], args[1], symbols_).or_else([&] {
+                    return object_typep(args[0], args[1], known_, symbols_);
+                })) {
+            complete(outcome{boolean_value(*holds, known_)});
             return;
         }
         complete(to_outcome(foundation::fmap(
             [this](bool holds) { return boolean_value(holds, known_); },
             condition_typep(args[0], args[1], known_, symbols_))));
         return;
+    case builtin_op::type_of:
+        complete(to_outcome(foundation::fmap(
+            [](symbol::symbol_id id) { return symbol_value(id); },
+            symbol::intern_checked(symbols_,
+                                   type_name_of(args[0], known_, symbols_)))));
+        return;
     case builtin_op::coerce:
         coerce(args);
+        return;
+    case builtin_op::map_:
+    case builtin_op::map_into:
+        begin_map(*op, args);
         return;
     case builtin_op::funcall:
     case builtin_op::apply:
@@ -2687,9 +2734,13 @@ machine<Limits, CoreTree, SymbolTable>::compare_next(detail::k_equal &f)
         cons_cell const b = store_.cell(right);
         f.left = a.cdr;
         f.right = b.cdr;
-        if (push(frame{detail::k_equal{a.car, b.car}})) {
+        if (push(frame{detail::k_equal{a.car, b.car, f.lenient}})) {
             complete(outcome{boolean_value(true, known_)});
         }
+        return;
+    }
+    if (f.lenient) {
+        compare_leniently(f);
         return;
     }
     auto const *left_text = std::get_if<value_string>(&f.left);
@@ -2700,6 +2751,66 @@ machine<Limits, CoreTree, SymbolTable>::compare_next(detail::k_equal &f)
          store_.string(left_text->ref) == store_.string(right_text->ref));
     konts_.pop_back();
     complete(outcome{boolean_value(same, known_)});
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::compare_leniently(detail::k_equal &f)
+    -> void {
+    auto const finish = [this](bool same) {
+        konts_.pop_back();
+        complete(outcome{boolean_value(same, known_)});
+    };
+    if (f.left == f.right) {
+        finish(true);
+        return;
+    }
+    auto const *left_text = std::get_if<value_string>(&f.left);
+    auto const *right_text = std::get_if<value_string>(&f.right);
+    if (detail::is_vector(f.left) && detail::is_vector(f.right)) {
+        if (detail::sequence_length(store_, f.left) !=
+            detail::sequence_length(store_, f.right)) {
+            finish(false);
+            return;
+        }
+        if (left_text != nullptr && right_text != nullptr) {
+            finish(std::ranges::equal(store_.string(left_text->ref),
+                                      store_.string(right_text->ref), {},
+                                      upcase, upcase));
+            return;
+        }
+        // A string and a vector compare element by element: the frame goes
+        // on with a list of each one's elements in place of the arrays.
+        arg_list both;
+        both.push_back(f.left);
+        both.push_back(f.right);
+        auto const spelled = spell_sequences(both, 0, 2);
+        if (!spelled.has_value()) {
+            konts_.pop_back();
+            complete(outcome{spelled.error()});
+            return;
+        }
+        f.left = spelled.value()[0];
+        f.right = spelled.value()[1];
+        complete(outcome{boolean_value(true, known_)});
+        return;
+    }
+    auto const *left_char = std::get_if<value_character>(&f.left);
+    auto const *right_char = std::get_if<value_character>(&f.right);
+    if (left_char != nullptr && right_char != nullptr) {
+        finish(upcase(left_char->value) == upcase(right_char->value));
+        return;
+    }
+    if (detail::is_real(f.left) && detail::is_real(f.right)) {
+        arg_list both;
+        both.push_back(f.left);
+        both.push_back(f.right);
+        auto const compared =
+            apply_builtin(builtin_op::numeric_equal, both, store_, known_);
+        finish(compared.is_value() && !is_false(compared.as_value(), known_));
+        return;
+    }
+    finish(false);
 }
 
 namespace detail {
@@ -3078,9 +3189,9 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_walk(
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto
 machine<Limits, CoreTree, SymbolTable>::walk_next(detail::k_walk &f) -> void {
-    if (maps_lists(f.op)) {
+    if (maps_lists(f.op) || f.op == builtin_op::map_into) {
         auto const tails = store_.list(f.rest);
-        if (!std::ranges::all_of(tails, detail::is_cons)) {
+        if (f.remaining == 0 || !std::ranges::all_of(tails, detail::is_cons)) {
             walk_finish(f);
             return;
         }
@@ -3242,6 +3353,11 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::walk_called(
             return;
         }
         break;
+    case builtin_op::map_into:
+        if (!store_mapped(f, answer)) {
+            return;
+        }
+        break;
     case builtin_op::some:
         if (holds) {
             walk_return(answer);
@@ -3328,6 +3444,7 @@ machine<Limits, CoreTree, SymbolTable>::walk_finish(detail::k_walk &f) -> void {
     switch (f.op) {
     case builtin_op::mapc:
     case builtin_op::mapl:
+    case builtin_op::map_into:
         walk_return(f.item);
         return;
     case builtin_op::reduce:
@@ -3339,6 +3456,17 @@ machine<Limits, CoreTree, SymbolTable>::walk_finish(detail::k_walk &f) -> void {
         walk_return(f.result);
         return;
     case builtin_op::mapcar:
+        if (f.spells || f.vectors) {
+            // MAP to a string or vector type: the gathered list is fresh.
+            value const gathered = f.result;
+            sequence_shape const shape =
+                f.spells ? sequence_shape::string : sequence_shape::vector;
+            konts_.pop_back();
+            complete_shaped(shape, gathered, true);
+            return;
+        }
+        walk_return(f.result);
+        return;
     case builtin_op::mapcan:
     case builtin_op::maplist:
     case builtin_op::mapcon:
@@ -3914,11 +4042,183 @@ machine<Limits, CoreTree, SymbolTable>::coerce(arg_list const &args) -> void {
                      "coerce: argument is not of the type");
         return;
     }
-    // Coercion to a sequence type is the sequence library's.
+    if (auto const holds = object_typep(object, type, known_, symbols_)) {
+        if (*holds) {
+            // CLHS: an object already of the type is returned itself.
+            complete(outcome{object});
+            return;
+        }
+        coerce_to_sequence(object, type);
+        return;
+    }
     complete(outcome{
         foundation::parse_error{{}, "coerce to this type is not implemented"}});
 }
 // 6fa39bec-06ce-4ea5-8226-863a84a1dd4c end
+
+// db64c13b-6c34-41f8-851d-2959b9ff7ece
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::coerce_to_sequence(
+    value const &object, value const &type) -> void {
+    if (names_standard(type, "CHARACTER", symbols_)) {
+        // A string designator of one character designates that character.
+        auto const *text = std::get_if<value_string>(&object);
+        auto const *named = std::get_if<value_symbol>(&object);
+        std::string_view const spelled =
+            text != nullptr    ? store_.string(text->ref)
+            : named != nullptr ? symbols_.name(named->id)
+                               : std::string_view{};
+        if (spelled.size() != 1) {
+            signal_error(condition_type::type_error, object, type,
+                         "coerce: argument does not designate a character");
+            return;
+        }
+        complete(outcome{value{value_character{spelled.front()}}});
+        return;
+    }
+    auto const shape = sequence_shape_named(type, symbols_);
+    if (!shape && !names_standard(type, "SEQUENCE", symbols_)) {
+        // The other types TYPEP knows (CONS, SYMBOL, FUNCTION and the rest)
+        // COERCE does not make.
+        complete(outcome{foundation::parse_error{
+            {}, "coerce to this type is not implemented"}});
+        return;
+    }
+    // TYPEP has already answered no, so the object is not a sequence when
+    // the type is SEQUENCE.
+    bool const sequence = is_false(object, known_) || detail::is_cons(object) ||
+                          detail::is_vector(object);
+    if (!sequence || !shape) {
+        signal_error(condition_type::type_error, object, type,
+                     "coerce: argument must be a sequence");
+        return;
+    }
+    if (!all_proper(std::views::single(object), true)) {
+        return;
+    }
+    arg_list one;
+    one.push_back(object);
+    auto const spelled = spell_sequences(one, 0, 1);
+    if (!spelled.has_value()) {
+        complete(outcome{spelled.error()});
+        return;
+    }
+    // A string or a vector was spelled into a fresh list; a list was not.
+    complete_shaped(*shape, spelled.value()[0], detail::is_vector(object));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::complete_shaped(
+    sequence_shape shape, value const &elements, bool owned) -> void {
+    switch (shape) {
+    case sequence_shape::list:
+        complete(outcome{elements});
+        return;
+    case sequence_shape::vector:
+        complete(owned ? to_outcome(store_.make_vector(elements))
+                       : detail::make_vector_of(store_, store_.list(elements),
+                                                known_));
+        return;
+    case sequence_shape::string: {
+        auto const listed = store_.list(elements);
+        auto const stray =
+            std::ranges::find_if_not(listed, detail::is_character);
+        if (stray != std::ranges::end(listed)) {
+            signal_type_error(*stray, "CHARACTER",
+                              "a string's elements must be characters");
+            return;
+        }
+        complete(to_outcome(store_.make_string(
+            listed | std::views::transform([](value const &element) {
+                return std::get<value_character>(element).value;
+            }))));
+        return;
+    }
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::begin_map(
+    builtin_op op, arg_list const &args) -> void {
+    bool const into = op == builtin_op::map_into;
+    value const &result = args[0];
+    bool const discards = !into && is_false(result, known_);
+    auto const shape = into || discards
+                           ? std::optional<sequence_shape>{}
+                           : sequence_shape_named(result, symbols_);
+    if (!into && !discards && !shape) {
+        signal_error(condition_type::error, nil_value(known_),
+                     nil_value(known_),
+                     "map: the result type must be nil, list, string or "
+                     "vector");
+        return;
+    }
+    if (into && !all_proper(std::views::single(result), true)) {
+        return;
+    }
+    int const sequences = args.size() - 2;
+    if (!all_proper(args | std::views::drop(2), true)) {
+        return;
+    }
+    // Each string or vector is walked as a fresh list of its elements.
+    auto const spelled = spell_sequences(args, 2, sequences);
+    if (!spelled.has_value()) {
+        complete(outcome{spelled.error()});
+        return;
+    }
+    auto const cursors =
+        detail::build_list(store_, spelled.value() | std::views::drop(2),
+                           nil_value(known_), known_);
+    if (!cursors.has_value()) {
+        complete(outcome{cursors.error()});
+        return;
+    }
+    detail::k_walk f{};
+    f.function = args[1];
+    f.rest = cursors.value();
+    f.result = nil_value(known_);
+    f.item = nil_value(known_);
+    if (into) {
+        // The answers go into the result's own places: a list's cells, a
+        // vector's element cells, or a string's characters by position.
+        f.op = builtin_op::map_into;
+        f.item = result;
+        f.remaining = detail::sequence_length(store_, result);
+        auto const *vector = std::get_if<value_vector>(&result);
+        f.current =
+            vector != nullptr ? store_.vector_contents(*vector) : result;
+    } else {
+        // MAP to NIL is MAPC answering nil; to a type, MAPCAR then shaped.
+        f.op = discards ? builtin_op::mapc : builtin_op::mapcar;
+        f.spells = shape == sequence_shape::string;
+        f.vectors = shape == sequence_shape::vector;
+    }
+    if (push(frame{std::move(f)})) {
+        walk_next(std::get<detail::k_walk>(konts_[konts_.size() - 1]));
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::store_mapped(
+    detail::k_walk &f, value const &answer) -> bool {
+    --f.remaining;
+    if (auto const *text = std::get_if<value_string>(&f.item)) {
+        auto const *c = std::get_if<value_character>(&answer);
+        if (c == nullptr) {
+            signal_type_error(answer, "CHARACTER",
+                              "a string's elements must be characters");
+            return false;
+        }
+        store_.set_char(text->ref, f.index, c->value);
+        ++f.index;
+        return true;
+    }
+    cons_ref const place = as_cons(f.current);
+    store_.set_car(place, answer);
+    f.current = store_.cell(place).cdr;
+    return true;
+}
+// db64c13b-6c34-41f8-851d-2959b9ff7ece end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_print(
@@ -4349,11 +4649,8 @@ template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto
 machine<Limits, CoreTree, SymbolTable>::apply_concatenate(arg_list const &args)
     -> void {
-    auto const *type = std::get_if<value_symbol>(&args[0]);
-    std::string_view const name =
-        type != nullptr ? symbols_.name(type->id) : "";
-    bool const vector = name == "VECTOR" || name == "SIMPLE-VECTOR";
-    if (name != "STRING" && name != "LIST" && !vector) {
+    auto const shape = sequence_shape_named(args[0], symbols_);
+    if (!shape) {
         signal_error(
             condition_type::error, nil_value(known_), nil_value(known_),
             "concatenate: the result type must be list, string or vector");
@@ -4380,25 +4677,8 @@ machine<Limits, CoreTree, SymbolTable>::apply_concatenate(arg_list const &args)
         complete(outcome{joined.error()});
         return;
     }
-    if (name == "LIST") {
-        complete(outcome{joined.value()});
-        return;
-    }
-    if (vector) {
-        complete(to_outcome(store_.make_vector(joined.value())));
-        return;
-    }
-    auto const elements = store_.list(joined.value());
-    auto const stray = std::ranges::find_if_not(elements, detail::is_character);
-    if (stray != std::ranges::end(elements)) {
-        signal_type_error(*stray, "CHARACTER",
-                          "a string's elements must be characters");
-        return;
-    }
-    complete(to_outcome(store_.make_string(
-        elements | std::views::transform([](value const &element) {
-            return std::get<value_character>(element).value;
-        }))));
+    // The joined list is the machine's own fresh copy.
+    complete_shaped(*shape, joined.value(), true);
 }
 
 // f554b795-8760-42c6-bd11-e787330836a8

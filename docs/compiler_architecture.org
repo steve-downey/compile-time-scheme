@@ -1362,6 +1362,82 @@ The cost shows in compile memory, measured with =scripts/compile-memory.py= in t
 The largest new corpus slice peaks at 4.35 GB and the others at 2.72 to 4.13 GB.
 The longer builtin table adds 0.1 to 0.25 GB to every object that installs it: =driver_keyword_lists= goes from 5.87 to 6.00 GB, the largest of any object, and =machine.test= from 4.28 to 4.53 GB.
 
+** MAP, COERCE and EQUALP
+:PROPERTIES:
+:CUSTOM_ID: 3ed17d68-9f07-4cfa-8f08-767767c12076
+:END:
+
+Lists, strings and vectors were each sequences to the sequence functions, but a program could not name the kind of sequence it wanted back.
+This step adds the functions that do: MAP and MAP-INTO, COERCE between the sequence types and to CHARACTER, and CONCATENATE's string and vector types under their simple names.
+It also adds EQUALP, TYPEP of the types those functions name, and TYPE-OF.
+
+*** Naming a type
+
+TYPEP had two halves, =numeric_typep= for the number types and =condition_typep= for the condition types, =t= and =nil=.
+A third, =object_typep=, answers LIST, CONS, NULL, SYMBOL, KEYWORD, BOOLEAN, CHARACTER, STRING, SIMPLE-STRING, VECTOR, SIMPLE-VECTOR, ARRAY, SIMPLE-ARRAY, SEQUENCE, FUNCTION, ATOM and RESTART by the kind of the object, and the machine asks the three in turn.
+Each name is matched with =names_standard=, as the other two match theirs: it is a property of the interned symbol, looked up when a program asks, so a program that never names a type pays nothing for it.
+Every string and vector =cl= makes is simple, so a simple type holds of exactly what its general one does.
+A string is a vector and an array, and a vector is a simple vector only if it is not a string.
+
+TYPE-OF returns the plainest name CLHS allows for each kind: FIXNUM or BIGNUM, RATIO, SINGLE-FLOAT or DOUBLE-FLOAT, CHARACTER, SIMPLE-STRING, SIMPLE-VECTOR, CONS, FUNCTION, RESTART, a condition's own type, and NULL, BOOLEAN, KEYWORD or SYMBOL for a symbol.
+Every one is a name TYPEP answers, so =(typep x (type-of x))= holds of every object.
+SBCL answers more precisely: =(INTEGER 0 4611686018427387903)= for a small natural number, =(SIMPLE-ARRAY CHARACTER (2))= for a string, =(SIMPLE-VECTOR 1)= for a vector, STANDARD-CHAR for most characters and COMPILED-FUNCTION for a function.
+Each of =cl='s answers is a supertype of SBCL's, and DIV-0050 records the difference.
+The corpus checks TYPE-OF against SBCL by EQ only where both give the same name, and otherwise by TYPEP of the answer, which holds in both.
+The name is interned the first time a program asks for it.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::2a2be073-ab85-4dbd-b7dd-de4092adb429]] :lines 2- :src cpp :end "2a2be073-ab85-4dbd-b7dd-de4092adb429 end"
+
+*** MAP and MAP-INTO on the walk frame
+
+MAPCAR already walks several lists in step on the =k_walk= frame, with one cursor per list in a list of cursors, and stops at the first that runs out.
+MAP is MAPCAR over any sequences, so it reuses that frame and adds none.
+Each string or vector argument is first spelled as a fresh list of its elements, as every sequence function walks a string or vector, so mixing kinds costs nothing more: =(map 'list f '(1 2) "ab" #(10 20))= walks three lists.
+The cost is a cell per element of each string or vector argument, which the heap never gets back (DIV-0043, item 6).
+MAP to =nil= is MAPC answering =nil=.
+MAP to a list type is MAPCAR; to a vector or string type it is MAPCAR whose gathered list is then made a vector, whose cells it takes over since nothing else holds it, or a string, which signals a =type-error= naming CHARACTER if an answer is not a character.
+That check comes after every call, so a function that answers a number for a string result runs for every element before the error, as it does in SBCL.
+
+MAP-INTO is the same walk with a place to put each answer.
+The frame holds the next place: a cell of the result list, a cell of the vector's own list of elements, or a position in the string.
+It stores each answer as it is made, so a function that exits nonlocally leaves the earlier answers stored, as SBCL leaves them.
+It stops when the shortest source or the result runs out, whichever is first; with no sources it calls the function once for each place.
+Places past the last answer keep their elements, as CLHS says of a result with no fill pointer, and =cl= has no fill pointers.
+A string result is stored by =set_char=, and an answer that is not a character signals a =type-error= naming CHARACTER there.
+
+*** COERCE
+
+COERCE asks TYPEP first, and an object already of the type is returned itself, as CLHS says: =(coerce s 'string)= of a string is =s=, and so is =(coerce s 'vector)=, since a string is a vector.
+Otherwise a list, string or vector becomes a fresh sequence of the kind the type names, by spelling it as a list of its elements and shaping that, the same way MAP shapes its answer.
+A list to LIST and anything to SEQUENCE are always already of the type, so a fresh copy is made only for a change of kind.
+A vector of characters coerced to STRING signals a =type-error= naming CHARACTER, with the first element that is not one as its datum.
+CHARACTER takes a string or symbol whose name has one character, which is how CLHS defines a character designator.
+An object that is not a sequence, coerced to a sequence type, signals a =type-error= whose expected type is the type asked for.
+A type specifier that is neither a number type nor one of these is the plain error it was (DIV-0048).
+
+CONCATENATE reads its result type with the same function as MAP and COERCE, so it accepts SIMPLE-STRING too, and makes its string with the same check.
+
+#+transclude: [[file:../src/smd/cl/eval/machine.hpp::db64c13b-6c34-41f8-851d-2959b9ff7ece]] :lines 2- :src cpp :end "db64c13b-6c34-41f8-851d-2959b9ff7ece end"
+
+*** EQUALP
+
+EQUALP is EQUAL with three differences: numbers compare with =, characters ignore case, and strings and vectors are compared element by element.
+It runs on EQUAL's frame, =k_equal=, with a flag that says which, so a deep tree costs frames and not C++ stack, as EQUAL's does.
+A cons pair descends exactly as for EQUAL.
+Two arrays of different lengths differ at once, and two strings compare case-insensitively without leaving the frame.
+Any other pair of arrays, a string and a vector or two vectors, is replaced in the frame by a list of each one's elements, and the comparison goes on as a comparison of lists; a vector's own list is not shared with the walk, since the list is copied, as a sequence function copies it.
+Numbers compare by the same =numeric_equal= that = uses, so =(equalp 1 1.0)= and =(equalp (expt 2 70) (* 1d0 (expt 2 70)))= are true.
+Any other pair is EQUALP only if it is EQ, as for EQUAL.
+
+*** The symbol tables
+
+The four new names, MAP, MAP-INTO, EQUALP and TYPE-OF, bring the builtins to 257 names and 2,062 characters, which the 384-symbol, 3,072-character tables the unit tests and the corpus driver use still hold.
+The 257th name no longer fits the byte =builtin_op= was stored in, so the enumeration is now sixteen bits wide; a =function_binding= is no larger, since the closure reference beside it in the variant is already wider.
+TYPEP and TYPE-OF intern no names in advance; a type name a program mentions is interned by the reader, and one TYPE-OF answers is interned when it answers it.
+
+The new corpus slices peak between 2.28 and 4.26 GB in Debug, below the float functions' largest, 4.35 GB.
+=driver_keyword_lists= went from 6.00 to 6.03 GB, =machine.test= from 4.53 to 4.57 GB, and =builtin.test= peaks at 1.45 GB.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

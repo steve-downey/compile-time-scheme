@@ -395,3 +395,12 @@ TEST_CASE("SbclDifferentialTest - FloatFunctionsAgreeWithSbcl") {
     INFO("oracle: " << *version);
     check_against_sbcl(smd::cl::conformance::float_functions);
 }
+
+TEST_CASE("SbclDifferentialTest - MapAndCoerceAgreeWithSbcl") {
+    auto const version = find_sbcl_version();
+    if (!version.has_value()) {
+        SKIP("sbcl not found on PATH; corpus check skipped");
+    }
+    INFO("oracle: " << *version);
+    check_against_sbcl(smd::cl::conformance::map_and_coerce);
+}

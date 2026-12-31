@@ -114,3 +114,15 @@ DIV-0043 records what vectors leave out.
   Other result types still signal an `error`.
 - **NREVERSE and DELETE of a vector make a fresh vector**, as they do for a string, because a vector cannot yet change (DIV-0043, item 2).
 - **Walking a vector costs a cell per element**, as walking a string does: the walk visits a fresh copy of the vector's list of elements.
+
+## 2026-12-30: MAP, MAP-INTO and COERCE
+
+The sequence-library step that adds MAP, COERCE and EQUALP (`step-brief-language.md`, branch `cl-map-and-coerce`) adds MAP and MAP-INTO, over any number of lists, strings and vectors, and COERCE between them.
+
+- **Item 3 narrows.**
+  MAP takes the result types `nil`, `list`, `vector`, `simple-vector`, `string` and `simple-string`; any other signals an `error`.
+  REMOVE-DUPLICATES, SUBSTITUTE, MERGE and the other sequence functions no step has named are still absent.
+- **Item 4 holds for MAP and MAP-INTO.**
+  A dotted list among the sources, or a dotted list as MAP-INTO's result, signals a `type-error` before the function is called.
+- **CONCATENATE accepts `simple-string`.**
+  It reads its result type as MAP and COERCE do, so `simple-string` makes a string; a compound type such as `(string 3)` still signals an `error`.

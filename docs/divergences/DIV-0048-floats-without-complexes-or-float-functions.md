@@ -63,3 +63,11 @@ Item 5 widens to every function the step computes with the C library's double fu
 SQRT is correctly rounded in both.
 EXP, SINH and COSH of an argument past 708 in magnitude are computed in long double and rounded once, and there `cl` can be closer than SBCL: SINH of 710.4d0 is `1.6663642832806496d308` in `cl`, the correctly rounded value, and `1.6663642832806494d308` in SBCL.
 The corpus checks a double-float result exactly only where a constant evaluation, a run and SBCL agree, and that one within a tolerance.
+
+## 2026-12-30: COERCE to the sequence types
+
+The sequence-library step that adds MAP, COERCE and EQUALP (`step-brief-language.md`, branch `cl-map-and-coerce`) makes COERCE answer LIST, VECTOR, SIMPLE-VECTOR, STRING, SIMPLE-STRING, SEQUENCE and CHARACTER.
+
+- **Item 3 narrows.**
+  An object already of the type is returned itself, and so is an object already of CONS, NULL, SYMBOL, FUNCTION or any other type TYPEP answers by kind.
+  COERCE to such a type that the object is not of, or to a condition type or a compound specifier, is still a plain error.

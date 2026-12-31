@@ -19,7 +19,7 @@
 namespace smd::cl::eval {
 
 /// Builtin operation codes are defined by builtin.hpp.
-enum class builtin_op : unsigned char;
+enum class builtin_op : std::uint16_t;
 
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11
 /// A handle to a cons cell in a @ref heap. The default value is the

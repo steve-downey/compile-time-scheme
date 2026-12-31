@@ -23,6 +23,7 @@
 #include <array>
 #include <charconv>
 #include <compare>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <limits>
@@ -44,7 +45,7 @@ namespace smd::cl::eval {
 /// a symbol whose function slot happens to hold one of these. That is also
 /// why redefining one is not a language question the evaluator has to
 /// answer: `(defun car ...)` overwrites the slot like any other.
-enum class builtin_op : unsigned char {
+enum class builtin_op : std::uint16_t {
     car,      ///< `(car list)`
     cdr,      ///< `(cdr list)`
     cons,     ///< `(cons car cdr)`
@@ -141,6 +142,7 @@ enum class builtin_op : unsigned char {
     handler_bind,         ///< Runs a thunk with a handler cluster established.
     make_condition,       ///< `(make-condition type initarg...)`
     typep,                ///< `(typep object type)`, for condition types.
+    type_of,              ///< `(type-of object)`, a type name.
     coerce,               ///< `(coerce object type)`, to a number type.
     format_control,       ///< `(simple-condition-format-control condition)`
     format_arguments,     ///< `(simple-condition-format-arguments condition)`
@@ -161,6 +163,7 @@ enum class builtin_op : unsigned char {
     use_value,            ///< `(use-value value [condition])`
     cerror,            ///< `(cerror continue-format-control datum argument...)`
     equal,             ///< `(equal a b)`; compares structure on the machine.
+    equalp,            ///< `(equalp a b)`; as EQUAL, more leniently.
     first,             ///< `(first list)`; FIRST through TENTH are adjacent.
     second,            ///< `(second list)`
     third,             ///< `(third list)`
@@ -250,6 +253,8 @@ enum class builtin_op : unsigned char {
     fill,                ///< `(fill sequence item &key start end)`
     replace,             ///< `(replace sequence sequence &key ...)`
     concatenate,         ///< `(concatenate result-type sequence...)`
+    map_,                ///< `(map result-type function sequence...)`
+    map_into,            ///< `(map-into sequence function sequence...)`
     string_trim,         ///< `(string-trim bag designator)`
     string_left_trim,    ///< `(string-left-trim bag designator)`
     string_right_trim,   ///< `(string-right-trim bag designator)`
@@ -496,6 +501,7 @@ struct builtin_arity {
     case builtin_op::eq:
     case builtin_op::eql:
     case builtin_op::equal:
+    case builtin_op::equalp:
     case builtin_op::nth:
     case builtin_op::nthcdr:
     case builtin_op::rplaca:
@@ -563,7 +569,10 @@ struct builtin_arity {
         return {1, -1};
     case builtin_op::fill:
     case builtin_op::replace:
+    case builtin_op::map_into:
         return {2, -1};
+    case builtin_op::map_:
+        return {3, -1};
     case builtin_op::acons:
     case builtin_op::set_elt:
     case builtin_op::set_svref:
@@ -659,7 +668,7 @@ struct builtin_entry {
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 253> builtins{{
+inline constexpr std::array<builtin_entry, 257> builtins{{
     {"APPEND", builtin_op::append},
     {"GENSYM", builtin_op::gensym},
     {"FUNCALL", builtin_op::funcall},
@@ -756,6 +765,7 @@ inline constexpr std::array<builtin_entry, 253> builtins{{
     {"%HANDLER-BIND", builtin_op::handler_bind},
     {"MAKE-CONDITION", builtin_op::make_condition},
     {"TYPEP", builtin_op::typep},
+    {"TYPE-OF", builtin_op::type_of},
     {"COERCE", builtin_op::coerce},
     {"SIMPLE-CONDITION-FORMAT-CONTROL", builtin_op::format_control},
     {"SIMPLE-CONDITION-FORMAT-ARGUMENTS", builtin_op::format_arguments},
@@ -776,6 +786,7 @@ inline constexpr std::array<builtin_entry, 253> builtins{{
     {"USE-VALUE", builtin_op::use_value},
     {"CERROR", builtin_op::cerror},
     {"EQUAL", builtin_op::equal},
+    {"EQUALP", builtin_op::equalp},
     {"FIRST", builtin_op::first},
     {"SECOND", builtin_op::second},
     {"THIRD", builtin_op::third},
@@ -865,6 +876,8 @@ inline constexpr std::array<builtin_entry, 253> builtins{{
     {"FILL", builtin_op::fill},
     {"REPLACE", builtin_op::replace},
     {"CONCATENATE", builtin_op::concatenate},
+    {"MAP", builtin_op::map_},
+    {"MAP-INTO", builtin_op::map_into},
     {"STRING-TRIM", builtin_op::string_trim},
     {"STRING-LEFT-TRIM", builtin_op::string_left_trim},
     {"STRING-RIGHT-TRIM", builtin_op::string_right_trim},
@@ -3707,6 +3720,10 @@ template <class Heap, class Args>
     case builtin_op::use_value:
     case builtin_op::cerror:
     case builtin_op::equal:
+    case builtin_op::equalp:
+    case builtin_op::type_of:
+    case builtin_op::map_:
+    case builtin_op::map_into:
         // Each of these reads a type name, which needs the symbol table, or
         // the restarts established on the machine's control stack, or runs
         // as a sequence of machine states.
@@ -3907,6 +3924,185 @@ template <class Symbols>
     if (names_standard(specifier, "DOUBLE-FLOAT", symbols) ||
         names_standard(specifier, "LONG-FLOAT", symbols)) {
         return float_format::double_;
+    }
+    return std::nullopt;
+}
+
+// 2a2be073-ab85-4dbd-b7dd-de4092adb429
+/// The type specifiers TYPEP answers by the kind of object, beside the
+/// numeric types and the condition types.
+enum class object_type : unsigned char {
+    list,
+    cons,
+    null,
+    symbol,
+    keyword,
+    boolean,
+    character,
+    string,
+    simple_string,
+    vector,
+    simple_vector,
+    array,
+    simple_array,
+    sequence,
+    function,
+    atom,
+    restart
+};
+
+/// Each @ref object_type and the standard symbol that names it.
+inline constexpr std::array<std::pair<std::string_view, object_type>, 17>
+    object_type_names{{{"LIST", object_type::list},
+                       {"CONS", object_type::cons},
+                       {"NULL", object_type::null},
+                       {"SYMBOL", object_type::symbol},
+                       {"KEYWORD", object_type::keyword},
+                       {"BOOLEAN", object_type::boolean},
+                       {"CHARACTER", object_type::character},
+                       {"STRING", object_type::string},
+                       {"SIMPLE-STRING", object_type::simple_string},
+                       {"VECTOR", object_type::vector},
+                       {"SIMPLE-VECTOR", object_type::simple_vector},
+                       {"ARRAY", object_type::array},
+                       {"SIMPLE-ARRAY", object_type::simple_array},
+                       {"SEQUENCE", object_type::sequence},
+                       {"FUNCTION", object_type::function},
+                       {"ATOM", object_type::atom},
+                       {"RESTART", object_type::restart}}};
+
+/// Returns true if @p v is a keyword: a symbol whose name the reader kept
+/// with its leading colon.
+template <class Symbols>
+[[nodiscard]] constexpr auto is_keyword(value const &v, Symbols const &symbols)
+    -> bool {
+    auto const *named = std::get_if<value_symbol>(&v);
+    return named != nullptr && symbols.name(named->id).starts_with(':');
+}
+
+/// Returns true if @p object is of the type @p type.
+///
+/// Every string and vector `cl` makes is simple, so the simple types hold
+/// of exactly what their general ones do; a string is a vector and an
+/// array, and a vector is a simple vector only if it is not a string.
+template <class Symbols>
+[[nodiscard]] constexpr auto
+holds_object_type(value const &object, object_type type, standard_symbols known,
+                  Symbols const &symbols) -> bool {
+    bool const null = is_false(object, known);
+    bool const text = std::holds_alternative<value_string>(object);
+    bool const array = detail::is_vector(object);
+    switch (type) {
+    case object_type::list:
+        return null || detail::is_cons(object);
+    case object_type::cons:
+        return detail::is_cons(object);
+    case object_type::null:
+        return null;
+    case object_type::symbol:
+        return std::holds_alternative<value_symbol>(object);
+    case object_type::keyword:
+        return is_keyword(object, symbols);
+    case object_type::boolean:
+        return null || is_symbol(object, known.t);
+    case object_type::character:
+        return detail::is_character(object);
+    case object_type::string:
+    case object_type::simple_string:
+        return text;
+    case object_type::vector:
+    case object_type::array:
+    case object_type::simple_array:
+        return array;
+    case object_type::simple_vector:
+        return std::holds_alternative<value_vector>(object);
+    case object_type::sequence:
+        return null || detail::is_cons(object) || array;
+    case object_type::function:
+        return std::holds_alternative<value_function>(object);
+    case object_type::atom:
+        return !detail::is_cons(object);
+    case object_type::restart:
+        return std::holds_alternative<value_restart>(object);
+    }
+    return false;
+}
+
+/// TYPEP for a type specifier that is one of @ref object_type_names, or
+/// nothing if @p specifier is not one of them.
+template <class Symbols>
+[[nodiscard]] constexpr auto
+object_typep(value const &object, value const &specifier,
+             standard_symbols known, Symbols const &symbols)
+    -> std::optional<bool> {
+    auto const found =
+        std::ranges::find_if(object_type_names, [&](auto const &entry) {
+            return names_standard(specifier, entry.first, symbols);
+        });
+    if (found == object_type_names.end()) {
+        return std::nullopt;
+    }
+    return holds_object_type(object, found->second, known, symbols);
+}
+
+/// Returns the name of the type TYPE-OF answers for @p object.
+///
+/// Each name is a symbol TYPEP answers, so `(typep x (type-of x))` holds
+/// of every object. The names are the plainest CLHS allows: SBCL answers
+/// compound specifiers for integers, strings and vectors, STANDARD-CHAR for
+/// most characters and COMPILED-FUNCTION for functions (DIV-0050).
+template <class Symbols>
+[[nodiscard]] constexpr auto type_name_of(value const &object,
+                                          standard_symbols known,
+                                          Symbols const &symbols)
+    -> std::string_view {
+    if (auto const *condition = std::get_if<value_condition>(&object)) {
+        return condition_types[static_cast<int>(condition->type)].name;
+    }
+    if (std::holds_alternative<value_symbol>(object)) {
+        if (is_false(object, known)) {
+            return "NULL";
+        }
+        if (is_symbol(object, known.t)) {
+            return "BOOLEAN";
+        }
+        return is_keyword(object, symbols) ? "KEYWORD" : "SYMBOL";
+    }
+    // The rest are named by their kind alone, in the order of @ref value's
+    // alternatives; a condition and a symbol were answered above.
+    constexpr std::array<std::string_view, std::variant_size_v<value>> names{
+        "FIXNUM",        "CHARACTER", "SYMBOL", "SIMPLE-STRING",
+        "CONS",          "FUNCTION",  "",       "RESTART",
+        "SIMPLE-VECTOR", "BIGNUM",    "RATIO",  "SINGLE-FLOAT",
+        "DOUBLE-FLOAT"};
+    return names[object.index()];
+}
+// 2a2be073-ab85-4dbd-b7dd-de4092adb429 end
+
+/// The kinds of sequence MAP, COERCE and CONCATENATE can make.
+enum class sequence_shape : unsigned char {
+    list,   ///< A fresh list.
+    vector, ///< A fresh simple vector.
+    string  ///< A fresh string, whose elements must be characters.
+};
+
+/// Returns the kind of sequence the type specifier @p specifier asks MAP,
+/// COERCE or CONCATENATE to make, if it is LIST, VECTOR, SIMPLE-VECTOR,
+/// STRING or SIMPLE-STRING.
+template <class Symbols>
+[[nodiscard]] constexpr auto sequence_shape_named(value const &specifier,
+                                                  Symbols const &symbols)
+    -> std::optional<sequence_shape> {
+    if (names_standard(specifier, "LIST", symbols)) {
+        return sequence_shape::list;
+    }
+    if (names_standard(specifier, "VECTOR", symbols) ||
+        names_standard(specifier, "SIMPLE-VECTOR", symbols)) {
+        return sequence_shape::vector;
+    }
+    if (names_standard(specifier, "STRING", symbols) ||
+        names_standard(specifier, "SIMPLE-STRING", symbols)) {
+        return sequence_shape::string;
     }
     return std::nullopt;
 }
