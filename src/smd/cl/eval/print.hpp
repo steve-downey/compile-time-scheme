@@ -86,8 +86,8 @@ struct print_style {
 /// `#x`, one in another base `#Nr`, except that an integer in base 10 is
 /// marked by a trailing decimal point instead.
 /// @pre 2 <= style.base <= 36
-[[nodiscard]] constexpr auto rational_text(rational const &r,
-                                           print_style style) -> std::string;
+[[nodiscard]] constexpr auto rational_text(rational const &r, print_style style)
+    -> std::string;
 
 /// Returns the text PRIN1 writes for @p x, as SBCL writes it: the shortest
 /// decimal that reads back as @p x, in free format with a decimal point
@@ -100,8 +100,7 @@ struct print_style {
 /// Returns the text that writes the character @p c: with @p escape, `#\`
 /// and the character or its name, as SBCL names the control characters,
 /// and otherwise the character itself.
-[[nodiscard]] constexpr auto character_text(char c, bool escape)
-    -> std::string;
+[[nodiscard]] constexpr auto character_text(char c, bool escape) -> std::string;
 
 /// Returns the text that writes a string of the characters @p s: with
 /// @p escape, between double quotes, with a backslash before each double
@@ -164,12 +163,10 @@ struct format_failure {
 /// are not written. The control string is read again at each call.
 /// Arguments left over are ignored, as CLHS 22.3 allows.
 template <class Heap, class SymbolTable>
-[[nodiscard]] constexpr auto format_text(std::string_view control,
-                                         std::span<value const> arguments,
-                                         Heap const &store,
-                                         SymbolTable const &symbols,
-                                         print_style style, int limit)
-    -> std::expected<std::string, format_failure>;
+[[nodiscard]] constexpr auto
+format_text(std::string_view control, std::span<value const> arguments,
+            Heap const &store, SymbolTable const &symbols, print_style style,
+            int limit) -> std::expected<std::string, format_failure>;
 // 88584745-1ad4-4976-b4a3-e924e862a281 end
 
 namespace detail {
@@ -205,9 +202,8 @@ struct digit_chunk {
     auto const written = std::ranges::fold_left(
         std::views::iota(0, places), std::pair{std::string{}, chunk},
         [base](std::pair<std::string, std::uint64_t> so_far, int) {
-            so_far.first.push_back(
-                digit_characters[static_cast<std::size_t>(
-                    so_far.second % static_cast<std::uint64_t>(base))]);
+            so_far.first.push_back(digit_characters[static_cast<std::size_t>(
+                so_far.second % static_cast<std::uint64_t>(base))]);
             so_far.second /= static_cast<std::uint64_t>(base);
             return so_far;
         });
@@ -216,10 +212,10 @@ struct digit_chunk {
 
 /// The control characters' names, as SBCL writes them, by code.
 inline constexpr std::array<std::string_view, 32> control_names{
-    "Nul", "Soh",       "Stx", "Etx",     "Eot", "Enq",  "Ack", "Bel",
-    "Backspace", "Tab", "Newline", "Vt",  "Page", "Return", "So", "Si",
-    "Dle", "Dc1",       "Dc2", "Dc3",     "Dc4", "Nak",  "Syn", "Etb",
-    "Can", "Em",        "Sub", "Esc",     "Fs",  "Gs",   "Rs",  "Us"};
+    "Nul",       "Soh", "Stx",     "Etx", "Eot",  "Enq",    "Ack", "Bel",
+    "Backspace", "Tab", "Newline", "Vt",  "Page", "Return", "So",  "Si",
+    "Dle",       "Dc1", "Dc2",     "Dc3", "Dc4",  "Nak",    "Syn", "Etb",
+    "Can",       "Em",  "Sub",     "Esc", "Fs",   "Gs",     "Rs",  "Us"};
 
 /// Returns true if PRIN1 must write the symbol name @p name between bars.
 [[nodiscard]] constexpr auto needs_bars(std::string_view name, int base)
@@ -234,8 +230,7 @@ inline constexpr std::array<std::string_view, 32> control_names{
            std::ranges::any_of(name, odd) ||
            reader::classify_number(name, base).cls !=
                reader::number_class::none ||
-           reader::classify_number(name, 10).cls !=
-               reader::number_class::none;
+           reader::classify_number(name, 10).cls != reader::number_class::none;
 }
 
 /// One piece of a printing still to be written.
@@ -273,8 +268,7 @@ template <class Heap, class SymbolTable>
     -> std::optional<std::string_view> {
     auto const *head = std::get_if<value_symbol>(&cell.car);
     auto const *rest = std::get_if<value_cons>(&cell.cdr);
-    if (head == nullptr || rest == nullptr ||
-        !symbols.is_interned(head->id)) {
+    if (head == nullptr || rest == nullptr || !symbols.is_interned(head->id)) {
         return std::nullopt;
     }
     auto const *end = std::get_if<value_symbol>(&store.cell(rest->ref).cdr);
@@ -353,16 +347,15 @@ struct print_step {
         state->text += string_text(store->string(s.ref), style.escape);
     }
     constexpr auto operator()(value_symbol s) const -> void {
-        state->text += symbol_text(symbols->name(s.id),
-                                   symbols->is_interned(s.id), style);
+        state->text +=
+            symbol_text(symbols->name(s.id), symbols->is_interned(s.id), style);
     }
     constexpr auto operator()(value_cons const &c) const -> void {
         auto const &cell = store->cell(c.ref);
         if (auto const prefix = abbreviation(cell, *store, *symbols)) {
             state->text += *prefix;
-            state->pending.emplace_back(
-                print_object{store->cell(std::get<value_cons>(cell.cdr).ref)
-                                 .car});
+            state->pending.emplace_back(print_object{
+                store->cell(std::get<value_cons>(cell.cdr).ref).car});
             return;
         }
         open("(", cell);
@@ -409,7 +402,7 @@ constexpr auto integer_text(bignum const &n, int base) -> std::string {
     // chunk is more than 2^32 / 36, so this many divisions leave zero.
     auto const divisions = n.magnitude().size() * bignum_digit_bits / 26 + 1;
     struct chunking {
-        detail::magnitude_digits rest;      ///< What is left to divide.
+        detail::magnitude_digits rest;       ///< What is left to divide.
         std::vector<std::uint64_t> chunks{}; ///< Least significant first.
     };
     auto const chunked = std::ranges::fold_left(
@@ -425,9 +418,9 @@ constexpr auto integer_text(bignum const &n, int base) -> std::string {
         });
     // The most significant chunk is written without its leading zeros, and
     // every other one with them.
-    auto chunks = chunked.chunks | std::views::reverse |
-                        std::views::drop_while(
-                            [](std::uint64_t c) { return c == 0; });
+    auto chunks =
+        chunked.chunks | std::views::reverse |
+        std::views::drop_while([](std::uint64_t c) { return c == 0; });
     auto const leading =
         detail::chunk_text(*chunks.begin(), base, chunk.places);
     std::string text = n.negative() ? "-" : "";
@@ -473,9 +466,8 @@ constexpr auto float_text(floating const &x) -> std::string {
         std::string const before =
             size > exponent ? digits.substr(0, whole)
                             : digits + std::string(whole - digits.size(), '0');
-        std::string const after = size > exponent + 1
-                                      ? digits.substr(whole)
-                                      : std::string{"0"};
+        std::string const after =
+            size > exponent + 1 ? digits.substr(whole) : std::string{"0"};
         return sign + before + "." + after + suffix;
     }
     std::string const rest = size > 1 ? digits.substr(1) : "0";
@@ -490,15 +482,15 @@ constexpr auto character_text(char c, bool escape) -> std::string {
     int const code = char_code(c);
     if (code < 32) {
         return "#\\" +
-               std::string{detail::control_names[static_cast<std::size_t>(
-                   code)]};
+               std::string{
+                   detail::control_names[static_cast<std::size_t>(code)]};
     }
     if (code == 127) {
         return "#\\Rubout";
     }
     if (code > 127) {
-        return "#\\U" + detail::chunk_text(static_cast<std::uint64_t>(code),
-                                           16, 2);
+        return "#\\U" +
+               detail::chunk_text(static_cast<std::uint64_t>(code), 16, 2);
     }
     return "#\\" + std::string(1, c);
 }
@@ -547,8 +539,7 @@ constexpr auto print_value(value const &object, Heap const &store,
     detail::printing state{};
     state.pending.emplace_back(detail::print_object{object});
     (void)foundation::trampoline(
-        state, std::numeric_limits<int>::max(),
-        [&](detail::printing &at) {
+        state, std::numeric_limits<int>::max(), [&](detail::printing &at) {
             auto piece = std::move(at.pending.back());
             at.pending.pop_back();
             std::visit(detail::print_step<Heap, SymbolTable>{&store, &symbols,
@@ -569,9 +560,9 @@ namespace detail {
 
 /// A FORMAT call in progress.
 struct formatting {
-    std::size_t at = 0;    ///< The next character of the control string.
-    std::size_t used = 0;  ///< How many arguments have been written.
-    std::string text{};    ///< What has been written so far.
+    std::size_t at = 0;   ///< The next character of the control string.
+    std::size_t used = 0; ///< How many arguments have been written.
+    std::string text{};   ///< What has been written so far.
     std::optional<format_failure> failure{}; ///< Why it stopped early.
 };
 
@@ -691,8 +682,7 @@ constexpr auto format_text(std::string_view control,
         }
     };
     (void)foundation::trampoline(
-        state, std::numeric_limits<int>::max(),
-        [&](detail::formatting &at) {
+        state, std::numeric_limits<int>::max(), [&](detail::formatting &at) {
             auto const status = step(at);
             if (!at.failure && std::ssize(at.text) > limit) {
                 at.failure = format_failure{"printed text is too long", true};

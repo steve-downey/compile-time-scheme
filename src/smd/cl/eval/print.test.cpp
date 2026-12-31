@@ -53,12 +53,12 @@ constexpr auto floats_print_as_sbcl_does() -> bool {
     return single(1.5F) == "1.5" && single(1e7F) == "1.0e7" &&
            single(9999999.0F) == "9999999.0" && single(1e-3F) == "0.001" &&
            single(9.999e-4F) == "9.999e-4" && single(1e10F) == "1.0e10" &&
-           single(1.5e-5F) == "1.5e-5" && single(12345678.0F) == "1.2345678e7" &&
-           single(0.1F) == "0.1" && single(-0.0F) == "-0.0" &&
-           single(100.0F) == "100.0" && single(123.456F) == "123.456" &&
-           double_(1.5) == "1.5d0" && double_(1e10) == "1.0d10" &&
-           double_(0.001) == "0.001d0" && double_(0.0) == "0.0d0" &&
-           double_(-2.5e-300) == "-2.5d-300";
+           single(1.5e-5F) == "1.5e-5" &&
+           single(12345678.0F) == "1.2345678e7" && single(0.1F) == "0.1" &&
+           single(-0.0F) == "-0.0" && single(100.0F) == "100.0" &&
+           single(123.456F) == "123.456" && double_(1.5) == "1.5d0" &&
+           double_(1e10) == "1.0d10" && double_(0.001) == "0.001d0" &&
+           double_(0.0) == "0.0d0" && double_(-2.5e-300) == "-2.5d-300";
 }
 
 constexpr auto characters_print_with_names() -> bool {
@@ -75,7 +75,8 @@ constexpr auto characters_print_with_names() -> bool {
 
 constexpr auto strings_escape_quotes() -> bool {
     return string_text("a\"b\\c", true) == "\"a\\\"b\\\\c\"" &&
-           string_text("a\"b", false) == "a\"b" && string_text("", true) == "\"\"";
+           string_text("a\"b", false) == "a\"b" &&
+           string_text("", true) == "\"\"";
 }
 
 constexpr auto symbols_print_bars_when_needed() -> bool {
