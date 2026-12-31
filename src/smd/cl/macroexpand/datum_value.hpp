@@ -4,6 +4,7 @@
 #define SRC_SMD_CL_MACROEXPAND_DATUM_VALUE_HPP
 
 #include <smd/cl/eval/bignum.hpp>
+#include <smd/cl/eval/floating.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/rational.hpp>
 #include <smd/cl/eval/value.hpp>
@@ -126,20 +127,24 @@ constexpr auto smd::cl::macroexpand::to_value(Tree const &tree, Heap &store,
             return eval::value{eval::value_character{c->value}};
         if (auto const *text = std::get_if<reader::datum_string>(&leaf))
             return store.make_string(text->view());
-        if (auto const *tower = std::get_if<reader::datum_tower>(&leaf);
-            tower != nullptr && tower->kind != reader::tower_kind::floating) {
-            // The reader found an integer outside the fixnum range or a
-            // ratio, so it reads, unless its denominator is zero.
-            auto const r =
-                eval::rational::parse(tower->spelling.view(), tower->radix);
-            if (!r) {
+        auto const &tower = std::get<reader::datum_tower>(leaf);
+        if (tower.kind == reader::tower_kind::floating) {
+            // A float reads, unless it is too large for its format.
+            auto const x = eval::parse_float(tower.spelling.view());
+            if (!x) {
                 return foundation::parse_error{{},
-                                               "malformed rational literal"};
+                                               "float literal is too large"};
             }
-            return eval::detail::rational_value(*r, store);
+            return eval::detail::float_value(*x);
         }
-        return foundation::parse_error{
-            {}, "numeric literal is not yet executable data"};
+        // The reader found an integer outside the fixnum range or a ratio,
+        // so it reads, unless its denominator is zero.
+        auto const r =
+            eval::rational::parse(tower.spelling.view(), tower.radix);
+        if (!r) {
+            return foundation::parse_error{{}, "malformed rational literal"};
+        }
+        return eval::detail::rational_value(*r, store);
     };
     // Paramorphism: reachability is read by the node's own index.
     return foundation::para_short<eval::value>(
@@ -276,6 +281,15 @@ constexpr auto smd::cl::macroexpand::to_datum(eval::value const &object,
                                               : reader::tower_kind::bignum,
                                           10,
                                           {}};
+                std::ranges::copy(spelling, tower.spelling.storage.begin());
+                tower.spelling.length = static_cast<int>(spelling.size());
+                return emit(st, leaf(tower));
+            }
+            if (auto const x = eval::detail::float_of(v)) {
+                // A float goes back to source as the shortest spelling that
+                // reads back as it.
+                auto const spelling = eval::float_spelling(*x);
+                reader::datum_tower tower{reader::tower_kind::floating, 10, {}};
                 std::ranges::copy(spelling, tower.spelling.storage.begin());
                 tower.spelling.length = static_cast<int>(spelling.size());
                 return emit(st, leaf(tower));

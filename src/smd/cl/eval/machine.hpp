@@ -7,6 +7,7 @@
 #include <smd/cl/eval/builtin.hpp>
 #include <smd/cl/eval/condition.hpp>
 #include <smd/cl/eval/environment.hpp>
+#include <smd/cl/eval/floating.hpp>
 #include <smd/cl/eval/heap.hpp>
 #include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/value.hpp>
@@ -921,8 +922,19 @@ struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
         return to_outcome(self->store_.make_string(leaf.view()));
     }
 
-    constexpr auto operator()(core::core_rational const &leaf) const
-        -> outcome {
+    constexpr auto operator()(core::core_number const &leaf) const -> outcome {
+        if (leaf.floating) {
+            // The reader classified the spelling as a float, so it reads,
+            // unless it is too large for its format. SBCL's reader refuses
+            // such a literal before the program runs, so this is a plain
+            // error, which no handler sees.
+            auto const x = parse_float(leaf.view());
+            if (!x) {
+                return foundation::parse_error{{},
+                                               "float literal is too large"};
+            }
+            return outcome{detail::float_value(*x)};
+        }
         // The reader classified the spelling as an integer outside the
         // fixnum range or as a ratio, so it reads, unless its denominator
         // is zero.
@@ -1773,7 +1785,7 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
                                   applied.as_error().message);
                 return;
             }
-            if (auto const type = arithmetic_failure(*op, args)) {
+            if (auto const type = arithmetic_failure(*op, args, store_)) {
                 signal_arithmetic_error(*type, *op, args,
                                         applied.as_error().message);
                 return;

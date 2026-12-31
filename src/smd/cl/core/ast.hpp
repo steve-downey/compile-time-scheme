@@ -121,18 +121,20 @@ struct core_string {
         -> bool = default;
 };
 
-/// A rational literal a fixnum cannot hold, an integer outside the fixnum
-/// range or a ratio, carrying its spelling.
+/// A number literal a fixnum cannot hold, an integer outside the fixnum
+/// range, a ratio or a float, carrying its spelling.
 ///
 /// The core holds the digits as the source spelled them, in their radix,
-/// and the machine reads them into a bignum or a ratio when it evaluates
-/// the literal, so the core needs no number type of its own. The storage is
-/// fixed for the reason @ref core_string's is, and the length and the radix fit
-/// in the space of its `int` length, so this leaf is no larger than a string's.
-struct core_rational {
+/// and the machine reads them into a bignum, a ratio or a float when it
+/// evaluates the literal, so the core needs no number type of its own. The
+/// storage is fixed for the reason @ref core_string's is, and the length,
+/// the radix and the float flag fit in the space of its `int` length, so
+/// this leaf is no larger than a string's.
+struct core_number {
     std::array<char, max_string_chars> storage{}; ///< The spelling.
     short length = 0;         ///< Number of valid characters in storage.
     unsigned char radix = 10; ///< The radix the digits are spelled in.
+    bool floating = false;    ///< Float syntax, always in decimal.
 
     /// Returns the spelling, sign included, as a view into this object's
     /// own storage.
@@ -142,8 +144,8 @@ struct core_rational {
     }
 
     // HIDDEN FRIEND
-    friend constexpr auto operator==(core_rational const &,
-                                     core_rational const &) -> bool = default;
+    friend constexpr auto operator==(core_number const &, core_number const &)
+        -> bool = default;
 };
 
 /// A symbol used as *data* rather than as a variable reference: what
@@ -160,10 +162,9 @@ struct core_quoted_symbol {
 };
 
 /// A core-tree leaf: one expression that has no subexpressions.
-using core_leaf =
-    std::variant<core_fixnum, core_variable, core_keyword, core_nil, core_t,
-                 core_character, core_string, core_quoted_symbol, core_function,
-                 core_rational>;
+using core_leaf = std::variant<core_fixnum, core_variable, core_keyword,
+                               core_nil, core_t, core_character, core_string,
+                               core_quoted_symbol, core_function, core_number>;
 // 01c40466-6b6c-4651-b7b6-98c7a289ef5d end
 
 // 60da8def-db67-496e-9b36-6c544c60bc1e

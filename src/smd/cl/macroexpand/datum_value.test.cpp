@@ -56,7 +56,8 @@ static_assert(round_trip("(1 . (2 3))", "(1 2 3)"));
 static_assert(round_trip("()", "NIL"));
 static_assert(round_trip("#(1 2)", "#(1 2)"));
 static_assert(round_trip("(a #(b #()) \"s\")", "(A #(B #()) \"s\")"));
-static_assert(round_trip("(1.5)", "error"));
+static_assert(round_trip("(1.5 -0.0 2.5d0 0.1)",
+                         "(1.5E0 -0.0E0 2.5D0 1.0E-1)"));
 TEST_CASE("DatumValueTest - RoundTrip") {
     CHECK(round_trip("(a (b . 7) \"s\" #\\c :k)", "(A (B . 7) \"s\" #\\c :K)"));
     CHECK(round_trip("'(x #'f)", "(QUOTE (X (FUNCTION F)))"));

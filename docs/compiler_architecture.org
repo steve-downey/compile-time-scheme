@@ -1124,6 +1124,90 @@ The one driver test that binds fifty keyword parameters needs 100 symbols of its
 Measured one compile at a time with GCC 16 in Debug, the fifteen integer-function corpus slices peak at 3.0 GB, the bignum unit test at 3.3 GB, and the machine test at 4.2 GB.
 The four driver test files peak at 2.9, 5.1, 5.8 and 4.2 GB, so the worst pair that the job pool of two can compile together is about 10.9 GB.
 
+** Floats
+:PROPERTIES:
+:CUSTOM_ID: fd7b0dbb-ae86-4511-bc71-46383767274b
+:END:
+
+The last step of the numeric tower adds the two float formats =cl= has, SINGLE-FLOAT and DOUBLE-FLOAT, IEEE 754 binary32 and binary64.
+SHORT-FLOAT is the same type as SINGLE-FLOAT and LONG-FLOAT as DOUBLE-FLOAT, as the CLHS entry for the type SHORT-FLOAT allows, and a literal with no exponent marker is a single-float, *read-default-float-format*'s initial value.
+
+*** A float is its bits
+
+A float is an immediate value, held as its pattern of bits: a single-float as one 32-bit word, and a double-float as two, so that its alignment stays at four bytes.
+=value= is still twelve bytes, and no float needs the heap.
+Because the value holds the bits, the variant's equality is the identity EQL needs: =0.0= and =-0.0= differ, and EQL, EQUAL and every function that compares with EQL needed no change.
+
+While it is computed, a float is a =floating=, a format and a =double=, since a single-float's value is a double's.
+No =floating= is ever an infinity or a NaN.
+Every operation that would make one says why there is no float instead, overflow, an invalid operation or a zero divisor, and the machine signals the condition SBCL's default traps signal: =floating-point-overflow=, =floating-point-invalid-operation= or =division-by-zero=, the first two new subtypes of =arithmetic-error=.
+A result too small for the least subnormal is a zero of the right sign, as SBCL's untrapped underflow gives.
+
+#+transclude: [[file:../src/smd/cl/eval/floating.hpp::0bfa2bc7-142f-4677-a6bc-9062f9ace084]] :lines 2- :src cpp :end "0bfa2bc7-142f-4677-a6bc-9062f9ace084 end"
+
+*** One rounding
+
+Every conversion to a float rounds to nearest, ties to even, once, by one function: from a literal's decimal value, from a rational, and from a double narrowed to a single.
+It works on an integer ratio times a power of two, which need not be in lowest terms.
+Its estimate of the result's size from the two integers' lengths places the significand's last bit, one division gives the significand and a remainder, and the remainder decides the rounding.
+A float's exact value is its significand times a power of two, so when the ratio's denominator is one the division is a shift.
+That matters at compile time, because the bignum division takes one step for each bit of its dividend, and a double near its largest value is a 1024-bit integer.
+
+A literal's value is its digits times ten to its exponent, which is the digits times a power of five and a power of two, so only the power of five is ever divided by.
+A literal whose digits fit the format's significand and whose power of ten the format holds exactly is one multiplication or division in the format's own arithmetic, rounded once, which is Clinger's fast path; most literals take it.
+A literal is never parsed by C++'s own reading of decimal text, so it is the same float in a constant evaluation and at run time.
+
+RATIONAL of a float is exact, and RATIONALIZE finds the simplest rational within half a unit in the last place by the continued fraction SBCL uses.
+A float that a macro returns goes back to source as the shortest decimal spelling that reads back as it.
+
+#+transclude: [[file:../src/smd/cl/eval/floating.hpp::1d7ad190-9549-4716-b266-8af1633af3a0]] :lines 2- :src cpp :end "1d7ad190-9549-4716-b266-8af1633af3a0 end"
+
+*** Arithmetic in three evaluators
+
+The four operations use C++'s own arithmetic in the format, which IEEE 754 rounds the same way in a constant evaluation and at run time, unless the operands' exponents show that the result could overflow.
+GCC refuses an overflowing float operation in a constant evaluation, rather than making an infinity, so an operation that could overflow is computed exactly instead, as an integer times a power of two, and rounded by the one rounding.
+Underflow needs no such care: a constant evaluation makes a subnormal or a zero as the hardware does.
+
+Under a GNU dialect, GCC may contract a multiplication and an addition into one fused operation with one rounding, and a constant evaluation never does.
+The =cl= tree is compiled with =-ffp-contract=off=, and a unit test computes $(1 + 2^{-23})^2 - 1$, whose fused result keeps a bit the separate roundings lose.
+
+EXPT of a power that is not an integer, or of a float base and an integer power, is C++'s =pow= in double, rounded once to the result's format, as SBCL computes it.
+The size of the result, the power times the binary logarithm of the base, is estimated first in long double, so a result that would overflow is known before =pow= runs, and one below the least subnormal is a zero; a constant evaluation refuses either from =pow=.
+A constant evaluation folds =pow= correctly rounded and a run-time call uses the C library's, so the two can differ in the last place (DIV-0048).
+
+#+transclude: [[file:../src/smd/cl/eval/floating.hpp::06d3dbac-0290-449e-abc6-e9973f22a185]] :lines 2- :src cpp :end "06d3dbac-0290-449e-abc6-e9973f22a185 end"
+
+*** Contagion and comparison
+
+A numeric function with a float among its arguments computes with reals, each a rational or a float, and leaves the rational and fixnum paths alone, so the fixnum fast path gains one test.
+The operations fold pairwise, left to right, as SBCL does: two rationals give a rational, and a rational and a float give a float of the float's format, the rational first converted to it, so =(+ 1/3 2/3 1.0)= is 2.0.
+Two floats give the wider format.
+
+Comparison is of exact values, a float's rational against the other, so ~=~ is transitive: =(= 16777217 16777216.0)= is false, although 16777217 converted to a single-float is 16777216.0.
+MIN and MAX return the leftmost of the least or the greatest argument as it is, so =(max 1 1.0)= is 1, as in SBCL.
+
+FLOOR, CEILING, TRUNCATE and ROUND with a float among their arguments compute as SBCL does: the quotient is the float quotient, rounded as the function rounds, and the remainder is the number less the quotient times the divisor, in the format's arithmetic.
+So =(truncate 1.0 0.1)= is 10 and 0.0, where the exact quotient of 1.0 and the single-float nearest 0.1 is just under 10.
+
+The failure of a float operation is a value the computation returns, and the computation reads the heap and never writes it, so the machine asks it again for the condition to signal, as it asks the rational functions for =division-by-zero=.
+
+#+transclude: [[file:../src/smd/cl/eval/builtin.hpp::c546888a-c171-4cfe-b05b-e66b32e60eec]] :lines 2- :src cpp :end "c546888a-c171-4cfe-b05b-e66b32e60eec end"
+
+*** Literals and types
+
+The reader already classified float syntax, decision D19, and the elaborator now lowers it as it lowers a bignum's or a ratio's: the core leaf, renamed =core_number=, carries the spelling and a flag that it is a float, and the machine reads it when it evaluates the literal.
+A literal too large for its format is the plain error "float literal is too large", which no handler sees, as SBCL's reader error is outside the program (DIV-0048).
+
+FLOAT and FLOATP are new builtins, so there are 225, whose names take 1,818 characters, in symbol tables of 256 entries and 2,048 characters, which do not grow.
+TYPEP knows FLOAT, SINGLE-FLOAT, DOUBLE-FLOAT, SHORT-FLOAT and LONG-FLOAT, and NUMBER and REAL hold of floats.
+RATIONAL and RATIONALIZE now do work, and NUMERATOR and DENOMINATOR take only rationals.
+
+*** What floats cost
+
+Floats leave =value= at twelve bytes, and each operation's dispatch is one test more for a float argument, so the earlier tables cost what they did: in a Debug build, the largest integer-function slice peaks at 3.06 GB against 2.99 GB before the step, the machine's test at 4.23 GB against 4.18 GB, and the keyword-list driver test, the largest compile, at 5.83 GB against 5.78 GB.
+The float table's 201 cases are 21 slices of ten, the largest of which peaks at 4.08 GB.
+A float case costs about what an integer-function case does, except one that needs the exact path: a double near its largest value is an integer of 1024 bits, and one macro case that returned =1d-300= took 5.9 GB and passed GCC's operation limit, so the corpus uses =1d-30= there, and the unit test of the extreme spellings runs only at run time.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

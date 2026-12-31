@@ -29,9 +29,9 @@ using smd::cl::core::core_keyword;
 using smd::cl::core::core_lambda;
 using smd::cl::core::core_leaf;
 using smd::cl::core::core_nil;
+using smd::cl::core::core_number;
 using smd::cl::core::core_progn;
 using smd::cl::core::core_quoted_symbol;
-using smd::cl::core::core_rational;
 using smd::cl::core::core_return_from;
 using smd::cl::core::core_string;
 using smd::cl::core::core_t;
@@ -155,11 +155,20 @@ constexpr auto string_literals_carry_their_own_characters() -> bool {
     return literal != nullptr && literal->view() == "hi";
 }
 
-// Decision D19: readable is not executable. The reader accepts the whole
-// tower's syntax; the elaborator says so when the semantics are missing,
-// which they are for floats.
-constexpr auto tower_literals_are_readable_but_not_executable() -> bool {
-    return fails("1.5") && fails("(+ 1 1.5)") && fails("'1.5");
+// A float literal carries its spelling to the machine, which reads it in
+// the format its exponent marker names; it is always decimal.
+constexpr auto float_literals_carry_their_spelling() -> bool {
+    sym_table symbols;
+    auto const single = elaborate_text("1.5", symbols);
+    auto const wide = elaborate_text("-2.5d-3", symbols);
+    if (!single.has_value() || !wide.has_value()) {
+        return false;
+    }
+    auto const *a = std::get_if<core_number>(&single.value().leaf(0));
+    auto const *b = std::get_if<core_number>(&wide.value().leaf(0));
+    return a != nullptr && a->floating && a->view() == "1.5" &&
+           a->radix == 10 && b != nullptr && b->floating &&
+           b->view() == "-2.5D-3" && !fails("(+ 1 1.5)") && !fails("'1.5");
 }
 
 // A bignum or ratio literal carries its spelling and its radix to the
@@ -172,13 +181,14 @@ constexpr auto rational_literals_carry_their_spelling() -> bool {
     if (!hex.has_value() || !decimal.has_value() || !ratio.has_value()) {
         return false;
     }
-    auto const *wide = std::get_if<core_rational>(&hex.value().leaf(0));
-    auto const *negative = std::get_if<core_rational>(&decimal.value().leaf(0));
-    auto const *third = std::get_if<core_rational>(&ratio.value().leaf(0));
+    auto const *wide = std::get_if<core_number>(&hex.value().leaf(0));
+    auto const *negative = std::get_if<core_number>(&decimal.value().leaf(0));
+    auto const *third = std::get_if<core_number>(&ratio.value().leaf(0));
     return wide != nullptr && wide->view() == "FFFFFFFFFFFF" &&
            wide->radix == 16 && negative != nullptr &&
            negative->view() == "-4294967296" && negative->radix == 10 &&
-           third != nullptr && third->view() == "10/3" && third->radix == 16;
+           third != nullptr && third->view() == "10/3" && third->radix == 16 &&
+           !wide->floating && !third->floating;
 }
 
 constexpr auto deferred_syntax_is_diagnosed() -> bool {
@@ -588,15 +598,6 @@ constexpr auto several_forms_share_one_arena() -> bool {
 // Error propagation
 // ------------------------------------------------------------------
 
-// The atom pass runs over the whole form before any structure is lowered,
-// so an unexecutable atom is reported even where the structure around it
-// would also have failed.
-constexpr auto the_leftmost_atom_error_wins() -> bool {
-    auto const r = elaborated("(if 1/2 1.5 x)");
-    return !r.has_value() && std::string_view{r.error().message} ==
-                                 "numeric tower literal is not yet executable";
-}
-
 // Capacity is diagnosed, never asserted: a form too big for the core tree
 // it was asked to fill comes back as an error.
 constexpr auto exhausted_capacity_is_an_error() -> bool {
@@ -620,7 +621,7 @@ static_assert(elaborates_the_sample_core());
 static_assert(self_evaluating_atoms());
 static_assert(keywords_and_variables_carry_their_ids());
 static_assert(string_literals_carry_their_own_characters());
-static_assert(tower_literals_are_readable_but_not_executable());
+static_assert(float_literals_carry_their_spelling());
 static_assert(rational_literals_carry_their_spelling());
 static_assert(deferred_syntax_is_diagnosed());
 static_assert(calls_put_the_callee_in_the_tag());
@@ -651,7 +652,6 @@ static_assert(a_go_needs_a_visible_tag());
 static_assert(unwind_protect_is_protected_form_then_cleanups());
 static_assert(an_unmentioned_operator_is_not_resolved());
 static_assert(several_forms_share_one_arena());
-static_assert(the_leftmost_atom_error_wins());
 static_assert(exhausted_capacity_is_an_error());
 static_assert(too_many_subforms_is_an_error());
 
@@ -665,7 +665,7 @@ TEST_CASE("ElaborateTest - Atoms") {
     CHECK(self_evaluating_atoms());
     CHECK(keywords_and_variables_carry_their_ids());
     CHECK(string_literals_carry_their_own_characters());
-    CHECK(tower_literals_are_readable_but_not_executable());
+    CHECK(float_literals_carry_their_spelling());
     CHECK(rational_literals_carry_their_spelling());
     CHECK(deferred_syntax_is_diagnosed());
 }
@@ -714,7 +714,6 @@ TEST_CASE("ElaborateTest - ProgramArena") {
 }
 
 TEST_CASE("ElaborateTest - ErrorPropagation") {
-    CHECK(the_leftmost_atom_error_wins());
     CHECK(exhausted_capacity_is_an_error());
     CHECK(too_many_subforms_is_an_error());
 }

@@ -105,6 +105,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     cl_corpus_slices(bignums 10 12)
     cl_corpus_slices(ratios 10 13)
     cl_corpus_slices(integer_functions 10 15)
+    cl_corpus_slices(floats 10 21)
 
     include(Catch)
     catch_discover_tests(cl_conformance_test)

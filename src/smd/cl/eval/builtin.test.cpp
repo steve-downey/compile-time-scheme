@@ -360,9 +360,8 @@ constexpr auto division_is_exact_or_a_ratio() -> bool {
            fails(builtin_op::divide, {number(0)}) &&
            fails(builtin_op::divide, {number(0), number(0)}) &&
            smd::cl::eval::arithmetic_failure(
-               builtin_op::divide,
-               args_of({number(1), number(2), number(0)})) ==
-               condition_type::division_by_zero;
+               builtin_op::divide, args_of({number(1), number(2), number(0)}),
+               store_type{}) == condition_type::division_by_zero;
 }
 
 // The machine signals a division-by-zero for a zero divisor. Any other
@@ -371,17 +370,20 @@ constexpr auto division_is_exact_or_a_ratio() -> bool {
 constexpr auto arithmetic_failures_are_classified() -> bool {
     using smd::cl::eval::arithmetic_failure;
     return arithmetic_failure(builtin_op::floor,
-                              args_of({number(1), number(0)})) ==
+                              args_of({number(1), number(0)}), store_type{}) ==
                condition_type::division_by_zero &&
-           arithmetic_failure(builtin_op::divide, args_of({number(0)})) ==
+           arithmetic_failure(builtin_op::divide, args_of({number(0)}),
+                              store_type{}) ==
                condition_type::division_by_zero &&
            !arithmetic_failure(builtin_op::divide,
-                               args_of({number(1), number(2)})) &&
+                               args_of({number(1), number(2)}), store_type{}) &&
            !arithmetic_failure(builtin_op::add,
-                               args_of({number(largest), number(1)})) &&
-           !arithmetic_failure(builtin_op::add,
-                               args_of({number(1), truth()})) &&
-           !arithmetic_failure(builtin_op::car, args_of({number(1)}));
+                               args_of({number(largest), number(1)}),
+                               store_type{}) &&
+           !arithmetic_failure(builtin_op::add, args_of({number(1), truth()}),
+                               store_type{}) &&
+           !arithmetic_failure(builtin_op::car, args_of({number(1)}),
+                               store_type{});
 }
 
 // Running out of the digit pool is a capacity failure, as a full heap is.
@@ -440,13 +442,13 @@ constexpr auto integer_function_arguments_are_typed() -> bool {
     return half && half->datum == truth() && half->expected == "INTEGER" &&
            root && root->expected == "UNSIGNED-BYTE" && index &&
            index->datum == number(-1) && index->expected == "UNSIGNED-BYTE" &&
-           power && power->expected == "INTEGER" && base &&
+           power && power->expected == "NUMBER" && base &&
            base->expected == "NUMBER" &&
            smd::cl::eval::arithmetic_failure(
-               builtin_op::expt, args_of({number(0), number(-1)})) ==
-               condition_type::division_by_zero &&
-           !smd::cl::eval::arithmetic_failure(builtin_op::expt,
-                                              args_of({number(0), number(1)}));
+               builtin_op::expt, args_of({number(0), number(-1)}),
+               store_type{}) == condition_type::division_by_zero &&
+           !smd::cl::eval::arithmetic_failure(
+               builtin_op::expt, args_of({number(0), number(1)}), store_type{});
 }
 
 // /= compares every pair, not only adjacent ones; the others compare
