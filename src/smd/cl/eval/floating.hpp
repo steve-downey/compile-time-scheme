@@ -10,12 +10,14 @@
 #include <smd/cl/foundation/trampoline.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <compare>
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -197,6 +199,61 @@ enum class float_operation : unsigned char { add, subtract, multiply, divide };
     -> float_outcome;
 // 06d3dbac-0290-449e-abc6-e9973f22a185 end
 
+// c33128bb-b90a-4026-9025-816d9c1fbb1a
+/// The functions of CLHS 12.2 that SBCL computes with the C library's
+/// double functions, and `cl` with C++'s.
+enum class float_function : unsigned char {
+    sqrt,  ///< `std::sqrt`, for SQRT.
+    exp,   ///< `std::exp`, for EXP.
+    log,   ///< `std::log`, for LOG.
+    log2,  ///< `std::log2`, for LOG of an integer, as SBCL's LOG2.
+    log1p, ///< `std::log1p`, for LOG of a ratio near one.
+    sin,   ///< `std::sin`, for SIN.
+    cos,   ///< `std::cos`, for COS.
+    tan,   ///< `std::tan`, for TAN.
+    asin,  ///< `std::asin`, for ASIN.
+    acos,  ///< `std::acos`, for ACOS.
+    atan,  ///< `std::atan`, for ATAN of one argument.
+    sinh,  ///< `std::sinh`, for SINH.
+    cosh,  ///< `std::cosh`, for COSH.
+    tanh   ///< `std::tanh`, for TANH.
+};
+
+/// Returns @p f of @p x, a double-float.
+///
+/// A constant evaluation folds a `<cmath>` call correctly rounded, and
+/// refuses one whose result is an infinity, a NaN or a subnormal it would
+/// have to round, so each function's domain and range are checked before
+/// the call. A result that would be complex is `complex_result`, and LOG of
+/// zero is `division_by_zero`, as SBCL signals it. An argument small enough
+/// that the correctly rounded result is the argument itself, or one for
+/// COS, is answered without a call, as the C library answers it. EXP, SINH
+/// and COSH near a double's limits compute in long double, whose wider
+/// exponent holds the result, and round its exact value once, to a
+/// subnormal, a zero or `overflow`.
+[[nodiscard]] constexpr auto elementary(float_function f, double x)
+    -> float_outcome;
+
+/// Returns the angle of the point (@p x, @p y), a double-float, as SBCL's
+/// ATAN of two arguments computes it.
+///
+/// A zero @p x gives a multiple of pi/2 with the sign of @p y, or @p y
+/// itself if both are zero and @p x is positive zero. A positive @p x far
+/// larger than @p y gives the quotient @p y / @p x, which is the angle's
+/// correctly rounded value and may be a subnormal or a zero that `atan2`
+/// could not return in a constant evaluation; any other point is `atan2`.
+[[nodiscard]] constexpr auto arc_tangent(double y, double x) -> float_outcome;
+
+/// Returns @p x times two to @p count, as SBCL's SCALE-FLOAT computes it.
+///
+/// A result too large for the format is `overflow`. A result below the
+/// least normal float keeps the bits of @p x's significand that the format
+/// still holds and drops the rest, so it is truncated toward zero rather
+/// than rounded, as SBCL shifts it.
+[[nodiscard]] constexpr auto scale(floating const &x, long long count)
+    -> float_outcome;
+// c33128bb-b90a-4026-9025-816d9c1fbb1a end
+
 // 1d7ad190-9549-4716-b266-8af1633af3a0
 /// Returns the float a literal's spelling denotes, or `overflow` if it is
 /// too large for its format.
@@ -219,6 +276,11 @@ struct decimal_digits {
 /// Returns the fewest significant decimal digits that @ref parse_float
 /// reads back as the magnitude of @p x, rounded to nearest at that many
 /// places.
+///
+/// A subnormal gets the digits it would need if the format kept its full
+/// precision below the least normal float, as SBCL prints it: 1.4012985e-45
+/// rather than 1.0e-45 for the least single-float. They are more than the
+/// fewest, and still read back.
 /// @pre !x.is_zero()
 [[nodiscard]] constexpr auto shortest_digits(floating const &x)
     -> decimal_digits;
@@ -691,6 +753,163 @@ constexpr auto float_power(double base, double power, float_format format,
                                negative, format);
 }
 
+// 0c98fb76-dc55-4aed-8d43-81e6a55d0c27
+namespace detail {
+
+/// Returns a long double result rounded once to a double, negated if
+/// @p negative: a subnormal, a zero, or `overflow`.
+/// @pre @p wide is finite and not negative.
+[[nodiscard]] constexpr auto round_long(long double wide, bool negative)
+    -> float_outcome {
+    if (wide == 0.0L) {
+        return signed_zero(float_format::double_, negative);
+    }
+    return round_ratio(exact_long(wide), negative, float_format::double_);
+}
+
+/// The argument below which a function whose series starts with its
+/// argument, such as SIN, rounds to the argument: the next term is under a
+/// quarter of a unit in the last place.
+inline constexpr double near_zero = 0x1p-30;
+
+/// The magnitude beyond which EXP, SINH and COSH are computed in long
+/// double, and the one beyond which their result is outside every double.
+inline constexpr double near_limit = 708.0;
+inline constexpr double beyond_limit = 1000.0;
+
+} // namespace detail
+
+constexpr auto elementary(float_function f, double x) -> float_outcome {
+    auto const done = [](double r) -> float_outcome {
+        return floating::of_double(r);
+    };
+    double const magnitude = x < 0 ? -x : x;
+    bool const near_zero = magnitude < detail::near_zero;
+    bool const negative = std::signbit(x);
+    switch (f) {
+    case float_function::sqrt:
+        if (x < 0) {
+            return std::unexpected{float_trap::complex_result};
+        }
+        return done(std::sqrt(x));
+    case float_function::exp:
+        if (x > detail::beyond_limit) {
+            return std::unexpected{float_trap::overflow};
+        }
+        if (x < -detail::beyond_limit) {
+            return detail::signed_zero(float_format::double_, false);
+        }
+        if (magnitude > detail::near_limit) {
+            return detail::round_long(std::exp(static_cast<long double>(x)),
+                                      false);
+        }
+        return done(std::exp(x));
+    case float_function::log:
+    case float_function::log2:
+        if (x == 0) {
+            return std::unexpected{float_trap::division_by_zero};
+        }
+        if (x < 0) {
+            return std::unexpected{float_trap::complex_result};
+        }
+        return done(f == float_function::log ? std::log(x) : std::log2(x));
+    case float_function::log1p:
+        // log1p(x) is x less x squared over two, so it rounds to x only
+        // when that is under half a unit in the last place.
+        if (magnitude < 0x1p-60) {
+            return done(x);
+        }
+        return done(std::log1p(x));
+    case float_function::sin:
+        return done(near_zero ? x : std::sin(x));
+    case float_function::tan:
+        return done(near_zero ? x : std::tan(x));
+    case float_function::atan:
+        return done(near_zero ? x : std::atan(x));
+    case float_function::tanh:
+        return done(near_zero ? x : std::tanh(x));
+    case float_function::cos:
+        return done(near_zero ? 1.0 : std::cos(x));
+    case float_function::asin:
+    case float_function::acos:
+        if (magnitude > 1.0) {
+            return std::unexpected{float_trap::complex_result};
+        }
+        if (f == float_function::asin && near_zero) {
+            return done(x);
+        }
+        return done(f == float_function::asin ? std::asin(x) : std::acos(x));
+    case float_function::sinh:
+    case float_function::cosh:
+        if (f == float_function::sinh && near_zero) {
+            return done(x);
+        }
+        if (f == float_function::cosh && near_zero) {
+            return done(1.0);
+        }
+        if (magnitude > detail::beyond_limit) {
+            return std::unexpected{float_trap::overflow};
+        }
+        if (magnitude > detail::near_limit) {
+            auto const wide = static_cast<long double>(magnitude);
+            return f == float_function::sinh
+                       ? detail::round_long(std::sinh(wide), negative)
+                       : detail::round_long(std::cosh(wide), false);
+        }
+        return done(f == float_function::sinh ? std::sinh(x) : std::cosh(x));
+    }
+    std::unreachable();
+}
+
+constexpr auto arc_tangent(double y, double x) -> float_outcome {
+    auto const done = [](double r) -> float_outcome {
+        return floating::of_double(r);
+    };
+    if (x == 0) {
+        if (y == 0) {
+            return done(std::signbit(x) ? std::copysign(std::numbers::pi, y)
+                                        : y);
+        }
+        return done(std::copysign(std::numbers::pi / 2, y));
+    }
+    if (x > 0 && (y == 0 || std::ilogb(y) - std::ilogb(x) < -60)) {
+        // The angle is y / x less a term below a unit in the last place
+        // of the quotient's square.
+        return combine(float_operation::divide, floating::of_double(y),
+                       floating::of_double(x));
+    }
+    return done(std::atan2(y, x));
+}
+
+constexpr auto scale(floating const &x, long long count) -> float_outcome {
+    if (x.is_zero()) {
+        return x;
+    }
+    auto const t = traits_of(x.format());
+    auto const parts = decompose(x);
+    long long const top = parts.exponent + std::bit_width(parts.significand);
+    if (count > t.overflow_exponent - top) {
+        return std::unexpected{float_trap::overflow};
+    }
+    if (count < t.least_exponent - top) {
+        return detail::signed_zero(x.format(), parts.negative);
+    }
+    long long const exponent = parts.exponent + count;
+    if (exponent >= t.least_exponent) {
+        return detail::round_ratio(
+            detail::scaled(bignum{static_cast<long long>(parts.significand)},
+                           exponent, 0),
+            parts.negative, x.format());
+    }
+    // The bits below the least subnormal are shifted out.
+    auto const kept = parts.significand >> (t.least_exponent - exponent);
+    if (kept == 0) {
+        return detail::signed_zero(x.format(), parts.negative);
+    }
+    return detail::assemble(x.format(), parts.negative, kept, t.least_exponent);
+}
+// 0c98fb76-dc55-4aed-8d43-81e6a55d0c27 end
+
 constexpr auto parse_float(std::string_view spelling) -> float_outcome {
     bool const negative = spelling.starts_with('-');
     if (negative || spelling.starts_with('+')) {
@@ -801,14 +1020,36 @@ constexpr auto shortest_digits(floating const &x) -> decimal_digits {
                                                : at.quotient,
                          unit};
     };
+    // A subnormal is spelled as SBCL spells it, with the digits that would
+    // read back if the format kept its full precision below the least
+    // normal float: both sides are scaled up by the precision, where every
+    // float is normal, and compared there.
+    auto const t = traits_of(x.format());
+    bool const subnormal =
+        decompose(x).significand < (std::uint64_t{1} << (t.precision - 1));
+    long long const lift = subnormal ? t.precision : 0;
+    auto const lifted = scale(target, lift).value();
     auto const reads_back = [&](long long places) {
         auto const [digits, unit] = digits_to(places);
         auto const back = detail::round_ratio(
-            detail::scaled(digits, unit, unit), false, x.format());
-        return back.has_value() && *back == target;
+            detail::scaled(digits, unit + lift, unit), false, x.format());
+        return back.has_value() && *back == lifted;
     };
-    auto const places =
-        *std::ranges::find_if(std::views::iota(1LL, 18LL), reads_back);
+    // Rounding to more places is rounding to a finer grid that contains
+    // the coarser one, so it is never further from the value: once some
+    // number of places reads back, every larger number does. The fewest is
+    // found by doubling the places until they read back, seventeen always
+    // do, and then bisecting below, so a short spelling takes few tries and
+    // a long one no more than six.
+    constexpr std::array bounds{0LL, 1LL, 2LL, 4LL, 8LL, 17LL};
+    auto const upper =
+        std::ranges::find_if(bounds | std::views::drop(1), reads_back);
+    auto const between =
+        std::views::iota(*std::ranges::prev(upper) + 1, *upper);
+    auto const first = std::ranges::partition_point(
+        between, [&reads_back](long long n) { return !reads_back(n); });
+    long long const places =
+        first == std::ranges::end(between) ? *upper : *first;
     auto const [digits, unit] = digits_to(places);
     auto text = digits.decimal();
     long long const exponent = unit + std::ssize(text) - 1;

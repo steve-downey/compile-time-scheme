@@ -705,6 +705,11 @@ class machine {
     /// return it as a fresh string.
     constexpr auto apply_print(builtin_op op, arg_list const &args) -> void;
 
+    /// COERCE: converts a real to a float type, returns an object of a
+    /// number type it already has, or of T, and signals a `type-error` for
+    /// one it does not have.
+    constexpr auto coerce(arg_list const &args) -> void;
+
     /// The style `*print-base*` and `*print-radix*` give now, with escaping
     /// as @p escape says, or nothing after signaling a `type-error` for a
     /// base that is not an integer from 2 to 36.
@@ -1780,6 +1785,9 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         complete(to_outcome(foundation::fmap(
             [this](bool holds) { return boolean_value(holds, known_); },
             condition_typep(args[0], args[1], known_, symbols_))));
+        return;
+    case builtin_op::coerce:
+        coerce(args);
         return;
     case builtin_op::funcall:
     case builtin_op::apply:
@@ -3869,6 +3877,48 @@ machine<Limits, CoreTree, SymbolTable>::current_style(bool escape)
     }
     return style;
 }
+
+// 6fa39bec-06ce-4ea5-8226-863a84a1dd4c
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::coerce(arg_list const &args) -> void {
+    auto const &object = args[0];
+    auto const &type = args[1];
+    if (names_standard(type, "T", symbols_)) {
+        complete(outcome{object});
+        return;
+    }
+    if (auto const format = coerce_format(object, type, symbols_)) {
+        if (!detail::is_real(object)) {
+            signal_error(condition_type::type_error, object, type,
+                         "coerce: argument must be a real");
+            return;
+        }
+        auto const converted =
+            detail::to_float(detail::real_of(object, store_), *format);
+        if (!converted) {
+            signal_arithmetic_error(condition_type::floating_point_overflow,
+                                    builtin_op::coerce, args,
+                                    "floating-point overflow");
+            return;
+        }
+        complete(outcome{detail::float_value(*converted)});
+        return;
+    }
+    if (auto const holds = numeric_typep(object, type, symbols_)) {
+        if (*holds) {
+            complete(outcome{object});
+            return;
+        }
+        signal_error(condition_type::type_error, object, type,
+                     "coerce: argument is not of the type");
+        return;
+    }
+    // Coercion to a sequence type is the sequence library's.
+    complete(outcome{
+        foundation::parse_error{{}, "coerce to this type is not implemented"}});
+}
+// 6fa39bec-06ce-4ea5-8226-863a84a1dd4c end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_print(

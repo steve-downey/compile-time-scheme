@@ -49,3 +49,17 @@ Item 1 closes if `cl` gains complex numbers; item 2 with a printer of values; it
 
 The printer-of-values step (`step-brief-language.md`, branch `cl-value-printer`) writes a float as SBCL does: PRIN1-TO-STRING of 1.5 is `1.5`, of 1.5d0 is `1.5d0`, and of 1e10 is `1.0e10`.
 A float that a macro returns still goes back to source in the reader's spelling, `1.5E0`, which reads back as the same float.
+
+## 2026-12-29: item 3 narrows, and items 1 and 5 widen
+
+The float-functions step (`step-brief-language.md`, branch `cl-float-functions`) adds FFLOOR, FCEILING, FTRUNCATE and FROUND; SQRT, EXP, LOG, SIN, COS, TAN, ASIN, ACOS, ATAN, SINH, COSH and TANH; DECODE-FLOAT, INTEGER-DECODE-FLOAT, SCALE-FLOAT, FLOAT-SIGN, FLOAT-DIGITS, FLOAT-PRECISION and FLOAT-RADIX; the float constants and PI; and COERCE to the number types.
+
+Item 3 narrows to what is still absent: `*read-default-float-format*`, which is always SINGLE-FLOAT; ASINH, ACOSH, ATANH, CIS, PHASE, CONJUGATE, REALPART, IMAGPART and the other functions of complex numbers; and COERCE to any type specifier that is not a number type or T, which is a plain error even when the object already has the type, until the sequence library coerces between sequences.
+The new constants, like MOST-POSITIVE-FIXNUM, can be bound and assigned (DIV-0047).
+
+Item 1 widens: SQRT and LOG of a negative number, LOG with a negative base, and ASIN and ACOS outside minus one to one are the same plain error, "complex numbers are not implemented", where SBCL returns a complex number.
+
+Item 5 widens to every function the step computes with the C library's double functions, as SBCL does: a constant evaluation folds each one correctly rounded, and a run-time call may differ from it, and from SBCL, in the last place of a double-float result.
+SQRT is correctly rounded in both.
+EXP, SINH and COSH of an argument past 708 in magnitude are computed in long double and rounded once, and there `cl` can be closer than SBCL: SINH of 710.4d0 is `1.6663642832806496d308` in `cl`, the correctly rounded value, and `1.6663642832806494d308` in SBCL.
+The corpus checks a double-float result exactly only where a constant evaluation, a run and SBCL agree, and that one within a tolerance.

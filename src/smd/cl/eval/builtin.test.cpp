@@ -41,7 +41,7 @@ namespace {
 
 using store_type = heap<64, 16, 2>;
 using args_type = static_vector<value, 8>;
-using table_type = symbol_table<256, 2048>;
+using table_type = symbol_table<384, 3072>;
 
 constexpr standard_symbols known{symbol_id{0}, symbol_id{1}};
 
