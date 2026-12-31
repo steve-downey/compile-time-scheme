@@ -163,6 +163,25 @@ The fallback to the customisation points is needed in practice, because the memb
 Beman's `sender_in` cannot be used to check an instruction: at the vendored revision it holds for every sender in every environment, because its `is_constant` concept ignores its argument.
 Tests must name `completion_signatures_of_t`, or ask whether `sync_wait` accepts the sender.
 
+### operation-state-naming
+
+**Question.** How are operation states and receivers named so that names and object size grow linearly with the program?
+**Status.** OPEN, raised by [reflected-sender-zero](#reflected-sender-zero).
+In the first encoding a child's operation state is `Child::state<Parent::state<Receiver>::lhs_receiver>`, so every state's type spells out its whole continuation and every sender beneath it.
+**Candidates.** States and receivers named by a short program tag and a node index, with the continuation found by index and the storage in one flat frame for the body; a function pointer for each node obtained with `extract`, which erases the type at every step; or erasure at chosen cut points only.
+**Leaning.** The program tag and node index.
+The calls stay direct, and one frame for a body is the shape [calls-and-recursion](#calls-and-recursion) needs for an activation frame in any case.
+
+### trivial-terms
+
+**Question.** Which terms get a continuation?
+**Status.** OPEN, raised by [reflected-sender-zero](#reflected-sender-zero).
+The first encoding made every node an instruction, so a constant arithmetic expression of 1023 nodes was a chain of 1023 completions.
+A continuation-passing compiler ordinarily separates serious terms, which may call a function, exit or suspend, from trivial ones, which only compute a value.
+**Candidates.** Every node is an instruction, or only serious terms are, and a maximal trivial subterm is evaluated in direct style inside the one instruction that needs its value.
+**Leaning.** Only serious terms.
+**Still open.** A Common Lisp primitive can signal a condition, so few terms are trivial in the strict sense, and the direct-style path needs a way to leave for the signalling path.
+
 ### compile-errors
 
 **Question.** What does an ill-formed Lisp program compile to?
@@ -211,6 +230,10 @@ The function slot of a `defun` name is resolved at call time, so a named call is
 **Status.** OPEN, and the gate for the whole idea.
 **Candidates.** `[[gnu::musttail]]` on every completion, or a trampoline that bounces at call boundaries, which in sender terms is a scheduler.
 **Still open.** Whether `musttail` survives real receivers with destructors and differing signatures, what the trampoline costs per call, and how the constexpr twin behaves against `-fconstexpr-depth` and `-fconstexpr-ops-limit`.
+**Log.**
+2026-12-31: [reflected-sender-zero](#reflected-sender-zero) showed that the question is wider than loops and tail calls.
+A straight-line program is already a chain of calls as long as the program, and the constexpr twin meets `-fconstexpr-depth` at 167 nodes.
+[linear-encoding](#linear-encoding) takes the straight-line half, and [bounded-stack](#bounded-stack) keeps loops and calls.
 
 ### control-channels
 
@@ -259,27 +282,46 @@ The branch is `compiled-senders`, and each stage is a pull request into it, stac
 During the exploration `-freflection` is a compile option on the playground's own targets.
 Making it a flag for the whole build is a decision for the application.
 
-From stage 2 on, the input is the real `core::core_tree`, restricted to the tags a stage supports.
+From [first-order-core](#first-order-core) on, the input is the real `core::core_tree`, restricted to the tags a stage supports.
 That keeps the reader and elaborator as the way tests are written, and it lets any corpus program whose tags are all supported run on both backends from the first day.
 
 Every stage asserts its results in a `static_assert` and in a runtime test, and passes `make test-matrix` on `gcc-16` and `gcc-17`.
+A stage that changes nothing the conformance corpus is built from may leave `cl_conformance_test` out of the four legs.
+A cold build of the corpus takes hours for each leg, and a playground stage cannot change its result.
+The full matrix runs once on [reflected-sender-zero](#reflected-sender-zero), and again on any stage that touches `src/smd/cl/` or `src/smd/kit/`.
 Every stage records compile time, peak compiler memory and object size for its tests.
 
 The stages, in reading order:
 
 1. [reflected-sender-zero](#reflected-sender-zero)
-2. [first-order-core](#first-order-core)
-3. [calls-and-frames](#calls-and-frames)
-4. [bounded-stack](#bounded-stack)
-5. [exits-and-handlers](#exits-and-handlers)
-6. [host-senders](#host-senders)
-7. [cost-at-scale](#cost-at-scale)
+2. [linear-encoding](#linear-encoding)
+3. [first-order-core](#first-order-core)
+4. [calls-and-frames](#calls-and-frames)
+5. [bounded-stack](#bounded-stack)
+6. [exits-and-handlers](#exits-and-handlers)
+7. [host-senders](#host-senders)
+8. [cost-at-scale](#cost-at-scale)
+
+[linear-encoding](#linear-encoding) was inserted on 2026-12-31, after the first stage's measurements.
 
 ### reflected-sender-zero
 
 **Answers.** [value-to-type-bridge](#value-to-type-bridge).
 **Build.** The first probe as a tested component, with the toy expression language it already has.
 **Exit.** The program type is an empty class, and the test binary contains no symbol from the tree or the parser.
+
+### linear-encoding
+
+**Answers.** [operation-state-naming](#operation-state-naming), [trivial-terms](#trivial-terms), and the straight-line half of [stack-depth](#stack-depth).
+**Why it was inserted.** [reflected-sender-zero](#reflected-sender-zero) found that object size grows with the square of the program and that the chain of calls is as long as the program.
+Both come from the encoding and not from the idea, and [first-order-core](#first-order-core) would meet both on its first corpus programs.
+**Build.** A second encoding of the toy language, beside the first.
+States and receivers are named by a program tag and a node index, and trivial subterms are evaluated in direct style.
+The toy gains one serious operator, so that there is still a chain of completions to measure.
+Run a chain of serious terms three ways: direct calls, calls marked `[[gnu::musttail]]`, and a driver loop that each instruction returns to.
+Repeat the first stage's measurements on the same generated programs, and add one of about five thousand nodes.
+**Exit.** From 511 nodes to 1023 and from 1023 to about five thousand, compile time, compiler memory and object size grow no faster than the program does.
+A straight-line program of about five thousand serious terms runs in a `static_assert` and at `-O0`, and the stage states which of the three ways allow it and what each costs.
 
 ### first-order-core
 
