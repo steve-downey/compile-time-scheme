@@ -136,11 +136,20 @@ The exception is [higher-order-builtins](#higher-order-builtins), which no explo
 ### value-to-type-bridge
 
 **Question.** How does a constexpr tree become a C++ type?
-**Status.** Partly answered: reflection works on both compilers.
+**Status.** Answered for a toy language by [reflected-sender-zero](#reflected-sender-zero): a consteval fold whose carrier is `std::meta::info`, on both compilers.
+Literals that are not structural values, and the real core tree, are still open.
 **Candidates.** A consteval fold returning `std::meta::info`, or templates indexed by node number over a static tree.
 **Leaning.** The fold.
 It is an ordinary function, so it can be a recursion scheme over `tagged_tree` with an algebra whose carrier is `info`, which is the shape `AGENTS.md` already asks traversals to have.
 **Still open.** How literals reach runtime (`reflect_constant`, `define_static_string`, `define_static_array`), whether the existing schemes are usable with a consteval-only carrier, and whether transient `std::vector` can replace fixed arenas inside the generator.
+**Log.**
+2026-12-30: The playground package `src/smd/cps/` compiles a source string to a sender type with `compile_program`, on `g++-16` and `g++-17`.
+The fold is the existing `cata` from `src/smd/cl/foundation/tagged_tree_schemes.hpp`, unmodified, with `std::meta::info` as its carrier and a consteval algebra.
+The scheme is a `constexpr` function template, and calling a consteval algebra makes its instantiation an immediate function, so no consteval copy of the schemes is needed.
+Integer literals and an enumeration reach the type through `reflect_constant`; strings and other non-structural literals were not tried.
+A transient `std::vector` works inside the parser during constant evaluation, while the tree itself is still the fixed-capacity `tagged_tree`.
+The program type is an empty class.
+An executable that only runs a compiled program contains no symbol from the parser, the tree or the generator at `-O0` or at `-O3` with sanitizers, and its source text is not in the stripped binary either.
 
 ### instruction-set
 
@@ -148,6 +157,11 @@ It is an ordinary function, so it can be a recursion scheme over `tagged_tree` w
 **Status.** Partly answered: only hand-written types can have a constexpr twin.
 **Leaning.** Hand-written sender types as the instruction set, modelling `sender` so that Beman is used at the boundary for `sync_wait`, `when_all` and schedulers.
 **Still open.** How many distinct sender types the core needs, and whether `let_value` and `then` can be used anywhere inside a program without losing the twin.
+**Log.**
+2026-12-30: The three toy instructions run in a `static_assert` through member `connect` and `start`, and the same types run under `sync_wait`, `when_all`, `then` and `write_env`.
+The fallback to the customisation points is needed in practice, because the members of Beman's own receivers are private.
+Beman's `sender_in` cannot be used to check an instruction: at the vendored revision it holds for every sender in every environment, because its `is_constant` concept ignores its argument.
+Tests must name `completion_signatures_of_t`, or ask whether `sync_wait` accepts the sender.
 
 ### compile-errors
 
@@ -155,6 +169,12 @@ It is an ordinary function, so it can be a recursion scheme over `tagged_tree` w
 **Status.** OPEN.
 **Candidates.** A C++ diagnostic, or a sender that completes with the elaboration error.
 The conformance corpus expects malformed programs to complete on the error channel, so the second is needed at least as a mode.
+**Log.**
+2026-12-30: An exception that leaves the consteval generator is a usable diagnostic on both compilers, because GCC prints its type and its `what()`.
+The message can be built during constant evaluation and carries the line and column in the Lisp source: "error: uncaught exception of type 'smd::cps::compile_error'; 'what()': 'line 2, column 5: expected an operator: +, - or *'".
+The caret points at the C++ splice and not into the string, and one follow-on error about the failed splice comes after it.
+The same exception can be caught by another consteval function, so a mode that turns the error into a sender remains possible.
+A free variable that nothing supplies is a different case: it is a constraint failure in `sync_wait`, and its diagnostic is about two hundred lines that name the query `get_x` only near the end.
 
 ### value-representation
 
@@ -163,6 +183,12 @@ The conformance corpus expects malformed programs to complete on the error chann
 **Leaning.** `set_value_t(eval::value)` first, with the heap, function slots and dynamic state in a runtime context reached through the receiver's environment.
 Typed completion signatures for fixnum-only code are an optimisation to try after the semantics work.
 Multiple values need a choice between a variadic signature, `eval::multiple_values`, and a values register in the context.
+**Log.**
+2026-12-30: The receiver's environment works as the route to runtime context, both in a constant expression and at runtime.
+The toy's free variable is an environment query, read by an instruction at any depth, supplied by the constexpr driver's receiver or by Beman's `write_env`.
+The query must declare itself a forwarding query, or Beman's algorithms remove it between the program and the outer receiver.
+A program with a free variable is a dependent sender, so leaving the variable unsupplied is rejected at compile time.
+Every receiver in the program forwards the query by one call to the receiver outside it, so a lookup costs calls in proportion to nesting depth at `-O0`.
 
 ### lexical-environment
 
@@ -206,6 +232,18 @@ An exit that crosses a function boundary needs `set_stopped` with the target and
 **Status.** OPEN.
 The operation state's type names its whole continuation, so nesting may grow faster than program size.
 The budget is set from a baseline measured before the first stage.
+**Log.**
+2026-12-30: The first measurements are in `metrics/compiled-senders.jsonl`, taken with a generated closed expression of up to 1023 nodes.
+Building and splicing the type is cheap: 1023 nodes add about one second to a translation unit and need no compiler limit raised.
+Connecting and running it is not.
+The continuation chain is as deep as the program is long, whatever the shape of the tree, because each instruction's `start` calls the next one's inside `set_value`.
+With default limits the largest program that runs in a `static_assert` has 167 nodes, where `-fconstexpr-depth` (512) stops it, and balanced, left-nested and right-nested trees all stop at the same size.
+With that raised, `-ftemplate-depth` (900) stops it just past 1021 nodes; `-fconstexpr-ops-limit` was never reached.
+With both raised, 1023 nodes compile in about 30 seconds with 2.3 GB of compiler memory, on both compilers.
+Object size is quadratic in program size, because every operation state's type names its whole continuation: 17, 60, 213 and 796 MB in the `Debug` configuration at 127, 255, 511 and 1023 nodes.
+Without debug information the 1023-node object is still 40 MB, and nearly all of it is symbol and section names.
+At that growth the five-thousand-node program that [cost-at-scale](#cost-at-scale) asks for would need an object of roughly 19 GB in `Debug`, so nesting the continuation in the type does not scale and a later stage has to shorten the names or cut the chain.
+The same chain is runtime stack: a straight-line program of 1023 nodes ran in 160 KB of stack at `-O0` where one of 63 nodes ran in 32 KB, so [stack-depth](#stack-depth) concerns program length as well as loops.
 
 ### program-interface
 
