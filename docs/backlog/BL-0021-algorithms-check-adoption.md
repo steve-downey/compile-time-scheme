@@ -1,0 +1,95 @@
+# BL-0021: what the algorithms-check plugin finds in the live tree
+
+- **Status:** open
+- **Date:** 2026-12-30
+- **Origin:** a survey asked for on 2026-12-30 alongside the language spine, which included running the clang-tidy plugin from the `algorithms-check` repository over this tree to look for places a contemporary library tool would serve.
+- **Frozen-tree impact:** none.
+
+## What
+
+The plugin's gates report 59 findings in the headers of `src/smd/cl`, `src/smd/kit` and `src/smd/fixpoint`: 25 raw loops and 34 `switch` statements over an enumeration.
+Three pieces of work follow, and they need not be one step.
+
+**Finish the markers.**
+Nine loops already carry `// substrate generic algorithm:` and are reported only because the reason does not open with a kind.
+
+**Decide the sixteen unmarked loops.**
+Each becomes a named algorithm or gets a marker that says why it is not one.
+
+**Put the builtins in one table.**
+Most of the switches are over `builtin_op`, and between them they restate what one row for each builtin could say once: its name, its arity, its family and the type its arguments must have.
+
+Then, if the gates are wanted, a `.clang-tidy` and a `make` target that loads the plugin.
+
+## Why it is not done
+
+The run was a survey.
+The plugin is built against one LLVM on one machine, and this repository does not build it.
+The builtin table would move `builtin.hpp` under the language spine's open pull requests.
+
+## Evidence
+
+`clang-tidy-23` (LLVM 23.1.9) with the plugin built from `algorithms-check` at `39a8a82`, over one translation unit that includes all 91 headers:
+
+```sh
+clang-tidy-23 -load=$PLUGIN/libalgorithms_check.so -checks='-*,algorithms-*' \
+    --header-filter="$PWD/src/smd/.*" all.cpp -- \
+    -std=gnu++26 -stdlib=libstdc++ -I src -I vendor/execution/include
+```
+
+It takes 14 seconds.
+Clang 23 parses the tree with libstdc++ from GCC 16.
+The test files were not scanned.
+
+| Check | Findings |
+| --- | --- |
+| `algorithms-no-raw-loops` | 25 |
+| `algorithms-no-raw-switch` | 34 |
+| `algorithms-no-index-only-iota` | 0 |
+| `algorithms-no-neighbour-read` | 0 |
+| `algorithms-no-raw-for-each` | 0 |
+| `algorithms-no-raw-link-walk` | 0 |
+| `algorithms-no-stream-formatting` | 0 |
+| `algorithms-no-type-dispatch` | 0 |
+
+The census counts 13 uses of `std::views::iota`, 5 of `for_each` and one neighbour read, and the gates pass all of them.
+
+**Loops whose marker has no kind, 9.**
+`kit/foundation/static_vector_instances.hpp` (4), `cl/foundation/topo_fold.hpp` (2), and one each in `kit/foundation/static_vector.hpp`, `kit/foundation/fold_left_short.hpp` and `kit/foundation/trampoline.hpp`.
+
+**Loops with no marker, 16.**
+`cl/conformance/driver.hpp` (4), `cl/conformance/sbcl_oracle.hpp` (3), `cl/foundation/tagged_tree.hpp` (2), `kit/foundation/induced_monoid.hpp` (2), `kit/parser/repeat.hpp` (2), and one each in `cl/foundation/topo_fold.hpp`, `cl/reader/token.hpp` and `kit/parser/cursor.hpp`.
+
+**Switches, 34.**
+`cl/eval/builtin.hpp` (15), `cl/eval/machine.hpp` (10), `cl/eval/text.hpp` (3), `cl/elaborator/elaborate.hpp` (3), and one each in `cl/printer/prin1.hpp`, `cl/reader/detail/sharpsign.hpp` and `cl/reader/detail/token_datum.hpp`.
+All fifteen in `builtin.hpp` are over `builtin_op`, among them `arity_of`, whose switch at line 419 has 80 case labels.
+`builtins` at line 566 is already a table, of names and operations only.
+
+**A named algorithm is not free in constant evaluation.**
+`symbol_table::find` is a `std::ranges::find_if` with a lambda, and it costs about 386 operations for each entry it reads.
+Testing the length before comparing the name, which removes nearly all of the string comparison, took off a quarter of that.
+The rest is the algorithm's and the lambda's own machinery, run once for each element.
+`std::ranges::lower_bound` over an ordered index did the same job in a twelfth of the operations.
+So where a loop runs inside constant evaluation, which algorithm it becomes matters more than at run time, and a gate that asks for a named algorithm should not be read as asking for the first one that fits.
+The measurements are in [BL-0016](BL-0016-standard-name-lookup.md).
+
+## Open questions
+
+- Are the gates wanted here, or only the survey repeated now and then?
+- Is the plugin vendored, fetched, or expected on the machine? A plugin loads only into the clang-tidy of the LLVM it was built against.
+- Does the plugin's list of kinds (`implements`, `scatter`, `effect walk`, `tree walk`, `cursor scan`, `awaiting rewrite`) fit the nine marked loops, or does this tree set its own with the `Kinds` option?
+- Which switches are honest eliminators that want the `// enumeration eliminator:` marker, and which want a table? The machine's switches over a frame's stage are likely the first kind.
+- Does the builtin table carry the fixed symbol ids of [BL-0016](BL-0016-standard-name-lookup.md) as well?
+- Should the test files be held to the same gates?
+
+## Cost and risk
+
+The nine markers are an edit to comments.
+The sixteen loops are small and separate, a file at a time.
+The builtin table is the large piece: it rewrites the top of `builtin.hpp` and the dispatch in `machine.hpp`, and wants `make test-matrix` and the conformance corpus.
+
+## Decision criteria
+
+Finish the markers whenever those files are next open, since it is true on its own.
+Schedule the table with [BL-0016](BL-0016-standard-name-lookup.md)'s fixed ids, because the two want the same rows.
+Adopt the gates only once the plugin can be had on the CI runner, and decline them if it cannot.
