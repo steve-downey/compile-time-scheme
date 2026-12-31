@@ -74,3 +74,11 @@ These limits are new, and each may be pinned:
 14. **`%restart-bind` is an ordinary function name,** as item 8 says of `%handler-bind`.
 
 Item 3 now revisits with the debugger, and items 9 to 12 close as later lanes add condition association, reports with streams, and machine-established restarts.
+
+## 2026-12-30: TYPEP answers more type names
+
+The sequence-library step that adds MAP, COERCE and EQUALP (`step-brief-language.md`, branch `cl-map-and-coerce`) makes TYPEP answer LIST, CONS, NULL, SYMBOL, KEYWORD, BOOLEAN, CHARACTER, STRING, SIMPLE-STRING, VECTOR, SIMPLE-VECTOR, ARRAY, SIMPLE-ARRAY, SEQUENCE, FUNCTION, ATOM and RESTART, beside the number types the numeric steps added.
+
+- **Item 2 narrows.**
+  TYPEP still diagnoses a compound type specifier, and any name that is none of these, a number type, a condition type, `t` or `nil`.
+  TYPE-OF is present, and answers only names TYPEP knows (DIV-0050).

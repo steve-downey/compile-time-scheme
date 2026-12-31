@@ -376,3 +376,12 @@ TEST_CASE("CorpusTest - FloatFunctions") {
                               CHECK(satisfies(c));
                           });
 }
+
+TEST_CASE("CorpusTest - MapAndCoerce") {
+    std::ranges::for_each(smd::cl::conformance::map_and_coerce,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

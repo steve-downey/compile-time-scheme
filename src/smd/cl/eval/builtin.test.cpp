@@ -13,6 +13,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <ranges>
 #include <string>
@@ -1242,6 +1243,80 @@ constexpr auto sequences_change_in_place() -> bool {
            at(builtin_op::fill, {v, number(0)}).is_error();
 }
 
+// TYPEP answers the object types by kind, TYPE-OF names a type TYPEP
+// holds of, and MAP, COERCE and CONCATENATE read the same five sequence
+// type names. The names are the interned standard symbols, so an
+// uninterned name spelled LIST names nothing.
+constexpr auto objects_have_types() -> bool {
+    store_type store;
+    table_type symbols;
+    auto const ids = install_builtins(symbols);
+    if (!ids.has_value()) {
+        return false;
+    }
+    standard_symbols const k = ids.value();
+    auto const named = [&](std::string_view name) {
+        return smd::cl::eval::symbol_value(symbols.intern(name));
+    };
+    auto const holds = [&](value const &object, std::string_view type) {
+        return smd::cl::eval::object_typep(object, named(type), k, symbols);
+    };
+    auto const kind = [&](value const &object) {
+        return smd::cl::eval::type_name_of(object, k, symbols);
+    };
+    using smd::cl::eval::sequence_shape;
+    using smd::cl::eval::sequence_shape_named;
+    value const none = smd::cl::eval::nil_value(k);
+    value const yes = smd::cl::eval::symbol_value(k.t);
+    value const keyword = named(":KEY");
+    value const text = value{store.make_string("ab").value()};
+    auto const v =
+        apply_builtin(builtin_op::vector_, args_of({number(1)}), store, k)
+            .as_value();
+    auto const pair =
+        apply_builtin(builtin_op::cons, args_of({none, none}), store, k)
+            .as_value();
+    value const character = value{smd::cl::eval::value_character{'a'}};
+    value const car =
+        value{smd::cl::eval::value_function{function_binding{builtin_op::car}}};
+    return holds(none, "LIST") == true && holds(pair, "LIST") == true &&
+           holds(v, "LIST") == false && holds(none, "CONS") == false &&
+           holds(none, "NULL") == true && holds(keyword, "SYMBOL") == true &&
+           holds(keyword, "KEYWORD") == true &&
+           holds(named("KEY"), "KEYWORD") == false &&
+           holds(yes, "BOOLEAN") == true &&
+           holds(number(1), "BOOLEAN") == false &&
+           holds(text, "STRING") == true && holds(v, "STRING") == false &&
+           holds(text, "VECTOR") == true &&
+           holds(text, "SIMPLE-VECTOR") == false &&
+           holds(v, "SIMPLE-VECTOR") == true && holds(text, "ARRAY") == true &&
+           holds(none, "ARRAY") == false && holds(none, "SEQUENCE") == true &&
+           holds(number(1), "SEQUENCE") == false &&
+           holds(car, "FUNCTION") == true &&
+           holds(named("CAR"), "FUNCTION") == false &&
+           holds(v, "ATOM") == true && holds(pair, "ATOM") == false &&
+           !holds(number(1), "INTEGER") && !holds(number(1), "HASH-TABLE") &&
+           kind(none) == "NULL" && kind(yes) == "BOOLEAN" &&
+           kind(keyword) == "KEYWORD" && kind(named("KEY")) == "SYMBOL" &&
+           kind(number(1)) == "FIXNUM" && kind(character) == "CHARACTER" &&
+           kind(text) == "SIMPLE-STRING" && kind(v) == "SIMPLE-VECTOR" &&
+           kind(pair) == "CONS" && kind(car) == "FUNCTION" &&
+           std::ranges::all_of(
+               std::array{none, yes, keyword, number(1), character, text, v,
+                          pair, car},
+               [&](value const &object) {
+                   return holds(object, kind(object)).value_or(true);
+               }) &&
+           sequence_shape_named(named("LIST"), symbols) ==
+               sequence_shape::list &&
+           sequence_shape_named(named("SIMPLE-VECTOR"), symbols) ==
+               sequence_shape::vector &&
+           sequence_shape_named(named("SIMPLE-STRING"), symbols) ==
+               sequence_shape::string &&
+           !sequence_shape_named(named("SEQUENCE"), symbols);
+}
+
+static_assert(objects_have_types());
 static_assert(strings_are_sequences());
 static_assert(sequences_change_in_place());
 static_assert(vectors_are_sequences());
@@ -1269,3 +1344,4 @@ TEST_CASE("BuiltinTest - StoresChangeTheSequence") {
     CHECK(stores_change_the_sequence());
     CHECK(store_type_failures_name_the_type());
 }
+TEST_CASE("BuiltinTest - ObjectsHaveTypes") { CHECK(objects_have_types()); }

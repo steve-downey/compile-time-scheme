@@ -80,3 +80,15 @@ The third step of the sequence library (`step-brief-language.md`, branch `cl-des
   REPLACE of a list or a vector into itself, written to later positions than it reads, finds each pair of cells by walking from the head, so it takes time in proportion to the square of the length.
 - **Item 7 narrows.**
   SORT and STABLE-SORT take a vector, and SORT given an object that is no sequence names `SEQUENCE`.
+
+## 2026-12-30: MAP, COERCE, EQUALP and the vector types
+
+The sequence-library step that adds MAP, COERCE and EQUALP (`step-brief-language.md`, branch `cl-map-and-coerce`) adds them for vectors with the other sequences.
+
+- **Item 7 narrows.**
+  EQUALP, MAP, MAP-INTO and COERCE take vectors, and TYPEP answers VECTOR, SIMPLE-VECTOR, ARRAY and SIMPLE-ARRAY, all of which a vector is.
+  TYPE-OF of a vector is SIMPLE-VECTOR, with no length (DIV-0050).
+  ROW-MAJOR-AREF, VECTOR-PUSH-EXTEND and the other array functions are still absent.
+- **Item 6 gains two costs.**
+  MAP over a vector walks a fresh copy of its elements, as every sequence function does, and so do COERCE of a vector to a list and EQUALP of two vectors, or of a vector and a string, of the same length.
+  MAP-INTO stores into the cells of the vector's own list and copies nothing of the result.
