@@ -956,12 +956,12 @@ namespace detail {
 /// Puts each builtin in the function slot of its own symbol in @p symbols,
 /// interning the names.
 ///
-/// Interning a name searches the table first, so interning every name one
-/// after another costs time that grows with the square of their number. A
-/// table that holds nothing but the three names interned before this needs
-/// no search: the builtins' names are distinct from each other and from
-/// those three, so each one is appended. Any other table takes the slower,
-/// searching path.
+/// Interning a name looks for it first and then finds its place in the
+/// table's name order, which is the same search made twice. A table that
+/// holds nothing but the three names interned before this needs only the
+/// second: the builtins' names are distinct from each other and from those
+/// three, so each one is placed without being looked for. Any other table
+/// takes the path that looks.
 template <class SymbolTable>
 [[nodiscard]] constexpr auto install_functions(SymbolTable &symbols,
                                                standard_symbols known)
