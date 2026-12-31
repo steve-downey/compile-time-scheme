@@ -1,6 +1,6 @@
 # BL-0021: what the algorithms-check plugin finds in the live tree
 
-- **Status:** open
+- **Status:** open — the table waits for the spine's stack to land, and the checks get a local `make` target and no gate; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey asked for on 2026-12-30 alongside the language spine, which included running the clang-tidy plugin from the `algorithms-check` repository over this tree to look for places a contemporary library tool would serve.
 - **Frozen-tree impact:** none.
@@ -20,13 +20,14 @@ Each becomes a named algorithm or gets a marker that says why it is not one.
 Most of the switches are over `builtin_op`, and between them they restate what one row for each builtin could say once: its name, its arity, its family and the type its arguments must have.
 With those in rows, one switch is left to select what a builtin does, and it can go without a `default:`, so that the compiler reports a builtin that has no case.
 
-Then, if the gates are wanted, a `.clang-tidy` and a `make` target that loads the plugin.
+Then a `.clang-tidy` and a `make` target that loads the plugin where the machine has it.
+The checks are not added to pre-commit or to CI.
 
 ## Why it is not done
 
 The run was a survey.
 The plugin is built against one LLVM on one machine, and this repository does not build it.
-The builtin table would move `builtin.hpp` under the language spine's open pull requests.
+The builtin table would move `builtin.hpp` under the language spine's open pull requests, so it waits until that stack has landed.
 
 ## Evidence
 
@@ -95,8 +96,7 @@ The measurements are in [BL-0016](BL-0016-standard-name-lookup.md).
 
 ## Open questions
 
-- Are the gates wanted here, or only the survey repeated now and then?
-- Is the plugin vendored, fetched, or expected on the machine? A plugin loads only into the clang-tidy of the LLVM it was built against.
+- How does the `make` target find the plugin, and what does it do on a machine that has none? A plugin loads only into the clang-tidy of the LLVM it was built against.
 - Does the plugin's list of kinds (`implements`, `scatter`, `effect walk`, `tree walk`, `cursor scan`, `awaiting rewrite`) fit the nine marked loops, or does this tree set its own with the `Kinds` option?
 - Which switches are honest eliminators that want the `// enumeration eliminator:` marker, and which want a table? The machine's switches over a frame's stage are likely the first kind.
 - Does one switch with no `default:` replace the layers, or does each family keep its own over an enumeration of its own?
@@ -113,5 +113,5 @@ The builtin table is the large piece: it rewrites the top of `builtin.hpp` and t
 ## Decision criteria
 
 Finish the markers whenever those files are next open, since it is true on its own.
-Schedule the table with [BL-0016](BL-0016-standard-name-lookup.md)'s fixed ids, because the two want the same rows.
-Adopt the gates only once the plugin can be had on the CI runner, and decline them if it cannot.
+Schedule the table with [BL-0016](BL-0016-standard-name-lookup.md)'s fixed ids once the spine's stack has landed, because the two want the same rows.
+The checks stay a local `make` target, and a gate is reconsidered only if the plugin can be had on the CI runner.

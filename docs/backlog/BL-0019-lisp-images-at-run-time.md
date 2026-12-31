@@ -1,6 +1,6 @@
 # BL-0019: a program is compiled and run in one constant evaluation
 
-- **Status:** open
+- **Status:** open — run later is the first target, on storage that grows and reclaims nothing; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey of what compiling and running a program costs, asked for on 2026-12-30 alongside the language spine. The question was whether linking and running could be deferred to run time, and not only done in constant evaluation.
 - **Frozen-tree impact:** none.
@@ -24,6 +24,10 @@ An image built in constant evaluation and continued at run time, by the same mac
 **Link.**
 Two images built apart, on the same base, combined.
 Their symbol tables have to be merged, and every symbol id in the second one's core tree and heap renumbered.
+
+Run later comes first.
+The program is read, expanded and elaborated in constant evaluation, and the machine runs the image in the executable.
+The run-time machine gets storage that grows, behind the heap interface it has now, and reclaims nothing.
 
 The files are `src/smd/cl/conformance/driver.hpp` for the first, and whatever [BL-0018](BL-0018-compile-the-pipeline-once.md) adds for the second.
 The third is new.
@@ -94,8 +98,8 @@ That is a fair bound for a test and a poor one for a program meant to run.
 
 - Which forms run when the image is built and which when it is loaded? This is `compile-file` and `eval-when`, and a macro's expander has to run at build time whatever the answer.
 - Is resume a member of the driver, replacing `evaluate_program`'s body, or a second entry beside it?
-- What does a run-time heap look like? Decision D14 keeps capacity out of the value types, so a larger heap, or one that grows, should be a change of storage and nothing else. Not tried.
-- Does the run-time machine reclaim environments, and if so how, given that a closure may hold one?
+- Decision D14 keeps capacity out of the value types, so storage that grows should be a change of storage and nothing else. Is it? Not tried.
+- When the run-time machine comes to reclaim environments, how does it, given that a closure may hold one?
 - Does resuming have to copy the whole image? A copy is cheap in operations (zero-initialising the core tree costs 65,024), and it is half a megabyte at run time.
 - Is linking wanted at all, or is a chain of images, each resumed from the last, enough?
 - Does the sender backend (`src/smd/cl/sender/`) run an image, or only a machine it was handed?
@@ -108,6 +112,7 @@ The storage policy and the semantics are design work of the size of a spine step
 
 ## Decision criteria
 
-This is a lane in the sense of `docs/cl-language-plan.md` § 4, "Later lanes and their admission criteria", and should be admitted or declined there.
+This is a lane in the sense of `docs/cl-language-plan.md` § 4, "Later lanes and their admission criteria", and its admission is still to be written there.
+The owner has chosen its first target and its storage, and it lands through a feature branch of stacked pull requests.
 Resume alone is worth taking earlier only if something wants the installed library as an image.
 That saves a program the install, which is 0.55M operations of the 8.7M the smallest program costs ([BL-0016](BL-0016-standard-name-lookup.md)), so it is not a reason by itself.

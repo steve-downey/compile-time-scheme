@@ -1,6 +1,6 @@
 # BL-0018: every test unit instantiates and compiles the whole pipeline
 
-- **Status:** open
+- **Status:** open — the compiled entry point is tried first and the module later; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey of what compiling and running a program costs, asked for on 2026-12-30 alongside the language spine. The question was whether C++ modules could separate the compilation.
 - **Frozen-tree impact:** none.
@@ -11,7 +11,7 @@
 So every unit that evaluates a program parses the headers, instantiates the reader, expander, elaborator and machine, and, if it also runs a program at run time, optimises and emits all of them.
 
 Compile the pipeline once for the default capacities, and let a unit that wants only those call it.
-Two forms, which can be taken one after the other:
+Two forms, the compiled entry point first and the module after it:
 
 **A compiled entry point.**
 A function that is not a template and not inline, defined in one `.cpp`, that reads and runs a source string with the default capacities.
@@ -91,7 +91,6 @@ What the module leaves alone is constant evaluation: the four-form check still s
 
 ## Open questions
 
-- The compiled entry point first, and the module later, or the module at once?
 - Does CMake 4.4.5 with Ninja scan and build this for GCC 16 without trouble, in the multi-config build the `Makefile` drives? Not tried.
 - Does a unit that imports the module and then includes Catch2 compile? Not tried.
 - Do `make compile-headers`, the MrDocs run and the `clang-23` toolchain still pass with a module unit in the tree? Not tried.
@@ -107,6 +106,6 @@ Either wants `make test-matrix` and `make testinstall`.
 
 ## Decision criteria
 
-Schedule the compiled entry point when the time `make test-matrix` takes is what slows a step; the six units above are where it goes.
+The compiled entry point is tried first, as a pull request of its own into `main`; the six units above are where the time goes.
 Schedule the module when a second consumer wants the pipeline without its headers, which [BL-0019](BL-0019-lisp-images-at-run-time.md) would be.
 Decline the module if the CMake questions above come back badly, and keep the entry point.

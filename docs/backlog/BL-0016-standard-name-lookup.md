@@ -1,6 +1,6 @@
 # BL-0016: standard names are looked up again for every top-level form
 
-- **Status:** open
+- **Status:** open — the index first, as a pull request of its own, and the fixed ids with [BL-0021](BL-0021-algorithms-check-adoption.md)'s table; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey of what compiling and running a program costs, asked for on 2026-12-30 alongside the language spine. The question was whether access to the standard library could take less space and lookup time, since it is fixed and known.
 - **Frozen-tree impact:** none.
@@ -12,7 +12,7 @@ The macro expander and the elaborator each resolve a fixed set of operator names
 The names are the two tables in `src/smd/cl/macroexpand/expand.hpp` (22 names at line 418, 25 at line 2454), a dozen single `symbols.find` calls in the same file, and `operator_ids` in `src/smd/cl/elaborator/elaborate.hpp` (21 names at line 353).
 Most of those names are not in the program, so most of the searches miss, and a miss reads all 212 entries the builtins put there.
 
-Two changes are on the table.
+Two changes, the first to be made now and the second later.
 
 **A name index.**
 Keep the interned entries' indices ordered by name inside `symbol_table`, and search it with `lower_bound`.
@@ -27,7 +27,7 @@ This touches `expand.hpp`, `elaborate.hpp`, `builtin.hpp` and `standard_symbols`
 
 It was found by measurement on the day this was written.
 The language spine is landing as a stack of pull requests that each touch `expand.hpp`, `elaborate.hpp` and `builtin.hpp`, so the fixed-ids change would conflict with every one of them.
-Which of the two changes to make, or whether to make the index first and the ids later, is not decided.
+So the index goes first, and the ids wait until that stack has landed.
 
 ## Evidence
 
@@ -109,7 +109,6 @@ What the one-program unit spends its time on is [BL-0018](BL-0018-compile-the-pi
 
 ## Open questions
 
-- The index, the fixed ids, or the index now and the ids when the spine is quiet?
 - If a builtin's function slot is read from a constant table, `(defun car ...)` still has to overwrite it, as `install_builtins`' comment promises. Does that want an override layer, or do the slots stay in the table and only the ids become constants?
 - Should the index order by length and then characters, which compares more cheaply than lexicographic order?
 - Should `builtins` be sorted where it is written, or should the installed table be a `constexpr` image that is copied (see [BL-0019](BL-0019-lisp-images-at-run-time.md))?
@@ -125,6 +124,6 @@ Either wants `make test-matrix`, and the fixed ids want the conformance corpus a
 
 ## Decision criteria
 
-Schedule the index when a test unit next presses on the operation limit or on the `cl_constexpr_heavy` job pool.
-Schedule the fixed ids when the spine's stack has landed, or sooner if [BL-0021](BL-0021-algorithms-check-adoption.md)'s table of builtins is being written anyway, since that table is where the ids would come from.
+The index is to be done now, as a pull request of its own into `main`.
+The fixed ids are scheduled with [BL-0021](BL-0021-algorithms-check-adoption.md)'s table of builtins, once the spine's stack has landed, since that table is where the ids would come from.
 [BL-0018](BL-0018-compile-the-pipeline-once.md) does not make this unnecessary: a module removes parsing and instantiation, and constant evaluation costs what it did.
