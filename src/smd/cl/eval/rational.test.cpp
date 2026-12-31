@@ -18,6 +18,7 @@
 
 using smd::cl::eval::bignum;
 using smd::cl::eval::gcd;
+using smd::cl::eval::power;
 using smd::cl::eval::rational;
 
 namespace {
@@ -109,11 +110,22 @@ constexpr auto ratios_are_interned() -> bool {
            !rational_value(q("1/5"), store).has_value();
 }
 
+// A rational's integer power is in lowest terms already, and a negative
+// power is the reciprocal, with the sign kept on the numerator.
+constexpr auto powers_are_exact() -> bool {
+    return power(q("2/3"), 3) == q("8/27") && power(q("2/3"), -2) == q("9/4") &&
+           power(q("-2"), -3) == q("-1/8") &&
+           power(q("-2/3"), -3) == q("-27/8") &&
+           power(q("1/2"), -10) == q("1024") && power(q("5/7"), 0) == q("1") &&
+           power(q("-1"), 1000001) == q("-1");
+}
+
 static_assert(gcd_is_the_greatest_common_divisor());
 static_assert(quotients_are_in_lowest_terms());
 static_assert(arithmetic_is_exact());
 static_assert(spellings_parse());
 static_assert(ratios_are_interned());
+static_assert(powers_are_exact());
 
 } // namespace
 
@@ -128,3 +140,5 @@ TEST_CASE("RationalTest - Arithmetic") { CHECK(arithmetic_is_exact()); }
 TEST_CASE("RationalTest - Spellings") { CHECK(spellings_parse()); }
 
 TEST_CASE("RationalTest - Interning") { CHECK(ratios_are_interned()); }
+
+TEST_CASE("RationalTest - Powers") { CHECK(powers_are_exact()); }

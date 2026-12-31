@@ -5,8 +5,11 @@
 #define SRC_SMD_CL_EVAL_BIGNUM_HPP
 
 #include <smd/cl/eval/text.hpp>
+#include <smd/cl/foundation/trampoline.hpp>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <compare>
 #include <cstdint>
 #include <functional>
@@ -150,6 +153,66 @@ class bignum {
                                              bignum const &divisor)
     -> std::pair<bignum, bignum>;
 // 091f9998-f84e-483a-8650-20db27bdfe07 end
+
+// dbd7d2c5-e3b1-4ed2-b376-8c963b84d371
+/// The four two-argument bitwise operations of LOGAND, LOGIOR, LOGXOR and
+/// LOGEQV.
+enum class bitwise : unsigned char { and_, ior, xor_, eqv };
+
+/// Combines @p a and @p b bit by bit, as two's complement integers of
+/// infinite width, the way CLHS 12.1.1.3.1 reads an integer.
+///
+/// Neither operand is sign-extended forever. Each is written in two's
+/// complement over one digit more than the longer magnitude, so its top
+/// digit is all copies of its sign bit, and every digit above that would be
+/// the same. The result's digits above that width are @p how of the two
+/// signs, which says the result's sign, and the digits below it are its two's
+/// complement, which converts back to a sign and a magnitude.
+[[nodiscard]] constexpr auto logical(bitwise how, bignum const &a,
+                                     bignum const &b) -> bignum;
+
+/// Returns the complement of @p n, every bit flipped: -n - 1.
+[[nodiscard]] constexpr auto lognot(bignum const &n) -> bignum;
+
+/// Returns the number of bits @p n needs in two's complement, not counting
+/// the sign: that of @p n if it is not negative, and of its complement if it
+/// is.
+[[nodiscard]] constexpr auto integer_length(bignum const &n) -> long long;
+
+/// Returns the number of one bits of @p n if it is not negative, and of zero
+/// bits if it is, as LOGCOUNT counts them.
+[[nodiscard]] constexpr auto logcount(bignum const &n) -> long long;
+
+/// Returns bit @p index of @p n in two's complement. Above its magnitude,
+/// every bit of a negative integer is one.
+/// @pre index >= 0
+[[nodiscard]] constexpr auto logbitp(long long index, bignum const &n) -> bool;
+
+/// Returns @p n shifted @p count bits up, or down if @p count is negative,
+/// as ASH shifts: n times two to the @p count, rounded toward negative
+/// infinity. A shift down of a negative integer that drops one bits is one
+/// more in size than the shift of its magnitude.
+/// @pre count > std::numeric_limits<long long>::min()
+[[nodiscard]] constexpr auto arithmetic_shift(bignum const &n, long long count)
+    -> bignum;
+
+/// Returns the greatest integer whose square is no more than @p n.
+///
+/// It is Newton's method on integers, driven by the trampoline: it starts
+/// from a power of two no less than the root and takes the floor of the
+/// mean of the estimate and @p n over the estimate until that stops falling.
+/// Each step at least halves the error once the estimate is near the root,
+/// so the steps are about the logarithm of the number of bits.
+/// @pre !n.negative()
+[[nodiscard]] constexpr auto isqrt(bignum const &n) -> bignum;
+
+/// Returns @p base to the power @p exponent, by repeated squaring: one
+/// squaring per bit of @p exponent, and one more multiplication per one bit.
+/// The caller bounds the result, whose bits are about those of @p base times
+/// @p exponent.
+[[nodiscard]] constexpr auto power(bignum const &base,
+                                   unsigned long long exponent) -> bignum;
+// dbd7d2c5-e3b1-4ed2-b376-8c963b84d371 end
 
 namespace detail {
 
@@ -354,6 +417,102 @@ constexpr auto divide_magnitudes(std::span<bignum_digit const> a,
     return divided;
 }
 
+/// Returns @p n in two's complement over @p width digits.
+/// @pre width is more than the number of digits of n's magnitude
+constexpr auto twos_complement(bignum const &n, std::size_t width)
+    -> magnitude_digits {
+    if (!n.negative()) {
+        return padded(n.magnitude(), width) | std::ranges::to<std::vector>();
+    }
+    // The complement of |n| - 1 is -n's two's complement.
+    std::array const one{bignum_digit{1}};
+    auto const less_one = subtract_magnitudes(n.magnitude(), one);
+    return padded(less_one, width) | std::views::transform([](bignum_digit d) {
+               return static_cast<bignum_digit>(~d);
+           }) |
+           std::ranges::to<std::vector>();
+}
+
+/// Returns the integer whose two's complement is @p digits, with every
+/// digit above them all ones if @p negative and all zeros if not.
+constexpr auto from_twos_complement(std::span<bignum_digit const> digits,
+                                    bool negative) -> bignum {
+    if (!negative) {
+        return bignum::from_digits(false, digits);
+    }
+    auto const less_one =
+        trim(digits | std::views::transform([](bignum_digit d) {
+                 return static_cast<bignum_digit>(~d);
+             }) |
+             std::ranges::to<std::vector>());
+    std::array const one{bignum_digit{1}};
+    return bignum::from_digits(true, add_magnitudes(less_one, one));
+}
+
+/// Returns magnitude @p a shifted @p bits bits up.
+constexpr auto shift_magnitude_up(std::span<bignum_digit const> a,
+                                  long long bits) -> magnitude_digits {
+    auto const words = static_cast<std::size_t>(bits / bignum_digit_bits);
+    auto const shift = static_cast<int>(bits % bignum_digit_bits);
+    // Digit i takes the low bits of the digit `words` below it, shifted up,
+    // and the high bits of the one below that, shifted down; a read at
+    // another position, so the index stays.
+    auto const digit_at = [a](std::size_t i) -> std::uint64_t {
+        return i < a.size() ? a[i] : 0;
+    };
+    return trim(
+        std::views::iota(std::size_t{0}, a.size() + words + 1) |
+        std::views::transform([&](std::size_t i) {
+            auto const low = i >= words ? digit_at(i - words) : 0;
+            auto const below = i >= words + 1 ? digit_at(i - words - 1) : 0;
+            return static_cast<bignum_digit>(
+                (low << shift) | (below >> (bignum_digit_bits - shift)));
+        }) |
+        std::ranges::to<std::vector>());
+}
+
+/// Returns magnitude @p a shifted @p bits bits down, the bits shifted out
+/// dropped.
+constexpr auto shift_magnitude_down(std::span<bignum_digit const> a,
+                                    long long bits) -> magnitude_digits {
+    auto const words = static_cast<std::size_t>(bits / bignum_digit_bits);
+    auto const shift = static_cast<int>(bits % bignum_digit_bits);
+    if (words >= a.size()) {
+        return {};
+    }
+    auto const digit_at = [a](std::size_t i) -> std::uint64_t {
+        return i < a.size() ? a[i] : 0;
+    };
+    return trim(
+        std::views::iota(std::size_t{0}, a.size() - words) |
+        std::views::transform([&](std::size_t i) {
+            return static_cast<bignum_digit>(
+                (digit_at(i + words) >> shift) |
+                (digit_at(i + words + 1) << (bignum_digit_bits - shift)));
+        }) |
+        std::ranges::to<std::vector>());
+}
+
+/// Returns true if any of the lowest @p bits bits of magnitude @p a is one.
+constexpr auto drops_ones(std::span<bignum_digit const> a, long long bits)
+    -> bool {
+    auto const words = static_cast<std::size_t>(bits / bignum_digit_bits);
+    auto const shift = static_cast<int>(bits % bignum_digit_bits);
+    if (std::ranges::any_of(a.first(std::min(words, a.size())),
+                            [](bignum_digit d) { return d != 0; })) {
+        return true;
+    }
+    auto const mask = (std::uint64_t{1} << shift) - 1;
+    return words < a.size() && (a[words] & mask) != 0;
+}
+
+/// The state of Newton's method for an integer square root: the number and
+/// the current estimate, which never falls below the root.
+struct square_root {
+    bignum n{};        ///< The number.
+    bignum estimate{}; ///< No less than the root.
+};
+
 } // namespace detail
 
 constexpr bignum::bignum(bool negative, digits magnitude)
@@ -505,6 +664,111 @@ constexpr auto truncate_divide(bignum const &number, bignum const &divisor)
     return {bignum{number.negative_ != divisor.negative_,
                    std::move(divided.quotient)},
             bignum{number.negative_, std::move(divided.remainder)}};
+}
+
+constexpr auto logical(bitwise how, bignum const &a, bignum const &b)
+    -> bignum {
+    auto const width = std::max(a.magnitude().size(), b.magnitude().size()) + 1;
+    auto const combine = [how](bignum_digit x, bignum_digit y) {
+        switch (how) {
+        case bitwise::and_:
+            return static_cast<bignum_digit>(x & y);
+        case bitwise::ior:
+            return static_cast<bignum_digit>(x | y);
+        case bitwise::xor_:
+            return static_cast<bignum_digit>(x ^ y);
+        case bitwise::eqv:
+            break;
+        }
+        return static_cast<bignum_digit>(~(x ^ y));
+    };
+    auto const x = detail::twos_complement(a, width);
+    auto const y = detail::twos_complement(b, width);
+    auto const fill = [](bignum const &n) {
+        return n.negative() ? ~bignum_digit{0} : bignum_digit{0};
+    };
+    bool const negative = combine(fill(a), fill(b)) != 0;
+    return detail::from_twos_complement(
+        std::views::zip_transform(combine, x, y) |
+            std::ranges::to<std::vector>(),
+        negative);
+}
+
+constexpr auto lognot(bignum const &n) -> bignum { return -n - bignum{1}; }
+
+constexpr auto integer_length(bignum const &n) -> long long {
+    auto const bits = n.negative() ? lognot(n) : n;
+    auto const digits = bits.magnitude();
+    if (digits.empty()) {
+        return 0;
+    }
+    return static_cast<long long>(digits.size() - 1) * bignum_digit_bits +
+           std::bit_width(digits.back());
+}
+
+constexpr auto logcount(bignum const &n) -> long long {
+    auto const bits = n.negative() ? lognot(n) : n;
+    return std::ranges::fold_left(bits.magnitude(), 0LL,
+                                  [](long long so_far, bignum_digit d) {
+                                      return so_far + std::popcount(d);
+                                  });
+}
+
+constexpr auto logbitp(long long index, bignum const &n) -> bool {
+    // A negative integer's bits are the complements of its complement's.
+    auto const bits = n.negative() ? lognot(n) : n;
+    auto const digits = bits.magnitude();
+    auto const word = static_cast<std::size_t>(index / bignum_digit_bits);
+    bool const set = word < digits.size() &&
+                     ((digits[word] >> (index % bignum_digit_bits)) & 1U) != 0;
+    return set != n.negative();
+}
+
+constexpr auto arithmetic_shift(bignum const &n, long long count) -> bignum {
+    if (count >= 0) {
+        return bignum::from_digits(
+            n.negative(), detail::shift_magnitude_up(n.magnitude(), count));
+    }
+    auto const shifted = bignum::from_digits(
+        false, detail::shift_magnitude_down(n.magnitude(), -count));
+    if (!n.negative()) {
+        return shifted;
+    }
+    // Rounding toward negative infinity: a negative integer that drops one
+    // bits goes one further from zero.
+    bool const dropped = detail::drops_ones(n.magnitude(), -count);
+    return -(dropped ? shifted + bignum{1} : shifted);
+}
+
+constexpr auto isqrt(bignum const &n) -> bignum {
+    if (n.is_zero()) {
+        return n;
+    }
+    detail::square_root state{
+        n, arithmetic_shift(bignum{1}, (integer_length(n) + 1) / 2)};
+    (void)foundation::trampoline(
+        state, std::numeric_limits<int>::max(), [](detail::square_root &at) {
+            auto next = arithmetic_shift(
+                at.estimate + truncate_divide(at.n, at.estimate).first, -1);
+            if (next >= at.estimate) {
+                return foundation::step_status::done;
+            }
+            at.estimate = std::move(next);
+            return foundation::step_status::running;
+        });
+    return std::move(state.estimate);
+}
+
+constexpr auto power(bignum const &base, unsigned long long exponent)
+    -> bignum {
+    // From the most significant bit of the exponent down: square what there
+    // is, and multiply by the base where the bit is one.
+    return std::ranges::fold_left(
+        std::views::iota(0, std::bit_width(exponent)) | std::views::reverse,
+        bignum{1}, [&base, exponent](bignum so_far, int bit) {
+            so_far = so_far * so_far;
+            return ((exponent >> bit) & 1U) != 0 ? so_far * base : so_far;
+        });
 }
 
 } // namespace smd::cl::eval

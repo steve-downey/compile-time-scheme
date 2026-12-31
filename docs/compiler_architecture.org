@@ -1071,6 +1071,59 @@ There are now 209 builtins, whose names take 1,724 characters, in symbol tables 
 Measured one compile at a time with GCC 16 in Debug, the thirteen ratio corpus slices peak at 2.8 GB, the rational unit test at 0.4 GB, and the machine test at 4.1 GB.
 The four driver test files peak at 2.9, 5.1, 5.7 and 4.0 GB, as before, so the worst pair the shared job pool of two can run together is still about 10.8 GB.
 
+** Integer functions
+:PROPERTIES:
+:CUSTOM_ID: 75cc1685-5dae-487c-b499-aaca6a63cb9f
+:END:
+
+The fourth numeric step adds the integer functions of CLHS 12.2 that the numeric policy left out: GCD and LCM, ISQRT, EXPT, SIGNUM, and the bit functions LOGAND, LOGIOR, LOGXOR, LOGEQV, LOGNOT, ASH, INTEGER-LENGTH, LOGCOUNT and LOGBITP.
+Each computes with =bignum=; none has a fixnum fast path, because none is in an inner loop of anything =cl= runs yet.
+
+*** Bits of a sign and a magnitude
+
+ANSI reads an integer's bits as two's complement of infinite width (CLHS 12.1.1.3.1), and a =bignum= is a sign and a magnitude.
+Nothing is sign-extended forever.
+LOGAND and the other three write each operand in two's complement over one digit more than the longer magnitude, so each one's top digit is all copies of its sign bit, and every digit above it would be the same.
+The digits combine one by one, and the operation of the two signs says the result's sign, so the result's two's complement converts back to a sign and a magnitude.
+A negative integer's two's complement is the complement of its magnitude less one, so each conversion is one subtraction or addition of one and one complement of each digit, all in unsigned 32-bit digits, with no shift by the width of a type and no signed overflow.
+
+LOGNOT is minus the integer, less one.
+INTEGER-LENGTH, LOGCOUNT and LOGBITP read a negative integer through its complement, which is not negative: its length is the complement's, it counts the complement's one bits, and each of its bits is the complement of the complement's, so every bit above the magnitude is one.
+
+ASH up shifts the magnitude by whole digits and then by the bits left over, and keeps the sign, since a product with a power of two is exact.
+ASH down shifts the magnitude down, which truncates, and a negative integer that drops any one bit goes one further from zero, so the shift rounds toward negative infinity as ASH must.
+A shift down past every bit is zero or minus one without shifting, so a count of any size has an answer.
+
+#+transclude: [[file:../src/smd/cl/eval/bignum.hpp::dbd7d2c5-e3b1-4ed2-b376-8c963b84d371]] :lines 2- :src cpp :end "dbd7d2c5-e3b1-4ed2-b376-8c963b84d371 end"
+
+*** Bounds on the size of a result
+
+The digit pool bounds every bignum, so the heap now says how many digits it holds, =digit_capacity=, and the two functions whose results can be far larger than their arguments refuse a result past it before they compute it.
+ASH up refuses a result longer than the pool, and EXPT a power whose base has at least two bits and whose size in bits, at least the power times one less than that, is longer than the pool.
+Zero, one and minus one to any power, and ASH of zero, need no room and are answered at once, so =(expt -1 1000001)= is minus one.
+A refusal says "bignum storage is full", the plain capacity failure a full pool already gives.
+A result inside the bound may still find the pool too full to keep it, and then fails the same way.
+
+EXPT is repeated squaring, one squaring for each bit of the power and one multiplication for each one bit, so its cost is about the number of bits of the power multiplications of numbers at most as long as the result.
+A negative power is the reciprocal, and zero to a negative power signals =division-by-zero=.
+A rational base's power is its numerator's power over its denominator's, which have no common divisor, so the result needs no reduction.
+
+ISQRT is Newton's method on integers, driven by the trampoline.
+It starts from a power of two no less than the root and replaces the estimate with the floor of the mean of it and the number divided by it until that stops falling.
+GCD folds the ratio step's Euclid's algorithm over the arguments from zero, and LCM folds from one, each step the size of the product divided by the greatest common divisor.
+
+*** Types
+
+Each argument of a numeric function now has a test for its position, so a =type-error= names the argument and what that position needs: INTEGER for the integer functions, UNSIGNED-BYTE for ISQRT and LOGBITP's index, and NUMBER for EXPT's base and SIGNUM.
+EXPT's power must be an integer; a rational power gives a float in ANSI, and =cl= has none (DIV-0046).
+TYPEP knows BIT, UNSIGNED-BYTE and SIGNED-BYTE, without their compound forms.
+
+There are now 223 builtins, whose names take 1,807 characters, in symbol tables of 256 entries and 2,048 characters, which do not grow.
+The one driver test that binds fifty keyword parameters needs 100 symbols of its own, and its tables grow from 320 to 384 entries.
+
+Measured one compile at a time with GCC 16 in Debug, the fifteen integer-function corpus slices peak at 3.0 GB, the bignum unit test at 3.3 GB, and the machine test at 4.2 GB.
+The four driver test files peak at 2.9, 5.1, 5.8 and 4.2 GB, so the worst pair that the job pool of two can compile together is about 10.9 GB.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

@@ -341,3 +341,12 @@ TEST_CASE("CorpusTest - Ratios") {
         CHECK(satisfies(c));
     });
 }
+
+TEST_CASE("CorpusTest - IntegerFunctions") {
+    std::ranges::for_each(smd::cl::conformance::integer_functions,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}

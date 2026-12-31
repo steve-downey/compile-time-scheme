@@ -63,3 +63,11 @@ Item 2 closes: `/` of integers whose quotient is not an integer gives the ratio 
 A zero divisor still signals `division-by-zero`, wherever it falls among the arguments.
 Item 5 narrows: TYPEP also knows RATIO, and NUMBER, REAL and RATIONAL hold of ratios as well as integers.
 Item 6 stands: the integer functions it lists are still absent.
+
+## 2026-12-28: item 6 narrowed
+
+The integer-function step of the numeric tower (`step-brief-language.md`, branch `cl-integer-functions`) adds GCD, LCM, ISQRT, EXPT of a rational base and an integer power, SIGNUM, LOGAND, LOGIOR, LOGXOR, LOGEQV, LOGNOT, ASH, INTEGER-LENGTH, LOGCOUNT and LOGBITP, for integers of any size.
+Item 6 narrows to what is still absent: BOOLE and its constants, LOGNAND, LOGNOR, LOGANDC1, LOGANDC2, LOGORC1, LOGORC2 and LOGTEST; the byte functions BYTE, LDB, DPB, MASK-FIELD, DEPOSIT-FIELD and LDB-TEST; and the radix printer.
+`cl` has no printer of values, only the printer of datums the SBCL differential uses, so printing an integer in another radix waits for one.
+EXPT of a rational power signals a `type-error` whose expected type is INTEGER, where ANSI gives a float; that closes with the float step.
+Item 5 narrows: TYPEP also knows BIT, UNSIGNED-BYTE and SIGNED-BYTE, but not their compound forms with a size.

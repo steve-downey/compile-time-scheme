@@ -312,7 +312,8 @@ Both steps of places and SETF, SETF of the built-in places and then the macros t
 The sequence functions that change a sequence in place, FILL, REPLACE, the NSTRING- case conversions, SORT and NREVERSE of strings and vectors, and PUSHNEW, are implemented.
 The first step of the numeric tower fixed the shared numeric policy and completed integer arithmetic on fixnums.
 The second added bignums, so integers have no size limit, and the third added ratios, so `/` of integers gives the exact quotient.
-The next step, the integer functions that DIV-0046 lists as absent, is briefed in `step-brief-language.md`; floats follow it.
+The fourth added the integer functions, GCD, LCM, ISQRT, EXPT, SIGNUM and the bit functions, for integers of any size.
+The next step, floats, the last numeric type, is briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

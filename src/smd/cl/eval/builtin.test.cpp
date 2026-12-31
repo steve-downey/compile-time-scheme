@@ -394,6 +394,61 @@ constexpr auto a_full_digit_pool_is_diagnosed() -> bool {
                                     "bignum storage is full";
 }
 
+// A shift up or a power too large for the digit pool is refused before it
+// is computed, as a full pool is diagnosed; a shift down past every bit, or
+// a power of one, needs no room at all.
+constexpr auto oversized_integer_results_are_refused() -> bool {
+    auto const refused = [](builtin_op op, int a, int b) {
+        smd::cl::eval::heap<4, 4, 1, 2> store;
+        auto const result =
+            apply_builtin(op, args_of({number(a), number(b)}), store, known);
+        return result.is_error() &&
+               std::string_view{result.as_error().message} ==
+                   "bignum storage is full";
+    };
+    auto const gives = [](builtin_op op, int a, int b, int expected) {
+        smd::cl::eval::heap<4, 4, 1, 2> store;
+        auto const result =
+            apply_builtin(op, args_of({number(a), number(b)}), store, known);
+        return result.is_value() && result.as_value() == number(expected);
+    };
+    return refused(builtin_op::ash, 1, 64) &&
+           refused(builtin_op::ash, 1, 2147483647) &&
+           refused(builtin_op::expt, 2, 64) &&
+           refused(builtin_op::expt, 3, 2147483647) &&
+           gives(builtin_op::ash, -5, -2147483647, -1) &&
+           gives(builtin_op::ash, 5, -2147483647, 0) &&
+           gives(builtin_op::expt, -1, 2147483647, -1) &&
+           gives(builtin_op::expt, 0, 2147483647, 0);
+}
+
+// Each argument of an integer function is checked for its own type, so the
+// type-error names the argument and what that position needs.
+constexpr auto integer_function_arguments_are_typed() -> bool {
+    using smd::cl::eval::argument_type_failure;
+    auto const half = argument_type_failure(
+        builtin_op::gcd, args_of({number(4), truth()}), store_type{}, known);
+    auto const root = argument_type_failure(
+        builtin_op::isqrt, args_of({number(-1)}), store_type{}, known);
+    auto const index = argument_type_failure(builtin_op::logbitp,
+                                             args_of({number(-1), number(5)}),
+                                             store_type{}, known);
+    auto const power = argument_type_failure(
+        builtin_op::expt, args_of({number(2), truth()}), store_type{}, known);
+    auto const base = argument_type_failure(
+        builtin_op::expt, args_of({truth(), number(2)}), store_type{}, known);
+    return half && half->datum == truth() && half->expected == "INTEGER" &&
+           root && root->expected == "UNSIGNED-BYTE" && index &&
+           index->datum == number(-1) && index->expected == "UNSIGNED-BYTE" &&
+           power && power->expected == "INTEGER" && base &&
+           base->expected == "NUMBER" &&
+           smd::cl::eval::arithmetic_failure(
+               builtin_op::expt, args_of({number(0), number(-1)})) ==
+               condition_type::division_by_zero &&
+           !smd::cl::eval::arithmetic_failure(builtin_op::expt,
+                                              args_of({number(0), number(1)}));
+}
+
 // /= compares every pair, not only adjacent ones; the others compare
 // adjacent pairs.
 constexpr auto comparisons_of_every_kind() -> bool {
@@ -421,11 +476,13 @@ constexpr auto numeric_predicates() -> bool {
            yields(builtin_op::evenp, {number(-4)}, truth()) &&
            yields(builtin_op::oddp, {number(-3)}, truth()) &&
            fails(builtin_op::zerop, {nil()}) &&
-           smd::cl::eval::numeric_argument_type(builtin_op::evenp) ==
+           smd::cl::eval::numeric_argument_type(builtin_op::evenp, 0) ==
                "INTEGER" &&
-           smd::cl::eval::numeric_argument_type(builtin_op::less) == "REAL" &&
-           smd::cl::eval::numeric_argument_type(builtin_op::floor) == "REAL" &&
-           smd::cl::eval::numeric_argument_type(builtin_op::add) == "NUMBER";
+           smd::cl::eval::numeric_argument_type(builtin_op::less, 0) ==
+               "REAL" &&
+           smd::cl::eval::numeric_argument_type(builtin_op::floor, 0) ==
+               "REAL" &&
+           smd::cl::eval::numeric_argument_type(builtin_op::add, 0) == "NUMBER";
 }
 
 // ------------------------------------------------------------------
@@ -531,6 +588,8 @@ static_assert(arithmetic_on_a_non_number_is_diagnosed());
 static_assert(results_past_the_fixnum_range_are_bignums());
 static_assert(equal_bignums_share_a_handle());
 static_assert(a_full_digit_pool_is_diagnosed());
+static_assert(oversized_integer_results_are_refused());
+static_assert(integer_function_arguments_are_typed());
 static_assert(integer_division_rounds_four_ways());
 static_assert(division_returns_two_values());
 static_assert(division_is_exact_or_a_ratio());
@@ -573,6 +632,8 @@ TEST_CASE("BuiltinTest - Arithmetic") {
     CHECK(results_past_the_fixnum_range_are_bignums());
     CHECK(equal_bignums_share_a_handle());
     CHECK(a_full_digit_pool_is_diagnosed());
+    CHECK(oversized_integer_results_are_refused());
+    CHECK(integer_function_arguments_are_typed());
     CHECK(integer_division_rounds_four_ways());
     CHECK(division_returns_two_values());
     CHECK(division_is_exact_or_a_ratio());
