@@ -50,6 +50,28 @@ namespace smd::cl::eval {
            op == builtin_op::write_to_string || op == builtin_op::format_;
 }
 
+/// Returns true if @p op is one of the stream functions, which the machine
+/// runs because they write to, read or change a stream in the heap.
+[[nodiscard]] constexpr auto streams(builtin_op op) -> bool {
+    constexpr std::array ops{builtin_op::make_string_output_stream,
+                             builtin_op::get_output_stream_string,
+                             builtin_op::write_string,
+                             builtin_op::write_line,
+                             builtin_op::write_char,
+                             builtin_op::terpri,
+                             builtin_op::fresh_line,
+                             builtin_op::prin1,
+                             builtin_op::princ,
+                             builtin_op::print,
+                             builtin_op::write_,
+                             builtin_op::streamp,
+                             builtin_op::output_stream_p,
+                             builtin_op::input_stream_p,
+                             builtin_op::open_stream_p,
+                             builtin_op::close};
+    return std::ranges::contains(ops, op);
+}
+
 /// Returns the global value of the printer variable named @p name when
 /// the program has given it none: 10 for `*PRINT-BASE*` and NIL for
 /// `*PRINT-RADIX*`. The machine asks only when a variable has no binding
@@ -156,7 +178,8 @@ struct format_failure {
 /// and PRIN1 do in @p style; `~D`, `~B`, `~O`, `~X` and `~nR`, which write
 /// an integer in base 10, 2, 8, 16 or n with no radix mark, and any other
 /// argument as `~A` does in base 10; `~%`, a newline; `~&`, a newline unless
-/// the text is empty or already ends with one; `~~`, a tilde; and a tilde
+/// the text already ends with one, or is empty and @p line_start says the
+/// destination is at the start of a line; `~~`, a tilde; and a tilde
 /// at the end of a line, which skips the newline and the whitespace after
 /// it. No directive takes the colon or at-sign modifier, and only `~R`
 /// takes a parameter, the base, which it needs; English and Roman numerals
@@ -166,7 +189,8 @@ template <class Heap, class SymbolTable>
 [[nodiscard]] constexpr auto
 format_text(std::string_view control, std::span<value const> arguments,
             Heap const &store, SymbolTable const &symbols, print_style style,
-            int limit) -> std::expected<std::string, format_failure>;
+            int limit, bool line_start = true)
+    -> std::expected<std::string, format_failure>;
 // 88584745-1ad4-4976-b4a3-e924e862a281 end
 
 namespace detail {
@@ -389,6 +413,9 @@ struct print_step {
         state->pending.emplace_back(print_literal{">"});
         state->pending.emplace_back(print_object{store->cell(r.cell).car});
     }
+    constexpr auto operator()(value_stream const & /*stream*/) const -> void {
+        state->text += "#<STRING-OUTPUT-STREAM>";
+    }
 };
 
 } // namespace detail
@@ -590,7 +617,7 @@ template <class Heap, class SymbolTable>
 constexpr auto format_text(std::string_view control,
                            std::span<value const> arguments, Heap const &store,
                            SymbolTable const &symbols, print_style style,
-                           int limit)
+                           int limit, bool line_start)
     -> std::expected<std::string, format_failure> {
     detail::formatting state{};
     auto const fail = [&state](char const *message) {
@@ -663,7 +690,7 @@ constexpr auto format_text(std::string_view control,
             at.text.push_back('\n');
             return foundation::step_status::running;
         case '&':
-            if (!at.text.empty() && at.text.back() != '\n') {
+            if (at.text.empty() ? !line_start : at.text.back() != '\n') {
                 at.text.push_back('\n');
             }
             return foundation::step_status::running;

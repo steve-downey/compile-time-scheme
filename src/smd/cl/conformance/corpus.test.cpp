@@ -397,3 +397,12 @@ TEST_CASE("CorpusTest - MapAndCoerce") {
                               CHECK(runs_as_expected(c));
                           });
 }
+
+TEST_CASE("CorpusTest - StringStreams") {
+    std::ranges::for_each(smd::cl::conformance::string_streams,
+                          [](auto const &c) {
+                              INFO(c.name);
+                              INFO(c.source);
+                              CHECK(satisfies(c));
+                          });
+}
