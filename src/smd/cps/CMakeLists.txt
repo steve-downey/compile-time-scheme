@@ -108,6 +108,16 @@ if(SCHEMEPOC_ENABLE_TESTING)
         PRIVATE smd.cps Catch2::Catch2WithMain
     )
 
+    # Three of these units and the first slice of the corpus below hold between
+    # 2 and 5 GB while they compile, so this target and every slice compile
+    # from the pool that ../cl/CMakeLists.txt declares for its own heavy units.
+    # It is one pool because the two trees are built together, and what has to
+    # be bounded is what they hold between them.
+    set_property(
+        TARGET smd_cps_core_test
+        PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
+    )
+
     # Compare SIZE of the supported corpus entries with the machine in each of
     # COUNT translation units; see core_corpus_slice.test.cpp.
     function(smd_cps_corpus_slices size count)
@@ -133,6 +143,10 @@ if(SCHEMEPOC_ENABLE_TESTING)
                 smd_cps_core_test
                 PRIVATE $<TARGET_OBJECTS:${slice_target}>
             )
+            set_property(
+                TARGET ${slice_target}
+                PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
+            )
         endforeach()
     endfunction()
     smd_cps_corpus_slices(32 32)
@@ -157,6 +171,10 @@ if(SCHEMEPOC_ENABLE_TESTING)
     target_sources(
         smd_cps_core_test
         PRIVATE $<TARGET_OBJECTS:smd_cps_corpus_costly>
+    )
+    set_property(
+        TARGET smd_cps_corpus_costly
+        PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
     )
 
     include(Catch)
