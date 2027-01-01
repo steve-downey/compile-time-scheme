@@ -4,7 +4,10 @@
 #define SRC_SMD_CL_CONFORMANCE_COMPILED_DRIVER_HPP
 
 #include <smd/cl/conformance/driver.hpp>
+#include <smd/cl/conformance/image.hpp>
+#include <smd/cl/eval/value.hpp>
 
+#include <span>
 #include <string_view>
 
 /// The driver at its default capacities, compiled once.
@@ -29,6 +32,17 @@ namespace smd::cl::conformance {
 ///                     after the run, or empty to skip the check.
 [[nodiscard]] auto run_program(std::string_view source,
                                std::string_view witness_name = {})
+    -> program_report;
+
+/// Calls the function named @p name in @p image on @p args as
+/// @ref call_function does, in code compiled once.
+///
+/// The image may have been built anywhere, and in particular by the
+/// compiler, as a `constexpr` variable: then the program was read, expanded
+/// and elaborated in a constant evaluation, and only the machine runs here.
+[[nodiscard]] auto run_function(program_report const &image,
+                                std::string_view name,
+                                std::span<eval::value const> args)
     -> program_report;
 
 /// @ref evaluate_program at its default capacities in a constant

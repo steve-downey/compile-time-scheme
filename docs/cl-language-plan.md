@@ -236,6 +236,7 @@ The scoping note's broad fan-out cannot serve as an assertion of independence fo
 | Strings and characters | Character repertoire, comparison, mutation and string identity | Executable semantics beyond readable spelling |
 | Packages | Package-qualified reading and package-aware symbol identity | Preserve Lisp-2 slots and uninterned identity while replacing the single-package restriction |
 | Places and SETF | How a place names its store without setf function names, and how strings and vectors change | SETF of variables, conses, vectors and strings, each subform once and in order |
+| Images and running later | What an image is and what has run when one is built. This evaluator runs every top-level form as it processes it, so a finished program's report is the image, and running later is a call to a function in it. COMPILE-FILE, EVAL-WHEN and load time are not decided here | A function defined in a constant evaluation is called at run time and returns what the compiler computes for the same call; then storage that grows; resuming with more source and linking each need a decision of their own |
 
 Each lane must state whether it needs another lane's unlanded work.
 For example, a restart interface returning multiple values must either wait for that bundle or have an explicitly bounded first step that does not promise it.
@@ -297,6 +298,11 @@ The rule is therefore one lane at a time in `eval/machine.hpp`.
 5. **Sequence library** waits for the carriers it operates on: lists now, strings and vectors after their lanes.
 6. **Places and SETF** follows the carriers whose places it stores into: conses, strings and vectors.
    It was added after the strings and vectors lanes, when DIV-0042 and DIV-0043 were both waiting on it.
+7. **Images and running later** is outside the language's own order, and needs no other lane's unlanded work.
+   Its first step adds a call into a finished program, `conformance::call_function`.
+   Of the four shared files it changes only `eval/machine.hpp`, by two members that let a machine go on from another's count of activations.
+   Its storage step changes `eval/heap.hpp` and the machine's use of it, so that step takes a slot of its own in the integration order.
+   `docs/backlog/BL-0019-lisp-images-at-run-time.md` holds what was measured and what is undecided.
 
 **File ownership.**
 A lane's brief names its files.

@@ -8,7 +8,7 @@ target_sources(
         FILE_SET cl_conformance_headers
             TYPE HEADERS
             BASE_DIRS ${PROJECT_SOURCE_DIR}/src
-            FILES corpus.hpp driver.hpp sbcl_oracle.hpp
+            FILES corpus.hpp driver.hpp image.hpp sbcl_oracle.hpp
 )
 target_link_libraries(
     cl.conformance
@@ -55,6 +55,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
             driver_keyword_lists.test.cpp
             driver_lambda_lists.test.cpp
             driver_macros.test.cpp
+            image.test.cpp
             reader_differential.test.cpp
             sbcl_differential.test.cpp
     )
