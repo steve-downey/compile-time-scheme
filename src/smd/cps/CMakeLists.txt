@@ -27,6 +27,15 @@ target_sources(
                 run_program.hpp
 )
 target_compile_options(smd.cps INTERFACE -freflection)
+# gcov 16 and 17 fail an assertion in add_line_counts on the data of a function
+# template that returns by a musttail call from both arms of an if constexpr,
+# which is what a program chained by tail calls is made of. A coverage build
+# therefore leaves the functions defined in this package uninstrumented. The
+# option does nothing in a build that is not instrumented.
+target_compile_options(
+    smd.cps
+    INTERFACE $<BUILD_INTERFACE:-fprofile-exclude-files=.*/smd/cps/.*>
+)
 target_link_libraries(
     smd.cps
     INTERFACE cl.foundation $<BUILD_INTERFACE:beman::execution_headers>
