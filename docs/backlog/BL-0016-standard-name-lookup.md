@@ -101,6 +101,14 @@ With the index, the form `1` costs about 1.0M operations after the install, wher
 The compile-time assertions of `symbol/symbol_table.test.cpp`, `eval/builtin.test.cpp` and `conformance/driver.test.cpp` pass with the index in place; the tests were not run.
 The install grows because the builtins arrive in an order that is not the index's, and each one is rotated into place.
 
+**What is left for the fixed ids.**
+Measured on the stack's branch at `1337822`, with the index in and the builtins installed once for a table type.
+A lookup in a table that holds the 257 builtins costs about 5,500 operations: 4,000 lookups of eight names, most of them absent, cost 22.0M operations more than the install alone.
+The expander and the elaborator look up the 80 or so names listed above for each top-level form, so that is about 0.44M operations a form.
+The four-form factorial program costs 8.9M, not counting the install, so the lookups are about a fifth of it.
+The install is 3.1M operations, once for a table type in a translation unit, and most of it is interning the names in the index's order.
+Fixed ids would remove the lookups and that interning.
+
 **Operations are not time.**
 `-ftime-report` on the `1` probe gives 7.16 s in all, of which constant evaluation is 0.76 s and template instantiation 4.02 s.
 On `src/smd/cl/eval/machine.test.cpp` constant evaluation is 43.75 s of 68.76 s at the Debug flags and 51.34 s of 182.06 s at the Asan flags.
