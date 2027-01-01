@@ -4,7 +4,15 @@
 #include <smd/cl/eval/print.hpp>
 #include <smd/cl/eval/print.hpp> // test 2nd include OK
 
+#include <smd/cl/eval/builtin.hpp>
+#include <smd/cl/eval/heap.hpp>
+#include <smd/cl/eval/value.hpp>
+#include <smd/cl/symbol/symbol_table.hpp>
+
 #include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <string_view>
 
 namespace {
 using smd::cl::eval::bignum;
@@ -99,9 +107,46 @@ constexpr auto symbols_print_bars_when_needed() -> bool {
            symbol_text("A", true, prin1) == "A" &&
            symbol_text("A", true, {true, 16, false}) == "|A|";
 }
+
+// `~&` writes a newline unless the text so far ends with one or, before
+// any text, the destination is at the start of a line.
+constexpr auto fresh_line_reads_the_destination() -> bool {
+    smd::cl::eval::heap<4, 4, 1, 1> const store;
+    smd::cl::eval::symbol_table<4, 16> const symbols;
+    std::array<smd::cl::eval::value, 0> const none{};
+    auto const text = [&](std::string_view control, bool line_start) {
+        return smd::cl::eval::format_text(control, none, store, symbols, prin1,
+                                          64, line_start)
+            .value_or("?");
+    };
+    return text("~&a", true) == "a" && text("~&a", false) == "\na" &&
+           text("b~&a", true) == "b\na" && text("b~&a", false) == "b\na" &&
+           text("~%~&a", false) == "\na" && text("~&~&a", false) == "\na";
+}
+
+// The machine runs the stream functions on its own path, apart from the
+// functions that print to a fresh string.
+constexpr auto stream_functions_are_apart() -> bool {
+    using smd::cl::eval::builtin_op;
+    using smd::cl::eval::prints;
+    using smd::cl::eval::streams;
+    return streams(builtin_op::make_string_output_stream) &&
+           streams(builtin_op::write_string) && streams(builtin_op::prin1) &&
+           streams(builtin_op::close) && !streams(builtin_op::format_) &&
+           !streams(builtin_op::prin1_to_string) &&
+           !prints(builtin_op::prin1) && prints(builtin_op::format_);
+}
 } // namespace
 
 TEST_CASE("PrintTest - HeaderIsIdempotent") { REQUIRE(true); }
+
+static_assert(fresh_line_reads_the_destination());
+static_assert(stream_functions_are_apart());
+
+TEST_CASE("PrintTest - Streams") {
+    CHECK(fresh_line_reads_the_destination());
+    CHECK(stream_functions_are_apart());
+}
 
 static_assert(integers_print_in_any_base());
 static_assert(rationals_mark_their_radix());

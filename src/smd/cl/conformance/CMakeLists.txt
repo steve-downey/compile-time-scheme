@@ -130,6 +130,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     cl_corpus_slices(value_printer 10 18)
     cl_corpus_slices(float_functions 10 25)
     cl_corpus_slices(map_and_coerce 10 21)
+    cl_corpus_slices(string_streams 10 20)
 
     include(Catch)
     catch_discover_tests(cl_conformance_test)

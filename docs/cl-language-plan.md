@@ -323,7 +323,8 @@ The fifth added floats, SINGLE-FLOAT and DOUBLE-FLOAT, the last numeric type, wi
 A printer of values followed, outside the lanes above: PRIN1-TO-STRING, PRINC-TO-STRING, WRITE-TO-STRING and FORMAT to a string, which closes the printer items DIV-0046 and DIV-0048 record.
 The float functions that DIV-0048 listed as absent followed: FFLOOR and its relatives, SQRT, EXP, LOG, the trigonometric and hyperbolic functions, DECODE-FLOAT and its relatives, the float constants, and COERCE to the number types.
 The sequence library came back for MAP, MAP-INTO, COERCE between sequence types, EQUALP, and TYPEP and TYPE-OF of the sequence types.
-Streams come next, starting with string output streams, briefed in `step-brief-language.md`.
+Streams start with string output streams: WITH-OUTPUT-TO-STRING, the printing functions and FORMAT write to a string stream, and `*standard-output*` is one (DIV-0051).
+Iteration and local functions come next, briefed in `step-brief-language.md`: DOTIMES, DOLIST, DO, simple LOOP, FLET and LABELS, which `cl` does not have yet.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification
