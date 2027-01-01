@@ -1,11 +1,14 @@
 # src/smd/cl/CMakeLists.txt                                        -*-CMake-*-
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-# Every builtin's name is interned before a program is read. Interning one
-# name scans every name already held, so installing them all grows with the
-# square of their number, and each compile-time program pays it again. GCC's default budget for one
-# constant evaluation is 33554432 operations; four times that leaves the
-# test programs room without moving any check to run time.
+# GCC's default budget for one constant evaluation is 33554432 operations.
+# Six test units have a static_assert that asks for more: the tests of
+# bignum, floating, heap, machine and print in eval, and of image in
+# conformance. The operations go to arithmetic on integers of many digits
+# and to interning them, the shortest spelling of a float, and a call that
+# makes an image grow. Three of the six, floating, print and image, ask
+# for more than twice the default. Four times the default leaves them room
+# without moving any check to run time.
 add_compile_options($<$<CXX_COMPILER_ID:GNU>:-fconstexpr-ops-limit=134217728>)
 
 # A constant evaluation rounds every float operation by itself. Under a GNU
