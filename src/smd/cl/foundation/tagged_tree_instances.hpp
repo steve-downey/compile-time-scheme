@@ -32,12 +32,16 @@
 #include <smd/cl/foundation/applicative.hpp>
 #include <smd/cl/foundation/foldable.hpp>
 #include <smd/cl/foundation/functor.hpp>
+#include <smd/cl/foundation/parse_error.hpp>
+#include <smd/cl/foundation/result.hpp>
 #include <smd/cl/foundation/static_vector.hpp>
 #include <smd/cl/foundation/tagged_tree.hpp>
 #include <smd/cl/foundation/traversable.hpp>
 
 #include <algorithm>
+#include <concepts>
 #include <functional>
+#include <optional>
 #include <ranges>
 #include <type_traits>
 #include <utility>
@@ -132,6 +136,13 @@ struct tagged_tree_foldable_map : derive_foldable<tagged_tree_foldable_impl> {
 /// values look like (for @c result, the leftmost error wins). For error
 /// propagation that must stop visiting early, use @c fold_left_short.
 ///
+/// When the effect is @c result the tree is built in place and the instance
+/// is not consulted: every leaf is still visited, and the tree or the
+/// leftmost error is what the general path gives. The general path passes
+/// the nodes collected so far by value at every node, and during constant
+/// evaluation GCC keeps each of those copies until the evaluation ends, so
+/// its memory grows with the square of the tree.
+///
 /// The effect type must name its carried type as @c value_type and have a
 /// registered @c applicative instance; the carried type must be
 /// default-constructible (node storage is a @ref static_vector).
@@ -148,39 +159,74 @@ struct tagged_tree_traversable_impl {
         using out_node = typename out_tree::node_type;
         using in_node =
             typename tagged_tree<Leaf, Tag, MaxNodes, MaxChildren>::node_type;
-        using out_nodes = static_vector<out_node, MaxNodes>;
-        auto const &tc = applicative<effect_type>;
-
-        // Every node maps to an effect carrying its image: a leaf runs f,
-        // a branch is carried by pure, which has no effect of its own. The
-        // two arms are uniform, so the walk below is one fold and not a
-        // conditional.
-        auto const wrap = [](B mapped) { return out_node{std::move(mapped)}; };
-        auto const node_effect = [&f, &tc, &wrap](in_node const &node) {
-            if (auto const *payload = std::get_if<Leaf>(&node)) {
-                return tc.invoke(wrap, std::invoke(f, *payload));
+        if constexpr (std::same_as<effect_type, result<B>>) {
+            // A result sequences to its leftmost error, so the tree can be
+            // built in place. The general path passes the nodes collected so
+            // far by value at every step, and the compiler keeps each of
+            // those copies until the constant evaluation ends.
+            out_tree built;
+            std::optional<parse_error> leftmost;
+            for (auto const &node : tree.nodes()) { // substrate algorithm
+                if (auto const *payload = std::get_if<Leaf>(&node)) {
+                    auto const mapped = std::invoke(f, *payload);
+                    if (mapped.has_value()) {
+                        built.add_leaf(mapped.value());
+                        continue;
+                    }
+                    if (!leftmost) {
+                        leftmost = mapped.error();
+                    }
+                    built.add_leaf(B{}); // keeps the indices aligned
+                } else {
+                    auto const &branch =
+                        std::get<tree_branch<Tag, MaxChildren>>(node);
+                    built.add_branch(branch.tag, branch.children);
+                }
             }
-            return tc.pure(
-                out_node{std::get<tree_branch<Tag, MaxChildren>>(node)});
-        };
-        auto const append = [](out_nodes acc, out_node node) {
-            acc.push_back(std::move(node));
-            return acc;
-        };
-        // Sequencing the node effects left to right is a left fold in the
-        // applicative — the accumulator is an effect, so effect order is
-        // fold order and nothing else has to state it.
-        auto sequenced = std::ranges::fold_left(
-            tree.nodes(), tc.pure(out_nodes{}),
-            [&](auto accumulated, in_node const &node) {
-                return tc.invoke(append, std::move(accumulated),
-                                 node_effect(node));
-            });
-        return tc.invoke(
-            [root = tree.root()](out_nodes sequenced_nodes) {
-                return out_tree::from_nodes(sequenced_nodes, root);
-            },
-            std::move(sequenced));
+            if (leftmost) {
+                return result<out_tree>{*leftmost};
+            }
+            if (tree.root() >= 0) {
+                built.set_root(tree.root());
+            }
+            return result<out_tree>{std::move(built)};
+        } else {
+            using out_nodes = static_vector<out_node, MaxNodes>;
+            auto const &tc = applicative<effect_type>;
+
+            // Every node maps to an effect carrying its image: a leaf runs f,
+            // a branch is carried by pure, which has no effect of its own. The
+            // two arms are uniform, so the walk below is one fold and not a
+            // conditional.
+            auto const wrap = [](B mapped) {
+                return out_node{std::move(mapped)};
+            };
+            auto const node_effect = [&f, &tc, &wrap](in_node const &node) {
+                if (auto const *payload = std::get_if<Leaf>(&node)) {
+                    return tc.invoke(wrap, std::invoke(f, *payload));
+                }
+                return tc.pure(
+                    out_node{std::get<tree_branch<Tag, MaxChildren>>(node)});
+            };
+            auto const append = [](out_nodes acc, out_node node) {
+                acc.push_back(std::move(node));
+                return acc;
+            };
+            // Sequencing the node effects left to right is a left fold in the
+            // applicative — the accumulator is an effect, so effect order is
+            // fold order and nothing else has to state it.
+            auto sequenced = std::ranges::fold_left(
+                tree.nodes(), tc.pure(out_nodes{}),
+                [&](auto accumulated, in_node const &node) {
+                    return tc.invoke(append, std::move(accumulated),
+                                     node_effect(node));
+                });
+            return tc.invoke(
+                [root = tree.root()](out_nodes sequenced_nodes) {
+                    return out_tree::from_nodes(sequenced_nodes, root);
+                },
+                std::move(sequenced));
+        }
     }
 };
 // 8fabe263-2634-4144-abed-f69013131e52 end
