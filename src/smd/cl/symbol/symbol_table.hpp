@@ -18,8 +18,8 @@
 namespace smd::cl::symbol {
 
 /// Returns true if @p name is a standard special variable that `cl` gives
-/// a meaning to without installing it: `*PRINT-BASE*` and
-/// `*PRINT-RADIX*`.
+/// a meaning to without installing it: `*PRINT-BASE*`, `*PRINT-RADIX*` and
+/// `*STANDARD-OUTPUT*`.
 ///
 /// Interning either name makes its symbol special, so a program that binds
 /// one binds it dynamically, as ANSI requires, and a program that never
@@ -27,7 +27,8 @@ namespace smd::cl::symbol {
 /// default until the program assigns one.
 [[nodiscard]] constexpr auto is_standard_special(std::string_view name)
     -> bool {
-    return name == "*PRINT-BASE*" || name == "*PRINT-RADIX*";
+    return name == "*PRINT-BASE*" || name == "*PRINT-RADIX*" ||
+           name == "*STANDARD-OUTPUT*";
 }
 
 /// The interned symbol table of decision D12.

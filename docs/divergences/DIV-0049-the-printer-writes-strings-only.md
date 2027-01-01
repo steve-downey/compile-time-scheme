@@ -45,3 +45,13 @@ The corpus compares printed text with `string=`, and checks only the start of an
 ## Revisit condition
 
 Item 1 closes with streams, item 2 as each printer variable is added, item 3 with a pretty printer, item 4 with `*print-circle*`, item 5 as directives are added, item 6 if unreadable objects gain an identity worth printing, item 7 with characters beyond a byte, and item 8 if the printer tests potential numbers.
+
+## 2026-12-31: string output streams
+
+The streams step (`step-brief-language.md`, branch `cl-string-streams`) adds string output streams, and the printing functions that write to one (DIV-0051).
+
+- **Item 1 narrows.**
+  PRINT, PRIN1, PRINC, WRITE, TERPRI, FRESH-LINE, WRITE-STRING, WRITE-LINE and WRITE-CHAR write to a stream, and FORMAT takes `t` or a stream as its destination as well as `nil`.
+  FORMAT to a string, which needs a fill pointer, still signals an `error`, and the only streams are string output streams.
+- **Item 5 holds,** and `~&` now reads whether the stream it writes to is at the start of a line.
+- **Item 6 widens** to streams, which print as `#<STRING-OUTPUT-STREAM>`.

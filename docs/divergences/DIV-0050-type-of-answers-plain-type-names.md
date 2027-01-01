@@ -38,3 +38,8 @@ A program that prints the result of TYPE-OF, or compares it with EQUAL to a comp
 ## Revisit condition
 
 A type system that answers compound type specifiers, integer ranges and array types; then TYPE-OF can return what SBCL returns.
+
+## 2026-12-31: streams
+
+The streams step (`step-brief-language.md`, branch `cl-string-streams`) adds string output streams, and TYPE-OF of one is STRING-STREAM, where SBCL returns `SB-IMPL::STRING-OUTPUT-STREAM`.
+STRING-STREAM is a name TYPEP answers, so `(typep x (type-of x))` still holds of every object; DIV-0051 item 9 records the same difference.

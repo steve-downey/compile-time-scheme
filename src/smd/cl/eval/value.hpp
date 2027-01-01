@@ -271,6 +271,27 @@ struct value_restart {
 };
 // 65e44d17-06c5-4265-868a-f18e1d59bb9e end
 
+// 27de64b8-61b4-4213-97f6-af7621780b0d
+/// A string output stream: a handle to the cons cell that holds the text
+/// written to it since it was made or last emptied, and whether it is
+/// closed.
+///
+/// The car is a list of the strings written, the latest first, so a write
+/// adds one cell and one string and copies nothing already written; the
+/// text is joined only when GET-OUTPUT-STREAM-STRING asks for it. No string
+/// in the list is empty, so the stream is at the start of a line exactly
+/// when the list is empty or its first string ends with a newline. The cdr
+/// is `nil` while the stream is open and `t` once it is closed. A stream
+/// changes behind its handle, so the cell's identity is the stream's.
+struct value_stream {
+    cons_ref cell{}; ///< The text written and the state.
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(value_stream, value_stream)
+        -> bool = default;
+};
+// 27de64b8-61b4-4213-97f6-af7621780b0d end
+
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38
 /// The same callable target is stored in a function slot and in a value.
 using function_binding = std::variant<builtin_op, closure_ref>;
@@ -290,7 +311,7 @@ using value =
     std::variant<value_fixnum, value_character, value_symbol, value_string,
                  value_cons, value_function, value_condition, value_restart,
                  value_vector, value_bignum, value_ratio, value_single_float,
-                 value_double_float>;
+                 value_double_float, value_stream>;
 // 6c76aa23-f1b9-411e-a355-5fdc398d4f38 end
 // 5d5f74e8-b4a3-4d0e-9b1f-0f0e3e7f7a11 end
 
