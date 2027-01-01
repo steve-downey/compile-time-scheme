@@ -6,8 +6,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <optional>
+#include <ranges>
 #include <string_view>
 
 namespace {
@@ -104,6 +106,74 @@ TEST_CASE("SymbolTableTest - UninternedSymbolIsNeverFoundByName") {
 
     // Two uninterned symbols with the same name are distinct.
     CHECK(t.make_uninterned("g1") != g);
+}
+
+namespace {
+
+// Names chosen to cross every case of the name order: two lengths, names
+// of one length that differ in their last character, a name that is a
+// prefix of another, and an order of interning that is not the name order.
+constexpr std::array<std::string_view, 6> out_of_order_names{
+    "list", "car", "cdr", "cons", "ca", "caar"};
+
+constexpr auto every_name_is_found_with_its_own_id() -> bool {
+    table t;
+    std::array<smd::cl::symbol::symbol_id, 6> ids{};
+    std::ranges::transform(
+        out_of_order_names, ids.begin(),
+        [&t](std::string_view name) { return t.intern(name); });
+    return std::ranges::equal(
+        out_of_order_names, ids, {},
+        [&t](std::string_view name) { return t.find(name); },
+        [](smd::cl::symbol::symbol_id id) { return std::optional{id}; });
+}
+
+constexpr auto a_missing_name_is_not_found_wherever_it_would_stand() -> bool {
+    table t;
+    std::ranges::for_each(out_of_order_names,
+                          [&t](std::string_view name) { t.intern(name); });
+    // Before every name, between two lengths, between two names of one
+    // length, a prefix of a name, a name extended, and after every name.
+    return std::ranges::none_of(
+        std::array<std::string_view, 6>{"a", "cb", "cbr", "con", "consp",
+                                        "zzzzz"},
+        [&t](std::string_view name) { return t.find(name).has_value(); });
+}
+
+constexpr auto interning_again_in_another_order_adds_nothing() -> bool {
+    table t;
+    std::ranges::for_each(out_of_order_names,
+                          [&t](std::string_view name) { t.intern(name); });
+    auto const size = t.size();
+    return std::ranges::all_of(out_of_order_names | std::views::reverse,
+                               [&t](std::string_view name) {
+                                   return t.intern(name) == *t.find(name);
+                               }) &&
+           t.size() == size;
+}
+
+constexpr auto an_uninterned_name_takes_no_place_in_the_order() -> bool {
+    table t;
+    auto const car = t.intern("car");
+    auto const fresh = t.make_uninterned("cdr");
+    auto const cons = t.intern("cons");
+    auto const cdr = t.intern("cdr");
+    return cdr != fresh && t.find("cdr") == cdr && t.find("car") == car &&
+           t.find("cons") == cons && !t.is_interned(fresh);
+}
+
+} // namespace
+
+static_assert(every_name_is_found_with_its_own_id());
+static_assert(a_missing_name_is_not_found_wherever_it_would_stand());
+static_assert(interning_again_in_another_order_adds_nothing());
+static_assert(an_uninterned_name_takes_no_place_in_the_order());
+
+TEST_CASE("SymbolTableTest - LookupDoesNotDependOnInterningOrder") {
+    CHECK(every_name_is_found_with_its_own_id());
+    CHECK(a_missing_name_is_not_found_wherever_it_would_stand());
+    CHECK(interning_again_in_another_order_adds_nothing());
+    CHECK(an_uninterned_name_takes_no_place_in_the_order());
 }
 
 TEST_CASE("SymbolTableTest - SlotsStartUnbound") {
