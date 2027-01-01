@@ -11,6 +11,7 @@ target_sources(
             FILES
                 bignum.hpp
                 builtin.hpp
+                builtin_image.hpp
                 condition.hpp
                 environment.hpp
                 floating.hpp
@@ -33,6 +34,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
         PRIVATE
             bignum.test.cpp
             builtin.test.cpp
+            builtin_image.test.cpp
             condition.test.cpp
             environment.test.cpp
             floating.test.cpp
