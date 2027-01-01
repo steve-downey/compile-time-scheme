@@ -534,17 +534,54 @@ The largest sum with a conditional at each join has 27 terms, and the deepest ne
 In each family the limit is the same for reading and elaborating alone, so the encoding is never what stops a program.
 Checking the 1002 supported corpus entries this way is expensive in itself, because each entry is read and elaborated, and run on the machine, during constant evaluation: 32 entries take two minutes and 2.2 GB to compile in `Debug` and over three minutes and 3.4 GB in `Asan`, and the test executable is 0.6 and 1.2 GB.
 A later stage that supports more of the corpus should not multiply that, for instance by checking most entries at runtime only.
+2027-01-01: [front-end-memory](#front-end-memory) found the cause of the front end's growth, and corrects what stopped the largest programs above.
+The sizes of 122 terms, 27 conditionals and 25 bindings are where the default `-fconstexpr-ops-limit` of 33554432 is exceeded, and not where memory runs out.
+GCC then needs far more memory to report the error: a nest of 26 bindings takes 4.3 GB when the limit is raised and 11.8 GB when it is not.
+That GCC evaluates the program again to explain the failure is the likely reason, and was not verified in the compiler.
+With the limit raised and the front end unchanged, a sum of 125 terms takes 9.4 GB, and about 140 would reach 12 GB at the measured growth.
+With the front end changed as [front-end-cost](#front-end-cost) describes, memory grows by about 0.7 MB for each datum node, and a sum of 2500 terms, which is 4999 core nodes, reads and elaborates in 5.5 GB and 40 seconds.
+At default limits the changed front end stops at 190 terms, 47 conditionals, 64 bindings and 126 small forms, each by the count of operations, so a larger program needs the option.
+These sizes are for reading and elaborating alone: planning and instantiating a program of that size from source was not tried.
 
 ### front-end-cost
 
 **Question.** Why does reading and elaborating a program during constant evaluation take compiler memory that grows faster than the program, and what would make it grow in proportion to the program?
-**Status.** OPEN, raised by [first-order-core](#first-order-core).
-A balanced sum of 96 terms takes 5.9 GB to read and elaborate, and 122 terms is the largest that reads and elaborates within 12 GB; the encoding adds 0.1 GB at 96 terms.
+**Status.** Answered by [front-end-memory](#front-end-memory): one function of the elaborator copies every node it has produced so far at every node, and with that function building its tree in place the memory grows in proportion to the program.
+The change was tried on a copy of the headers and is not on `main`; raised by [first-order-core](#first-order-core).
+On `main` today, a balanced sum of 96 terms takes 5.9 GB to read and elaborate, and 122 terms is the largest that reads and elaborates within 12 GB; the encoding adds 0.1 GB at 96 terms.
 The machine is fed by the same front end, so the project has this cost already.
 It matters here because it sets the size of program that can be compiled from source, and [cost-at-scale](#cost-at-scale) asks for a thousand and five thousand nodes.
 **Candidates.** Copies of trees and tables whose capacity is fixed, which the compiler keeps until the constant evaluation ends; capacities computed from the source that are much larger than what is used; each pass of the macro expander and the elaborator making a tree of its own; the symbol table.
 The compiler itself is a candidate too, if a construct costs memory in proportion to an object's size where the language does not require a copy.
-**Still open.** All of it: [first-order-core](#first-order-core) measured the growth and did not isolate a cause.
+**Still open.** Whether the proposed changes land on `main`, which is a decision for the front end and not for this exploration.
+The 0.7 MB for each datum node that remains was attributed to the evaluation of ordinary calls from unit costs, and was not taken apart further.
+**Log.**
+2027-01-01: [front-end-memory](#front-end-memory) measured the reader, the macro expander and the stages of the elaborator separately, each as a constant evaluation that stops after it.
+Memory follows the square of the number of nodes in the datum tree: 61 to 63 KB for each node squared in all four generated families, from 140 nodes up, where the same figure for characters varies from 10 to 15 KB.
+It does not follow the capacities: a sum of 64 terms takes 3.07 GB with room for 256 or 2048 datum nodes and for 192 or 2048 core nodes, because GCC stores the unused part of an array compactly.
+Nearly all the growth is in one place.
+`elaborator::detail::lower_atoms` maps the leaves of the tree with `traverse`, whose instance for `tagged_tree` folds the nodes through the applicative of `result` with the list of nodes so far passed and returned by value.
+At 96 terms that function accounts for 5.0 of the 5.9 GB; reading and expanding take 0.2 GB more than the 0.5 GB of the headers, and everything after it takes 0.2 GB.
+One step copies each node already held about ten times in the source, and measured alone it costs 111 KB for each held node, which is 58 plain copies.
+Calling the step's function directly costs 5.8 KB, so the typeclass machinery multiplies the cost by 19, but the square comes from the accumulator.
+A plain copy of a tree costs 1.9 KB for each node in use, and 2.2 KB for a core tree, on `g++-16`.
+For an array of `int` a copy costs 17 bytes for each element, a parameter by value 34, and a parameter by value that is returned and assigned 85; a move costs the same as a copy, and a reference costs nothing.
+`g++-17` gives the same figures.
+A copied `std::vector` costs 3.2 KB for each `int`, about 190 times an array, so replacing the fixed arrays by vectors would make a front end that copies worse; moving a vector is nearly free.
+GCC keeps every one of these copies until the constant evaluation ends.
+A program that passes an array of 4000 elements through a function 4000 times takes 704 MB in `g++-16`, 699 MB in `g++-17` and 62 MB in `clang++` 23, and 34 MB in `g++-16` when the array is changed through a reference.
+2027-01-01: Three changes were kept, tried on copies of four headers.
+Building the tree in place when the effect is `result` takes the sum of 96 terms from 5.92 to 0.90 GB, and makes the growth linear: 1024 terms take 3.19 GB.
+It still visits every leaf and reports the leftmost error, which a test requires.
+Replacing the array of names in scope, which is made for every core node, by a walk up the parent links takes 1024 terms to 2.72 GB.
+A plain loop that compares lengths first, in place of `std::ranges::find_if` in the symbol table, takes 1024 terms to 2.53 GB and a nest of 64 bindings from 1.31 to 0.95 GB, because GCC spends 3.8 KB for each element that `find_if` looks at and 0.3 KB in the loop.
+Taking sink parameters by reference in `result`, `static_vector` and `tagged_tree`, and looking up an operator once for each node in the macro expander, gained at most four per cent and were dropped.
+With the three changes and `-fconstexpr-ops-limit` raised, a sum of 4096 terms, which is 8191 core nodes, takes 8.7 GB and 61 seconds; 1024 terms with a conditional at each join take 7.9 GB, and 1024 small forms in nested `progn`s take 3.5 GB.
+Larger sizes were not run, because a compile predicted to need more than 10 GB was not allowed; at the measured 0.67 MB for each datum node a sum would reach 12 GB at about 5700 terms.
+A nest of bindings reaches 126, where the symbol table's capacity of 384 stops it and not memory, and needs `-fconstexpr-depth` raised somewhere between 64 and 96.
+The tests of the foundation, the symbol table, the reader, the core tree, the elaborator, the macro expander, the machine, the printer and the sender back end, the conformance corpus at run time and nine of its compile-time slices, and the core tests of [first-order-core](#first-order-core) pass against the changed copies on `g++-16` in `Debug`.
+The other compile-time slices were not run, and the tests were not run in `Asan` or with `g++-17`, where only the generated programs were measured and gave the same memory.
+Four slices of the conformance corpus were compiled both ways, and their memory falls from between 3.6 and 5.2 GB to between 1.4 and 1.8 GB.
 
 ### program-interface
 
