@@ -1003,7 +1003,15 @@ class machine {
         std::conditional_t<Limits.grows,
                            kit::foundation::segmented_vector<frame>,
                            foundation::static_vector<frame, Limits.frames>>;
-    frame_stack konts_{};
+    /// How many frames a continuation that grows allocates first. A block
+    /// is cleared when it is allocated, and a machine is made for each call
+    /// into an image, so a small call would pay for a large first block.
+    /// Each block after the second is twice the one before it, so a deep
+    /// recursion still allocates few of them.
+    static constexpr int first_frames = 16;
+    /// Returns a continuation with no frames in it.
+    [[nodiscard]] static constexpr auto no_frames() -> frame_stack;
+    frame_stack konts_ = no_frames();
     int control_ = -1;
     detail::lexical_scope env_{};
     std::optional<invocation> call_{};
@@ -2762,12 +2770,22 @@ machine<Limits, CoreTree, SymbolTable>::continuable_error(arg_list const &args)
 // 2c79e906-b77e-4848-961f-1bbcb3e51faa end
 
 template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::no_frames()
+    -> frame_stack {
+    if constexpr (Limits.grows) {
+        return frame_stack(first_frames);
+    } else {
+        return frame_stack{};
+    }
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::run(int root)
     -> outcome {
     control_ = root;
     handlers_ = -1;
     env_ = detail::lexical_scope{nil_value(known_), nil_value(known_)};
-    konts_ = {};
+    konts_ = no_frames();
     call_.reset();
     pending_ = outcome{nil_value(known_)};
     return drive();
@@ -2779,7 +2797,7 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::call(
     control_ = -1;
     handlers_ = -1;
     env_ = detail::lexical_scope{nil_value(known_), nil_value(known_)};
-    konts_ = {};
+    konts_ = no_frames();
     call_.reset();
     pending_ = outcome{nil_value(known_)};
     auto const collected = collect_arguments(args);
@@ -2803,7 +2821,7 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::drive() -> outcome {
                     restore_dynamic(*binding);
                 }
             });
-        konts_ = {};
+        konts_ = no_frames();
         call_.reset();
         handlers_ = -1;
     }
