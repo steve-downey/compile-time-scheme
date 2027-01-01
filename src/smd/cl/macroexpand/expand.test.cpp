@@ -460,12 +460,98 @@ static_assert(expands_to("(with-output-to-string ())", "error"));
 static_assert(expands_to("(with-output-to-string (1))", "error"));
 static_assert(expands_to("(with-output-to-string (s x))", "error"));
 
+// DOTIMES, DOLIST, DO, DO* and the simple LOOP are a NIL block around a
+// TAGBODY with uninterned tags; the body's own atoms are its tags, and its
+// declarations move to the head of the LET that binds the variables.
+static_assert(expands_to(
+    "(dotimes (i n) (f i))",
+    "(BLOCK NIL (LET ((COUNT N) (I 0)) (TAGBODY TOP (IF (>= I COUNT) (GO "
+    "END)) (F I) (SETQ I (1+ I)) (GO TOP) END) NIL))"));
+static_assert(expands_to(
+    "(dotimes (i n r) (declare (special i)) a (f))",
+    "(BLOCK NIL (LET ((COUNT N) (I 0)) (DECLARE (SPECIAL I)) (TAGBODY TOP "
+    "(IF (>= I COUNT) (GO END)) A (F) (SETQ I (1+ I)) (GO TOP) END) R))"));
+static_assert(expands_to(
+    "(dolist (x l r) (f x))",
+    "(BLOCK NIL (LET ((TAIL L)) (TAGBODY TOP (IF (NULL TAIL) (GO END)) (LET "
+    "((X (CAR TAIL))) (TAGBODY (F X))) (SETQ TAIL (CDR TAIL)) (GO TOP) END) "
+    "(LET ((X NIL)) R)))"));
+static_assert(expands_to(
+    "(do ((i 0 (1+ i)) (j 1 (f j)) k) ((g i) r) (h))",
+    "(BLOCK NIL (LET ((I 0) (J 1) (K NIL)) (TAGBODY TOP (IF (G I) (GO END)) "
+    "(H) (LET ((STEP (1+ I)) (STEP (F J))) (SETQ I STEP) (SETQ J STEP)) (GO "
+    "TOP) END) R))"));
+static_assert(expands_to(
+    "(do* ((i 0 (1+ i)) (j i i)) ((g)))",
+    "(BLOCK NIL (LET* ((I 0) (J I)) (TAGBODY TOP (IF (G) (GO END)) (SETQ I "
+    "(1+ I)) (SETQ J I) (GO TOP) END) NIL))"));
+static_assert(expands_to("(do () (t))", "(BLOCK NIL (LET NIL (TAGBODY TOP (IF "
+                                        "T (GO END)) (GO TOP) END) NIL))"));
+static_assert(expands_to("(loop (f) (g))",
+                         "(BLOCK NIL (TAGBODY TOP (F) (G) (GO TOP)))"));
+static_assert(expands_to("(dotimes)", "error"));
+static_assert(expands_to("(dotimes (i))", "error"));
+static_assert(expands_to("(dotimes (i 1 2 3))", "error"));
+static_assert(expands_to("(dolist (3 l))", "error"));
+static_assert(expands_to("(do ((i 0 1 2)) (t))", "error"));
+static_assert(expands_to("(do ((i 0)) ())", "error"));
+static_assert(expands_to("(do* 5 (t))", "error"));
+static_assert(expands_to("(loop a)", "error"));
+// A spec's forms, the end clause and the body are expanded; the variable
+// names are not.
+static_assert(offered_calls("(dotimes (m (m) (m)) (m))") == 3);
+static_assert(offered_calls("(dolist (m (m) (m)) (m))") == 3);
+static_assert(offered_calls("(do ((m (m) (m)) m) ((m) (m)) (m))") == 5);
+static_assert(offered_calls("(loop (m) (m))") == 2);
+
+// FLET and LABELS become LET over uninterned variables; a call to a local
+// function is a FUNCALL of its variable, and #'f is the variable.
+static_assert(expands_to("(flet ((f (x) (g x))) (f 1))",
+                         "(LET ((F (LAMBDA (X) (BLOCK F (G X))))) (FUNCALL F "
+                         "1))"));
+static_assert(expands_to("(labels ((f (x) (f x))) (f 1))",
+                         "(LET ((F NIL)) (SETQ F (LAMBDA (X) (BLOCK F "
+                         "(FUNCALL F X)))) (FUNCALL F 1))"));
+static_assert(expands_to("(flet ((f () 1)) #'f (function f) 'f)",
+                         "(LET ((F (LAMBDA NIL (BLOCK F 1)))) F F (QUOTE F))"));
+static_assert(expands_to("(labels ((f () 1)) (declare (special x)) (f))",
+                         "(LET ((F NIL)) (DECLARE (SPECIAL X)) (SETQ F "
+                         "(LAMBDA NIL (BLOCK F 1))) (FUNCALL F))"));
+static_assert(expands_to("(flet ((f (x) (declare (special x)) x)) (f 1))",
+                         "(LET ((F (LAMBDA (X) (DECLARE (SPECIAL X)) (BLOCK F "
+                         "X)))) (FUNCALL F 1))"));
+static_assert(expands_to("(flet ((f () (g))) (g))",
+                         "(LET ((F (LAMBDA NIL (BLOCK F (G))))) (G))"));
+static_assert(expands_to("(flet)", "error"));
+static_assert(expands_to("(flet f (f))", "error"));
+static_assert(expands_to("(flet ((f)) 1)", "error"));
+static_assert(expands_to("(labels ((3 () 1)) 1)", "error"));
+static_assert(offered_calls("(flet ((f (x) (m))) (m))") == 2);
+static_assert(offered_calls("(labels ((f (&optional (x (m))) (m))) (m))") == 3);
+
 TEST_CASE("ExpandTest - StreamMacros") {
     CHECK(expands_to("(with-output-to-string (s) 1)",
                      "(LET ((S (MAKE-STRING-OUTPUT-STREAM))) (UNWIND-PROTECT "
                      "(PROGN 1 (GET-OUTPUT-STREAM-STRING S)) (CLOSE S)))"));
     CHECK(expands_to("(with-output-to-string (s x))", "error"));
     CHECK(offered_calls("(with-output-to-string (s) (m) (m))") == 2);
+}
+
+TEST_CASE("ExpandTest - IterationMacros") {
+    CHECK(expands_to("(loop (f))", "(BLOCK NIL (TAGBODY TOP (F) (GO TOP)))"));
+    CHECK(expands_to("(do ((i 0 (h))) ((g)))",
+                     "(BLOCK NIL (LET ((I 0)) (TAGBODY TOP (IF (G) (GO END)) "
+                     "(SETQ I (H)) (GO TOP) END) NIL))"));
+    CHECK(expands_to("(dolist (x))", "error"));
+    CHECK(offered_calls("(do ((m (m) (m)) m) ((m) (m)) (m))") == 5);
+}
+
+TEST_CASE("ExpandTest - LocalFunctions") {
+    CHECK(expands_to("(flet ((f () 1)) (flet ((f () (f))) (f)))",
+                     "(LET ((F (LAMBDA NIL (BLOCK F 1)))) (LET ((F (LAMBDA "
+                     "NIL (BLOCK F (FUNCALL F))))) (FUNCALL F)))"));
+    CHECK(expands_to("(labels ((f)) 1)", "error"));
+    CHECK(offered_calls("(flet ((f (x) (m))) (m))") == 2);
 }
 
 TEST_CASE("ExpandTest - ConditionMacros") {

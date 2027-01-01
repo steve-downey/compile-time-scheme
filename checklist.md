@@ -190,4 +190,5 @@ The later lanes are ordered in [the plan's post-C5d review](docs/cl-language-pla
 - [ ] float-functions: SQRT, EXP, LOG, the trigonometric functions, FFLOOR, DECODE-FLOAT, the float constants and COERCE to a float — implemented; post and pin pending
 - [ ] map-and-coerce: MAP, MAP-INTO, COERCE between sequence types, EQUALP, TYPEP and TYPE-OF — implemented; post and pin pending
 - [ ] string-streams: string output streams, WITH-OUTPUT-TO-STRING, printing and FORMAT to a stream — implemented; post and pin pending
-- [ ] iteration: DOTIMES, DOLIST, DO, simple LOOP, FLET and LABELS — brief in `step-brief-language.md`; not dispatched
+- [ ] iteration: DOTIMES, DOLIST, DO, simple LOOP, FLET and LABELS — implemented; post and pin pending
+- [ ] local-macros: MACROLET, SYMBOL-MACROLET, and local functions shadowing macros — brief in `step-brief-language.md`; not dispatched
