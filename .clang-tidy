@@ -1,0 +1,10 @@
+# .clang-tidy
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+#
+# The checks here are the algorithms-check plugin's: each asks for the named
+# algorithm in place of a raw loop or a raw switch over an enumeration. They
+# are run by `make algorithm-checks` on a machine that has the plugin, and by
+# nothing else. They are not a gate in pre-commit or in CI.
+#
+# algorithms-census is a report and not a check, so it is left out.
+Checks: '-*,algorithms-*,-algorithms-census'

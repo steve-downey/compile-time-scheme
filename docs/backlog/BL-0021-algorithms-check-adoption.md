@@ -1,6 +1,6 @@
 # BL-0021: what the algorithms-check plugin finds in the live tree
 
-- **Status:** open — the table waits for the spine's stack to land, and the checks get a local `make` target and no gate; the owner's direction, 2026-12-31
+- **Status:** open — the checks have a local target, `make algorithm-checks`, and no gate; the markers, the loops and the table are still to do; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey asked for on 2026-12-30 alongside the language spine, which included running the clang-tidy plugin from the `algorithms-check` repository over this tree to look for places a contemporary library tool would serve.
 - **Frozen-tree impact:** none.
@@ -20,8 +20,8 @@ Each becomes a named algorithm or gets a marker that says why it is not one.
 Most of the switches are over `builtin_op`, and between them they restate what one row for each builtin could say once: its name, its arity, its family and the type its arguments must have.
 With those in rows, one switch is left to select what a builtin does, and it can go without a `default:`, so that the compiler reports a builtin that has no case.
 
-Then a `.clang-tidy` and a `make` target that loads the plugin where the machine has it.
-The checks are not added to pre-commit or to CI.
+The checks themselves are set up: `.clang-tidy` names them, and `make algorithm-checks` runs them over every header under `src/smd` where `ALGORITHMS_CHECK_PLUGIN` names the plugin, and does nothing where it is not set.
+They are not in pre-commit or in CI.
 
 ## Why it is not done
 
@@ -55,6 +55,10 @@ The test files were not scanned.
 | `algorithms-no-type-dispatch` | 0 |
 
 The census counts 13 uses of `std::views::iota`, 5 of `for_each` and one neighbour read, and the gates pass all of them.
+
+On `main` at `b57200c` with pull requests #122 to #125 merged in, `make algorithm-checks` reads 95 headers and reports 25 loops and 48 switches.
+Clang also rejects one initializer there that GCC accepts, `log2_of_e` in `eval/builtin.hpp`, which calls `std::exp` in a constant expression.
+The target prints such an error and counts it, and goes on to report what clang could read.
 
 **Loops whose marker has no kind, 9.**
 `kit/foundation/static_vector_instances.hpp` (4), `cl/foundation/topo_fold.hpp` (2), and one each in `kit/foundation/static_vector.hpp`, `kit/foundation/fold_left_short.hpp` and `kit/foundation/trampoline.hpp`.
@@ -96,7 +100,6 @@ The measurements are in [BL-0016](BL-0016-standard-name-lookup.md).
 
 ## Open questions
 
-- How does the `make` target find the plugin, and what does it do on a machine that has none? A plugin loads only into the clang-tidy of the LLVM it was built against.
 - Does the plugin's list of kinds (`implements`, `scatter`, `effect walk`, `tree walk`, `cursor scan`, `awaiting rewrite`) fit the nine marked loops, or does this tree set its own with the `Kinds` option?
 - Which switches are honest eliminators that want the `// enumeration eliminator:` marker, and which want a table? The machine's switches over a frame's stage are likely the first kind.
 - Does one switch with no `default:` replace the layers, or does each family keep its own over an enumeration of its own?
