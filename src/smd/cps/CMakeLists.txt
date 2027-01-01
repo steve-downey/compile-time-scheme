@@ -144,6 +144,13 @@ if(SCHEMEPOC_ENABLE_TESTING)
         PRIVATE smd.cps Catch2::Catch2WithMain
     )
 
+    # cps_program.test.cpp takes 5.8 GB to compile at -O3 -g, so this target
+    # compiles from the same pool as smd_cps_core_test.
+    set_property(
+        TARGET smd_cps_form_test
+        PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
+    )
+
     # Add to the executable TEST one translation unit of SOURCE that compares
     # some of the supported corpus entries with the machine: SIZE of them from
     # FIRST on, or if COSTLY only those that need more than the default budget
