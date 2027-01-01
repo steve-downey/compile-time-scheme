@@ -10,6 +10,7 @@
 #ifndef SRC_SMD_KIT_FOUNDATION_FUNCTOR_HPP
 #define SRC_SMD_KIT_FOUNDATION_FUNCTOR_HPP
 
+#include <smd/kit/foundation/constantly.hpp>
 #include <smd/kit/foundation/typeclass_base.hpp>
 
 #include <type_traits>
@@ -68,8 +69,7 @@ struct derive_functor : protected Impl {
         requires requires(Impl const &impl) {
             impl.replace(std::forward<T>(value), std::forward<U>(replacement));
         } || requires(Impl const &impl) {
-            impl.fmap([replacement = std::forward<U>(replacement)](
-                          auto const &) { return replacement; },
+            impl.fmap(constantly<std::decay_t<U>>{std::forward<U>(replacement)},
                       std::forward<T>(value));
         }
     {
@@ -83,9 +83,9 @@ struct derive_functor : protected Impl {
             // A one-way derivation, not one half of a mutually-derivable
             // pair, so it routes through self rather than Impl: a shadowing
             // fmap on a wrapping map is still meant to be reached.
-            return self.fmap([replacement = std::forward<U>(replacement)](
-                                 auto const &) { return replacement; },
-                             std::forward<T>(value));
+            return self.fmap(
+                constantly<std::decay_t<U>>{std::forward<U>(replacement)},
+                std::forward<T>(value));
         }
     }
 

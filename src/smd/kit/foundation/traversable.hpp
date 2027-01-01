@@ -15,6 +15,7 @@
 
 #include <smd/kit/foundation/typeclass_base.hpp>
 
+#include <functional>
 #include <type_traits>
 #include <utility>
 
@@ -56,18 +57,14 @@ struct derive_traversable : protected Impl {
     template <class T>
     constexpr auto sequence(this auto &&self, T const &container)
         requires requires(Impl const &impl) { impl.sequence(container); } ||
-                 requires {
-                     self.traverse([](auto const & effect) { return effect; },
-                                   container);
-                 }
+                 requires { self.traverse(std::identity{}, container); }
     {
         if constexpr (requires { impl_of(self).sequence(container); }) {
             return impl_of(self).sequence(container);
         } else {
             // One-way derivation, so it routes through self: a shadowing
             // traverse on a wrapping map is still meant to be reached.
-            return self.traverse([](auto const &effect) { return effect; },
-                                 container);
+            return self.traverse(std::identity{}, container);
         }
     }
 

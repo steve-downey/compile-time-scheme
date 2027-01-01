@@ -12,6 +12,7 @@ target_sources(
                 alternative.hpp
                 applicative.hpp
                 arena_box.hpp
+                constantly.hpp
                 fold_left_short.hpp
                 foldable.hpp
                 functor.hpp
@@ -41,6 +42,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
             alternative.test.cpp
             applicative.test.cpp
             arena_box.test.cpp
+            constantly.test.cpp
             fold_left_short.test.cpp
             foldable.test.cpp
             functor.test.cpp
