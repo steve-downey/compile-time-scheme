@@ -132,7 +132,8 @@ enum class host_macro {
     parallel_set,   ///< PSETF.
     rotate,         ///< ROTATEF.
     shift,          ///< SHIFTF.
-    push_new        ///< PUSHNEW.
+    push_new,       ///< PUSHNEW.
+    output_string   ///< WITH-OUTPUT-TO-STRING.
 };
 
 /// How a place on a list or a sequence stores an object.
@@ -294,6 +295,8 @@ struct builder {
                                               children const &clauses)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto with_simple_restart(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto output_string(children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto setf(children const &values)
         -> foundation::result<int>;
@@ -686,6 +689,9 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
     }
     if (op == host_macro::simple_restart) {
         return with_simple_restart(values);
+    }
+    if (op == host_macro::output_string) {
+        return output_string(values);
     }
     if (op == host_macro::places) {
         return setf(values);
@@ -1912,6 +1918,67 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::with_simple_restart(
 }
 // d6224306-79ce-4336-9790-cff4d33be2b5 end
 
+// c209d45d-c0db-4323-a33c-7841ea728d4f
+/// `(with-output-to-string (var) form...)` becomes
+/// `(let ((var (make-string-output-stream)))
+///    (unwind-protect (progn form... (get-output-stream-string var))
+///      (close var)))`,
+/// so the stream is closed however the forms exit, as CLHS says, and the
+/// text is taken before it is.
+template <class Tree, class Symbols>
+constexpr auto
+smd::cl::macroexpand::detail::builder<Tree, Symbols>::output_string(
+    children const &values) -> foundation::result<int> {
+    if (values.size() < 2 || !nonempty_list(out, values[1]) ||
+        !symbol_at(out, out.branch(values[1]).children[0]).valid()) {
+        return foundation::parse_error{
+            {}, "with-output-to-string takes (variable) and forms"};
+    }
+    if (out.branch(values[1]).children.size() > 1) {
+        return foundation::parse_error{
+            {},
+            "with-output-to-string: a string argument or element type is "
+            "not implemented"};
+    }
+    symbol::symbol_id const variable =
+        symbol_at(out, out.branch(values[1]).children[0]);
+    // Each use of the variable is its own node.
+    auto const used = [&](std::string_view name) {
+        return foundation::and_then(symbol_node(variable), [&](int stream) {
+            return form(name, pack({stream}));
+        });
+    };
+    auto const binding = foundation::and_then(
+        form("MAKE-STRING-OUTPUT-STREAM", pack({})), [&](int made) {
+            return foundation::and_then(symbol_node(variable), [&](int name) {
+                return foundation::and_then(
+                    branch(reader::datum_branch::list, pack({name, made})),
+                    [&](int bound) {
+                        return branch(reader::datum_branch::list,
+                                      pack({bound}));
+                    });
+            });
+        });
+    auto const protected_form =
+        foundation::and_then(used("GET-OUTPUT-STREAM-STRING"), [&](int taken) {
+            children body;
+            body.append_range(values | std::views::drop(2));
+            body.push_back(taken);
+            return foundation::and_then(
+                form("PROGN", std::move(body)), [&](int sequence) {
+                    return foundation::and_then(used("CLOSE"), [&](int closed) {
+                        return form("UNWIND-PROTECT", pack({sequence, closed}));
+                    });
+                });
+        });
+    return foundation::and_then(binding, [&](int bindings) {
+        return foundation::and_then(protected_form, [&](int body) {
+            return form("LET", pack({bindings, body}));
+        });
+    });
+}
+// c209d45d-c0db-4323-a33c-7841ea728d4f end
+
 // 7c8067c3-ba7d-452e-97b7-ce4b7eea7d8a
 /// `(setf place object...)` stores each object in its place in turn, and
 /// returns the last object, or `nil` with none (CLHS SETF).
@@ -2475,7 +2542,8 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
                                "PSETF",
                                "ROTATEF",
                                "SHIFTF",
-                               "PUSHNEW"};
+                               "PUSHNEW",
+                               "WITH-OUTPUT-TO-STRING"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);

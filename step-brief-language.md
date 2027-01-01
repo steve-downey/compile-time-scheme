@@ -1,29 +1,34 @@
-# Streams: string output streams
+# Control: iteration and local functions
 
-Start in a new worktree, branch `cl-string-streams`, from `main` once `cl-map-and-coerce` merges, or on top of it if it has not.
+Start in a new worktree, branch `cl-iteration`, from `main` once `cl-string-streams` merges, or on top of it if it has not.
 Its pull request stacks on that one's and retargets to `main` when it merges.
 Code acceptance and posts remain separate; no step is complete until its post lands.
 
 ## Goal and merge criterion
 
-The printer writes only into a fresh string, because `cl` has no stream (DIV-0049 item 1).
-This step adds the string output stream and the functions that write to one:
+`cl` has BLOCK, RETURN-FROM, RETURN, TAGBODY, GO and recursive DEFUN, but none of the forms a program iterates with or names a local function with.
+DOTIMES, DOLIST, DO, simple LOOP, FLET and LABELS are each "the head of a form must name a function" or "undefined function", and no divergence record says so.
+The string-streams step found this when four of its corpus cases needed DOTIMES, DOLIST or FLET and had to be rewritten with MAPC and DEFUN.
 
-- MAKE-STRING-OUTPUT-STREAM and GET-OUTPUT-STREAM-STRING, which returns the text written since the last call and empties the stream;
-- WITH-OUTPUT-TO-STRING, without a string argument, and WITH-OUTPUT-TO-STRING's body returning the text;
-- WRITE-STRING, WRITE-CHAR, WRITE-LINE, TERPRI and FRESH-LINE, PRIN1, PRINC, PRINT and WRITE with `:stream`, each to a stream argument;
-- FORMAT with a stream as its destination, returning NIL;
-- STREAMP, OUTPUT-STREAM-P, and TYPEP and TYPE-OF of STREAM and STRING-STREAM.
+This step adds:
 
-A destination of T, or no stream argument, means `*standard-output*`; say what it is in a `cl` program, which has no terminal, and whether it can be bound to a string stream with LET so that a program's printing can be collected and tested.
+- DOTIMES and DOLIST, with the optional result form, and RETURN out of their implicit NIL block;
+- DO and DO*, with step forms, end test and result forms, and the implicit TAGBODY of the body;
+- simple LOOP, a body of compound forms repeated until RETURN; the extended LOOP is out of scope;
+- FLET and LABELS, with LABELS functions able to call themselves and each other, and `#'name` naming a local function;
+- MACROLET, only if FLET and LABELS make it nearly free; otherwise say so and leave it.
+
+Record the gap first, as a divergence record or a dated note on the nearest one, then close it with a dated note.
 
 Demonstrate red before implementation; check semantic results against SBCL.
+Corpus cases must use only forms `cl` has; run each case through the driver at run time before trusting SBCL's agreement.
 Run compile, test, lint, Debug and Asan matrix legs, interface headers and transclusions.
 
 ## Exact file scope
 
-- `src/smd/cl/eval/value.hpp`, `heap.hpp`, `print.hpp`, `builtin.hpp`, `machine.hpp`, `condition.hpp` for TYPEP, and their tests
-- `src/smd/cl/elaborator/` only if WITH-OUTPUT-TO-STRING cannot be a macro over the functions above; say why first
+- `src/smd/cl/macroexpand/expand.hpp` and its test, for the forms that are macros over BLOCK, TAGBODY, LET and SETQ
+- `src/smd/cl/elaborator/` and its test, for FLET and LABELS if they need a local function namespace the elaborator does not have; say why first
+- `src/smd/cl/core/` and `src/smd/cl/eval/machine.hpp` and their tests, only if a local function binding needs a new core node or machine frame; say what it is first
 - `src/smd/cl/conformance/` corpus, corpus test, corpus slices in `CMakeLists.txt`, differential, driver and driver tests
 - `docs/compiler_architecture.org`, `docs/divergences/`, `checklist.md`, `docs/cl-language-plan.md`, this brief
 
@@ -31,25 +36,25 @@ Make additional required file scope concrete before editing it.
 
 ## Satisfied dependencies
 
-MAP, COERCE and EQUALP: architecture custom ID `3ed17d68-9f07-4cfa-8f08-767767c12076` in `docs/compiler_architecture.org`, section "MAP, COERCE and EQUALP".
-Source anchors for that step's eventual post: naming a type, TYPEP and TYPE-OF of every value, `eval/builtin.hpp`, `2a2be073-ab85-4dbd-b7dd-de4092adb429`; COERCE to a sequence, MAP and MAP-INTO, `eval/machine.hpp`, `db64c13b-6c34-41f8-851d-2959b9ff7ece`.
-The printer of values, section "The printer of values", custom ID `03e668fd-9b7d-44eb-b30f-3b2da921b324`, writes a value's text into the string pool; a stream needs that text appended to text already written, without copying all of it on each call.
-`object_typep` and `type_name_of` in `eval/builtin.hpp` are where a new kind of value gains its TYPEP and TYPE-OF answers.
+String output streams: architecture custom ID `487f13b9-3136-4110-869a-c3637a73771d` in `docs/compiler_architecture.org`, section "String output streams".
+Source anchors for that step's eventual post: the stream value, `eval/value.hpp`, `27de64b8-61b4-4213-97f6-af7621780b0d`; the stream functions, `eval/machine.hpp`, `7d078747-958c-422e-a47e-232f024685b5`; WITH-OUTPUT-TO-STRING, `macroexpand/expand.hpp`, `c209d45d-c0db-4323-a33c-7841ea728d4f`.
+WITH-OUTPUT-TO-STRING and the place macros (INCF, PUSH and the rest) are host macros in `macroexpand/expand.hpp`; DOTIMES, DOLIST and DO can follow the same pattern.
+BLOCK and TAGBODY are special operators the elaborator already recognizes.
 
 ## Design obligations
 
-A stream is the first value whose state changes behind a reference that is not a cons, a string or a vector; say how it is represented in `value`, where its text lives, and how a string's text grows without copying on each write, or what each write costs if it does copy.
-Say what GET-OUTPUT-STREAM-STRING returns: a fresh string each call, as CLHS says, and test that with EQ.
+Say which forms are host macros and which need the elaborator, and why.
+A host macro must not capture a user's variable: say how DOTIMES and DO name the temporaries they introduce, or why they introduce none.
 
-FRESH-LINE needs to know whether the stream is at the start of a line; say where that is kept.
-FORMAT's `~&` already means fresh-line for a fresh string; say how it reads the stream's state when the destination is a stream.
+DOTIMES evaluates its count once; DOLIST evaluates its list once; DO steps in parallel and DO* in sequence.
+CLHS leaves open whether DOTIMES and DOLIST bind their variable once or afresh each time; say which `cl` does, and test a closure over the variable only if the answer is pinned.
 
-Say what `*standard-output*` is, and what writing to it does in a compile-time evaluation and in the runtime program.
-Say whether WITH-OUTPUT-TO-STRING closes its stream on a non-local exit, and what a write to a closed stream signals.
+FLET's functions see the enclosing function bindings, and LABELS's see each other; say how a local function shadows a global one and a builtin, and how FUNCTION and `#'` find it.
+DIV-0009 recorded recursive DEFUN as unsupported and names FLET and LABELS; say whether LABELS needs anything DEFUN's self-reference did not.
 
-Every answer an earlier step gave without an error must stay the same; DIV-0049 narrows with a dated note.
-If new builtins are needed, say whether the symbol tables grow; the builtins are 257 names and 2,062 characters, the unit tests' tables 384 entries and 3,072 characters.
-Measure the largest corpus slice's peak memory in Debug against `cl-map-and-coerce`.
+Every answer an earlier step gave without an error must stay the same.
+If new names are interned, say whether the symbol tables grow; the builtins are 273 names and 2,233 characters, the unit tests' tables 384 entries and 3,072 characters.
+Measure the largest corpus slice's peak memory in Debug against `cl-string-streams`.
 
 Preserve I1/I2 when synthesizing source.
 Do not draft the blog post as the implementing agent.

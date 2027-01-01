@@ -82,3 +82,9 @@ The sequence-library step that adds MAP, COERCE and EQUALP (`step-brief-language
 - **Item 2 narrows.**
   TYPEP still diagnoses a compound type specifier, and any name that is none of these, a number type, a condition type, `t` or `nil`.
   TYPE-OF is present, and answers only names TYPEP knows (DIV-0050).
+
+## 2026-12-31: TYPEP of the stream types
+
+The streams step that adds string output streams (`step-brief-language.md`, branch `cl-string-streams`) makes TYPEP answer STREAM and STRING-STREAM.
+
+- **Item 2 narrows** by those two names; every other specifier is as the note of 2026-12-30 says.
