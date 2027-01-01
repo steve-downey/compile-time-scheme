@@ -19,11 +19,16 @@ target_sources(
             BASE_DIRS ${PROJECT_SOURCE_DIR}/src
             FILES
                 compile_program.hpp
+                erased_chain.hpp
+                erased_receiver.hpp
+                erased_sender.hpp
                 expression.hpp
+                frame_arena.hpp
                 instructions.hpp
                 linear_plan.hpp
                 linear_program.hpp
                 operation.hpp
+                recursive_functions.hpp
                 run_program.hpp
 )
 target_compile_options(smd.cps INTERFACE -freflection)
@@ -49,15 +54,25 @@ if(SCHEMEPOC_ENABLE_TESTING)
         smd_cps_test
         PRIVATE
             compile_program.test.cpp
+            erased_chain.test.cpp
+            erased_receiver.test.cpp
+            erased_resume.test.cpp
+            erased_sender.test.cpp
             expression.test.cpp
+            frame_arena.test.cpp
             instructions.test.cpp
             linear_chain.test.cpp
             linear_plan.test.cpp
             linear_program.test.cpp
             operation.test.cpp
+            recursive_functions.test.cpp
             run_program.test.cpp
+            task_baseline.test.cpp
     )
-    target_link_libraries(smd_cps_test PRIVATE smd.cps Catch2::Catch2WithMain)
+    target_link_libraries(
+        smd_cps_test
+        PRIVATE smd.cps beman::task_headers Catch2::Catch2WithMain
+    )
 
     include(Catch)
     catch_discover_tests(smd_cps_test)
@@ -126,5 +141,51 @@ if(SCHEMEPOC_ENABLE_TESTING)
         PROPERTIES
             PASS_REGULAR_EXPRESSION
                 "error: [^\n]*line 2, column 5: expected an operator"
+    )
+
+    # A program called from two function bodies is instantiated once through
+    # the erased receiver, and once for each caller without it.
+    add_executable(smd_cps_two_callers)
+    add_executable(smd_cps_two_callers_direct)
+    target_compile_definitions(
+        smd_cps_two_callers_direct
+        PRIVATE SMD_CPS_CALL_DIRECTLY
+    )
+    foreach(name IN ITEMS smd_cps_two_callers smd_cps_two_callers_direct)
+        target_sources(${name} PRIVATE two_callers.cpp)
+        target_link_libraries(${name} PRIVATE smd.cps)
+        add_test(NAME ${name} COMMAND ${name})
+        set(expected 1)
+        if(name STREQUAL "smd_cps_two_callers_direct")
+            set(expected 2)
+        endif()
+        add_test(
+            NAME ${name}_instantiations
+            COMMAND
+                ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+                -DBINARY=$<TARGET_FILE:${name}>
+                -DSYMBOLS=$<TARGET_FILE:${name}>.symbols -DEXPECTED=${expected}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/check_instantiation_count.cmake
+        )
+    endforeach()
+
+    # `task` cannot stand in for the erased sender in a constant expression.
+    add_executable(smd_cps_task_in_constant EXCLUDE_FROM_ALL)
+    target_sources(smd_cps_task_in_constant PRIVATE task_in_constant.cpp)
+    target_link_libraries(
+        smd_cps_task_in_constant
+        PRIVATE smd.cps beman::task_headers
+    )
+    add_test(
+        NAME smd_cps_task_in_constant
+        COMMAND
+            ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG>
+            --target smd_cps_task_in_constant
+    )
+    set_tests_properties(
+        smd_cps_task_in_constant
+        PROPERTIES
+            PASS_REGULAR_EXPRESSION
+                "error: [^\n]*co_return[^\n]*cannot be used in a [^\n]*constexpr"
     )
 endif()
