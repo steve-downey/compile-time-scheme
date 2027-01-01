@@ -548,13 +548,15 @@ These sizes are for reading and elaborating alone: planning and instantiating a 
 **Question.** Why does reading and elaborating a program during constant evaluation take compiler memory that grows faster than the program, and what would make it grow in proportion to the program?
 **Status.** Answered by [front-end-memory](#front-end-memory): one function of the elaborator copies every node it has produced so far at every node, and with that function building its tree in place the memory grows in proportion to the program.
 The change was tried on a copy of the headers and is not on `main`; raised by [first-order-core](#first-order-core).
-On `main` today, a balanced sum of 96 terms takes 5.9 GB to read and elaborate, and 122 terms is the largest that reads and elaborates within 12 GB; the encoding adds 0.1 GB at 96 terms.
+On `main` today, a balanced sum of 96 terms takes 5.9 GB to read and elaborate, and the encoding adds 0.1 GB.
+At default limits 122 terms is the largest sum that reads and elaborates, and what stops the next one is the count of operations; with that limit raised, 125 terms take 9.4 GB.
 The machine is fed by the same front end, so the project has this cost already.
 It matters here because it sets the size of program that can be compiled from source, and [cost-at-scale](#cost-at-scale) asks for a thousand and five thousand nodes.
 **Candidates.** Copies of trees and tables whose capacity is fixed, which the compiler keeps until the constant evaluation ends; capacities computed from the source that are much larger than what is used; each pass of the macro expander and the elaborator making a tree of its own; the symbol table.
 The compiler itself is a candidate too, if a construct costs memory in proportion to an object's size where the language does not require a copy.
 **Still open.** Whether the proposed changes land on `main`, which is a decision for the front end and not for this exploration.
 The 0.7 MB for each datum node that remains was attributed to the evaluation of ordinary calls from unit costs, and was not taken apart further.
+The instance of `traverse` for `static_vector` passes its accumulator by value in the same way, and was neither changed nor measured.
 **Log.**
 2027-01-01: [front-end-memory](#front-end-memory) measured the reader, the macro expander and the stages of the elaborator separately, each as a constant evaluation that stops after it.
 Memory follows the square of the number of nodes in the datum tree: 61 to 63 KB for each node squared in all four generated families, from 140 nodes up, where the same figure for characters varies from 10 to 15 KB.
@@ -582,6 +584,25 @@ A nest of bindings reaches 126, where the symbol table's capacity of 384 stops i
 The tests of the foundation, the symbol table, the reader, the core tree, the elaborator, the macro expander, the machine, the printer and the sender back end, the conformance corpus at run time and nine of its compile-time slices, and the core tests of [first-order-core](#first-order-core) pass against the changed copies on `g++-16` in `Debug`.
 The other compile-time slices were not run, and the tests were not run in `Asan` or with `g++-17`, where only the generated programs were measured and gave the same memory.
 Four slices of the conformance corpus were compiled both ways, and their memory falls from between 3.6 and 5.2 GB to between 1.4 and 1.8 GB.
+2027-01-01: Review of [front-end-memory](#front-end-memory).
+Nothing it found refutes the approach: the growth with the square of the program was in the project's own code, and the cost that only the compiler can change grows in proportion to the program.
+Run again after the stage was handed back, on `g++-16`: the sum of 96 terms takes 5.91 GB to read and elaborate as the front end stands and 0.72 GB with the three changes, where the stage recorded 0.78, and the sum of 1024 terms takes 2.52 GB with them.
+The changes are a patch to four headers, `tagged_tree.hpp` and `tagged_tree_instances.hpp` in the foundation, `symbol_table.hpp`, and `elaborate.hpp`.
+The patch applies to `main` at `79c8e39` and is not in this branch, because the exploration does not change the front end.
+Whether it lands is the decision left open above, and the order proposed is the change to `traverse` alone, then the symbol search, then the scope walk in `classify_references`, which is the largest edit.
+The program that shows GCC keeping the copies is short, so it is recorded here.
+Compiled with `-DN=4000`, and with `-fconstexpr-ops-limit` and `-fconstexpr-loop-limit` raised, it took 704 MB on `g++-16` when run again.
+
+```cpp
+struct array { int a[N]{}; };
+constexpr array step(array x, int i) { x.a[i] = i + 1; return x; }
+constexpr int run() {
+    array x;
+    for (int i = 0; i < N; ++i) { x = step(x, i); }
+    return x.a[N - 1];
+}
+static_assert(run() == N);
+```
 
 ### program-interface
 
@@ -613,6 +634,8 @@ Every stage records compile time, peak compiler memory and object size for its t
 **Amended 2027-01-01, after [first-order-core](#first-order-core).** The Catch2 discovery file of a test target is shared by the configurations and names the binary that linked last, so `ctest -C Asan` runs the `Debug` binary when `Debug` linked last.
 A leg's `ctest` therefore runs straight after that leg links, and a stage that verifies from a warm build also runs each test binary directly from its configuration's directory.
 A stage that supports more of the corpus checks the entries at runtime and keeps a `static_assert` for its small programs and one slice of the corpus, because 32 entries in a `static_assert` take two minutes and 2.2 GB to compile in `Debug`.
+**Amended 2027-01-01, after [front-end-memory](#front-end-memory).** A constant evaluation that exceeds `-fconstexpr-ops-limit` takes more compiler memory than one that succeeds, at least 2.7 times as much in the case measured.
+So a compile that runs out of memory at default limits is compiled again with the limit raised, still under the memory limit, before its size is recorded as a limit of memory.
 
 The stages, in reading order:
 
@@ -630,7 +653,7 @@ The stages, in reading order:
 
 [linear-encoding](#linear-encoding) was inserted on 2026-12-31, after the first stage's measurements.
 [erased-sender](#erased-sender) and [cps-conversion](#cps-conversion) were inserted the same day, after the ruling on what counts as compiled to senders.
-[front-end-memory](#front-end-memory) was inserted on 2027-01-01, after [first-order-core](#first-order-core) found that the front end runs out of compiler memory at 122 terms, where the encoding was measured up to 1024.
+[front-end-memory](#front-end-memory) was inserted on 2027-01-01, after [first-order-core](#first-order-core) found that the front end stops at 122 terms, where the encoding was measured up to 1024.
 It changes nothing the other stages build on, so it runs beside them.
 
 ### reflected-sender-zero
@@ -765,6 +788,10 @@ The chain measurements of [erased-sender](#erased-sender) are repeated as best o
 **Amended 2027-01-01, after [first-order-core](#first-order-core).** The sizes asked for cannot be read from source today: the largest balanced sum that reads and elaborates within 12 GB has 122 terms.
 The encoding is measured at those sizes on core trees built by hand, as [first-order-core](#first-order-core) did up to 1024 terms, and from source at the sizes the front end allows.
 If a change proposed by [front-end-memory](#front-end-memory) is on `main` by then, the measurements from source are repeated with it.
+**Amended 2027-01-01, after [front-end-memory](#front-end-memory).** The 122 terms were a limit of the default `-fconstexpr-ops-limit` and not of memory, so every measurement from source raises that limit and says so.
+With the limit raised and the front end as it stands, 125 terms take 9.4 GB, and about 140 would reach 12 GB at the measured growth.
+With the three changes that [front-end-cost](#front-end-cost) records, reading and elaborating a sum of 4096 terms, which is 8191 core nodes, takes 8.7 GB, so five thousand core nodes from source is within reach only if those changes are on `main`.
+What planning and instantiating add at that size from source was not tried, and this stage measures it.
 **Exit.** A growth curve for each cost, and a statement of the largest program that stays inside the budget.
 
 ### Closing the exploration
