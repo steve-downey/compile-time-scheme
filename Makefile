@@ -12,6 +12,14 @@ BUILD_DIR ?= .build
 DEST ?= $(INSTALL_PREFIX)
 CMAKE_FLAGS ?=
 
+# Temporary files, such as the assembly GCC writes for each object, go under
+# $(HOME)/tmp rather than /tmp, which may be RAM-backed: a Debug corpus
+# slice's assembly runs to hundreds of MB, and a parallel build of them can
+# fill tmpfs and exhaust memory. Set BUILD_TMPDIR to put them elsewhere.
+BUILD_TMPDIR ?= $(HOME)/tmp
+TMPDIR := $(BUILD_TMPDIR)
+$(shell mkdir -p $(BUILD_TMPDIR))
+
 PYEXECPATH ?= $(shell which python3.13 || which python3.12 || which python3.11 || which python3.10 || which python3.9 || which python3.8 || which python3)
 PYTHON ?= $(notdir $(PYEXECPATH))
 VENV := .venv
