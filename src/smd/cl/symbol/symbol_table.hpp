@@ -48,6 +48,14 @@ namespace smd::cl::symbol {
 /// name lookup ever finds it, and interning its name yields a different
 /// symbol.
 ///
+/// Lookup by name is a binary search. The table keeps the ids of its
+/// interned entries ordered by name, shorter names first and names of one
+/// length in character order, so @ref find reads about log2 of the number
+/// of interned names and a miss costs what a hit does. The expander and
+/// the elaborator look up their fixed operator names for every top-level
+/// form, most of those names are not in the program, and a search that
+/// read every entry to learn that was most of what a small program cost.
+///
 /// The three slots are independently readable and writable, and each is
 /// empty (unbound) until written. Their types are template parameters
 /// because what a binding *is* belongs to later pipeline stages; the table
@@ -75,9 +83,10 @@ class symbol_table {
     constexpr auto intern(std::string_view name) -> symbol_id;
 
     /// Interns @p name without looking for it first, for a caller that
-    /// already knows no interned entry has this name. Interning a batch of
-    /// names known to be distinct this way costs one append each, where
-    /// @ref intern costs a search of every entry before it.
+    /// already knows no interned entry has this name. It still finds the
+    /// name's place in the name order, so it saves the lookup that
+    /// @ref intern makes first, which is one of that function's two
+    /// searches.
     /// @pre no interned entry is named @p name, and there is room for one
     ///      more entry and for @c name.size() more pooled characters
     constexpr auto intern_absent(std::string_view name) -> symbol_id;
@@ -174,11 +183,21 @@ class symbol_table {
         -> std::string_view;
     constexpr auto append_entry(std::string_view name, bool interned)
         -> symbol_id;
+    /// Returns where @p name stands among the interned names: the position
+    /// in @c by_name_ of the first entry that does not order before it,
+    /// which is the entry named @p name if there is one and the place to
+    /// insert it if there is not.
+    [[nodiscard]] constexpr auto name_position(std::string_view name) const
+        -> int;
     [[nodiscard]] constexpr auto entry_at(symbol_id id) -> entry &;
     [[nodiscard]] constexpr auto entry_at(symbol_id id) const -> entry const &;
 
     foundation::static_vector<entry, MaxSymbols> entries_{};
     foundation::static_vector<char, MaxNameChars> chars_{};
+    /// The ids of the interned entries, ordered by name: by length, and
+    /// within a length by characters. Uninterned entries are not in it,
+    /// which is what makes them invisible to lookup.
+    foundation::static_vector<int, MaxSymbols> by_name_{};
     // e8219367-476a-4b85-882a-87d179d1a271 end
 };
 
@@ -218,16 +237,30 @@ template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
 constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
                             MaxNameChars>::find(std::string_view name) const
     -> std::optional<symbol_id> {
-    auto const interned_with_name = [&](entry const &e) {
-        return e.interned && name_of(e) == name;
-    };
-    auto const it = std::ranges::find_if(entries_, interned_with_name);
-    if (it == entries_.end()) {
+    auto const at = name_position(name);
+    if (at == by_name_.size() || name_of(entries_[by_name_[at]]) != name) {
         return std::nullopt;
     }
-    return symbol_id{static_cast<int>(it - entries_.begin())};
+    return symbol_id{by_name_[at]};
 }
 // bc4cbac8-befd-44db-a89b-6b6be78b1714 end
+
+template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
+          int MaxNameChars>
+constexpr auto
+symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
+             MaxNameChars>::name_position(std::string_view name) const -> int {
+    // Lengths are compared first because that is one integer comparison,
+    // and it settles most steps of the search without reading a character.
+    auto const length = static_cast<int>(name.size());
+    auto const orders_before_name = [this, name, length](int index) {
+        entry const &e = entries_[index];
+        return e.name_length != length ? e.name_length < length
+                                       : name_of(e) < name;
+    };
+    auto const at = std::ranges::partition_point(by_name_, orders_before_name);
+    return static_cast<int>(at - by_name_.begin());
+}
 
 template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
           int MaxNameChars>
@@ -384,7 +417,14 @@ constexpr auto symbol_table<ValueSlot, FunctionSlot, MacroSlot, MaxSymbols,
     e.special = interned && is_standard_special(name);
     chars_.append_range(name);
     entries_.push_back(std::move(e));
-    return symbol_id{entries_.size() - 1};
+    auto const id = entries_.size() - 1;
+    if (interned) {
+        auto const at = name_position(name_of(entries_[id]));
+        by_name_.push_back(id);
+        std::shift_right(by_name_.begin() + at, by_name_.end(), 1);
+        by_name_[at] = id;
+    }
+    return symbol_id{id};
 }
 
 template <class ValueSlot, class FunctionSlot, class MacroSlot, int MaxSymbols,
