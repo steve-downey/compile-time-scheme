@@ -61,7 +61,7 @@ Linking has not been tried at all.
 
 ## Evidence
 
-`g++-16 (GCC) 16.2.1 20261101` on `main` at `6368d37`, in the module of [BL-0018](BL-0018-compile-the-pipeline-once.md), which needs [BL-0017](BL-0017-lambdas-in-requires-clauses.md)'s change.
+`g++-16 (GCC) 16.2.1 20261101` on `main` at `6368d37`, in the module of [BL-0018](BL-0018-compile-the-pipeline-once.md), with the lambdas taken out of four `requires`-clauses in `kit/foundation`, as the tree has since done.
 
 **Resume needs nothing the machine lacks.**
 It was written against the existing interface, because `machine::store()` returns the heap by reference:
