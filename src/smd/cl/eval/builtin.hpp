@@ -162,87 +162,103 @@ enum class builtin_op : std::uint16_t {
     muffle_warning,       ///< `(muffle-warning [condition])`
     store_value,          ///< `(store-value value [condition])`
     use_value,            ///< `(use-value value [condition])`
-    cerror,            ///< `(cerror continue-format-control datum argument...)`
-    equal,             ///< `(equal a b)`; compares structure on the machine.
-    equalp,            ///< `(equalp a b)`; as EQUAL, more leniently.
-    first,             ///< `(first list)`; FIRST through TENTH are adjacent.
-    second,            ///< `(second list)`
-    third,             ///< `(third list)`
-    fourth,            ///< `(fourth list)`
-    fifth,             ///< `(fifth list)`
-    sixth,             ///< `(sixth list)`
-    seventh,           ///< `(seventh list)`
-    eighth,            ///< `(eighth list)`
-    ninth,             ///< `(ninth list)`
-    tenth,             ///< `(tenth list)`
-    rest,              ///< `(rest list)`
-    nth,               ///< `(nth n list)`
-    nthcdr,            ///< `(nthcdr n list)`
-    last,              ///< `(last list [n])`
-    list_star,         ///< `(list* object... list)`
-    copy_list,         ///< `(copy-list list)`
-    reverse,           ///< `(reverse list)`
-    nconc,             ///< `(nconc list...)`; joins the lists in place.
-    nreverse,          ///< `(nreverse list)`; reverses the cells in place.
-    rplaca,            ///< `(rplaca cons object)`
-    rplacd,            ///< `(rplacd cons object)`
-    subseq,            ///< `(subseq list start [end])`
-    copy_tree,         ///< `(copy-tree tree)`
-    acons,             ///< `(acons key datum alist)`
-    pairlis,           ///< `(pairlis keys data [alist])`
-    elt,               ///< `(elt sequence index)`
-    vector_,           ///< `(vector object...)`
-    vectorp,           ///< `(vectorp object)`; true of a string too.
-    simple_vector_p,   ///< `(simple-vector-p object)`
-    svref,             ///< `(svref simple-vector index)`
-    aref,              ///< `(aref vector index)`, of one index only.
-    make_array,        ///< `(make-array dimension &key ...)`, of one.
-    set_elt,           ///< `(%set-elt sequence index object)`: SETF of ELT.
-    set_svref,         ///< `(%set-svref vector index object)`: of SVREF.
-    set_aref,          ///< `(%set-aref vector index object)`: of AREF.
-    set_char,          ///< `(%set-char string index character)`: of CHAR.
-    prin1_to_string,   ///< `(prin1-to-string object)`
-    princ_to_string,   ///< `(princ-to-string object)`
-    write_to_string,   ///< `(write-to-string object &key escape base radix)`
-    format_,           ///< `(format nil control argument...)`
-    characterp,        ///< `(characterp object)`
-    stringp,           ///< `(stringp object)`
-    string,            ///< `(string designator)`; reads a symbol's name.
-    char_code,         ///< `(char-code character)`
-    code_char,         ///< `(code-char code)`
-    char_upcase,       ///< `(char-upcase character)`
-    char_downcase,     ///< `(char-downcase character)`
-    upper_case_p,      ///< `(upper-case-p character)`
-    lower_case_p,      ///< `(lower-case-p character)`
-    alpha_char_p,      ///< `(alpha-char-p character)`
-    alphanumericp,     ///< `(alphanumericp character)`
-    digit_char_p,      ///< `(digit-char-p character [radix])`
-    char_eq,           ///< `(char= character...)`; CHAR= to CHAR>= in order.
-    char_ne,           ///< `(char/= character...)`
-    char_lt,           ///< `(char< character...)`
-    char_gt,           ///< `(char> character...)`
-    char_le,           ///< `(char<= character...)`
-    char_ge,           ///< `(char>= character...)`
-    char_equal,        ///< `(char-equal character...)`, ignoring case.
-    char_not_equal,    ///< `(char-not-equal character...)`
-    char_lessp,        ///< `(char-lessp character...)`
-    char_greaterp,     ///< `(char-greaterp character...)`
-    char_not_greaterp, ///< `(char-not-greaterp character...)`
-    char_not_lessp,    ///< `(char-not-lessp character...)`
-    char_,             ///< `(char string index)`
-    schar,             ///< `(schar string index)`
-    copy_seq,          ///< `(copy-seq sequence)`
-    make_string,       ///< `(make-string size &key initial-element)`
-    string_eq,         ///< `(string= a b &key ...)`; STRING= to STRING>=.
-    string_ne,         ///< `(string/= a b &key ...)`
-    string_lt,         ///< `(string< a b &key ...)`
-    string_gt,         ///< `(string> a b &key ...)`
-    string_le,         ///< `(string<= a b &key ...)`
-    string_ge,         ///< `(string>= a b &key ...)`
-    string_equal,      ///< `(string-equal a b &key ...)`, ignoring case.
-    string_not_equal,  ///< `(string-not-equal a b &key ...)`
-    string_lessp,      ///< `(string-lessp a b &key ...)`
-    string_greaterp,   ///< `(string-greaterp a b &key ...)`
+    cerror,          ///< `(cerror continue-format-control datum argument...)`
+    equal,           ///< `(equal a b)`; compares structure on the machine.
+    equalp,          ///< `(equalp a b)`; as EQUAL, more leniently.
+    first,           ///< `(first list)`; FIRST through TENTH are adjacent.
+    second,          ///< `(second list)`
+    third,           ///< `(third list)`
+    fourth,          ///< `(fourth list)`
+    fifth,           ///< `(fifth list)`
+    sixth,           ///< `(sixth list)`
+    seventh,         ///< `(seventh list)`
+    eighth,          ///< `(eighth list)`
+    ninth,           ///< `(ninth list)`
+    tenth,           ///< `(tenth list)`
+    rest,            ///< `(rest list)`
+    nth,             ///< `(nth n list)`
+    nthcdr,          ///< `(nthcdr n list)`
+    last,            ///< `(last list [n])`
+    list_star,       ///< `(list* object... list)`
+    copy_list,       ///< `(copy-list list)`
+    reverse,         ///< `(reverse list)`
+    nconc,           ///< `(nconc list...)`; joins the lists in place.
+    nreverse,        ///< `(nreverse list)`; reverses the cells in place.
+    rplaca,          ///< `(rplaca cons object)`
+    rplacd,          ///< `(rplacd cons object)`
+    subseq,          ///< `(subseq list start [end])`
+    copy_tree,       ///< `(copy-tree tree)`
+    acons,           ///< `(acons key datum alist)`
+    pairlis,         ///< `(pairlis keys data [alist])`
+    elt,             ///< `(elt sequence index)`
+    vector_,         ///< `(vector object...)`
+    vectorp,         ///< `(vectorp object)`; true of a string too.
+    simple_vector_p, ///< `(simple-vector-p object)`
+    svref,           ///< `(svref simple-vector index)`
+    aref,            ///< `(aref vector index)`, of one index only.
+    make_array,      ///< `(make-array dimension &key ...)`, of one.
+    set_elt,         ///< `(%set-elt sequence index object)`: SETF of ELT.
+    set_svref,       ///< `(%set-svref vector index object)`: of SVREF.
+    set_aref,        ///< `(%set-aref vector index object)`: of AREF.
+    set_char,        ///< `(%set-char string index character)`: of CHAR.
+    prin1_to_string, ///< `(prin1-to-string object)`
+    princ_to_string, ///< `(princ-to-string object)`
+    write_to_string, ///< `(write-to-string object &key escape base radix)`
+    format_,         ///< `(format destination control argument...)`
+    make_string_output_stream, ///< `(make-string-output-stream)`
+    get_output_stream_string,  ///< `(get-output-stream-string stream)`
+    write_string, ///< `(write-string string &optional stream &key start end)`
+    write_line,   ///< `(write-line string &optional stream &key start end)`
+    write_char,   ///< `(write-char character &optional stream)`
+    terpri,       ///< `(terpri &optional stream)`
+    fresh_line,   ///< `(fresh-line &optional stream)`
+    prin1,        ///< `(prin1 object &optional stream)`
+    princ,        ///< `(princ object &optional stream)`
+    print,        ///< `(print object &optional stream)`
+    write_,       ///< `(write object &key stream escape base radix)`
+    streamp,      ///< `(streamp object)`
+    output_stream_p,     ///< `(output-stream-p stream)`
+    input_stream_p,      ///< `(input-stream-p stream)`
+    open_stream_p,       ///< `(open-stream-p stream)`
+    close,               ///< `(close stream &key abort)`
+    characterp,          ///< `(characterp object)`
+    stringp,             ///< `(stringp object)`
+    string,              ///< `(string designator)`; reads a symbol's name.
+    char_code,           ///< `(char-code character)`
+    code_char,           ///< `(code-char code)`
+    char_upcase,         ///< `(char-upcase character)`
+    char_downcase,       ///< `(char-downcase character)`
+    upper_case_p,        ///< `(upper-case-p character)`
+    lower_case_p,        ///< `(lower-case-p character)`
+    alpha_char_p,        ///< `(alpha-char-p character)`
+    alphanumericp,       ///< `(alphanumericp character)`
+    digit_char_p,        ///< `(digit-char-p character [radix])`
+    char_eq,             ///< `(char= character...)`; CHAR= to CHAR>= in order.
+    char_ne,             ///< `(char/= character...)`
+    char_lt,             ///< `(char< character...)`
+    char_gt,             ///< `(char> character...)`
+    char_le,             ///< `(char<= character...)`
+    char_ge,             ///< `(char>= character...)`
+    char_equal,          ///< `(char-equal character...)`, ignoring case.
+    char_not_equal,      ///< `(char-not-equal character...)`
+    char_lessp,          ///< `(char-lessp character...)`
+    char_greaterp,       ///< `(char-greaterp character...)`
+    char_not_greaterp,   ///< `(char-not-greaterp character...)`
+    char_not_lessp,      ///< `(char-not-lessp character...)`
+    char_,               ///< `(char string index)`
+    schar,               ///< `(schar string index)`
+    copy_seq,            ///< `(copy-seq sequence)`
+    make_string,         ///< `(make-string size &key initial-element)`
+    string_eq,           ///< `(string= a b &key ...)`; STRING= to STRING>=.
+    string_ne,           ///< `(string/= a b &key ...)`
+    string_lt,           ///< `(string< a b &key ...)`
+    string_gt,           ///< `(string> a b &key ...)`
+    string_le,           ///< `(string<= a b &key ...)`
+    string_ge,           ///< `(string>= a b &key ...)`
+    string_equal,        ///< `(string-equal a b &key ...)`, ignoring case.
+    string_not_equal,    ///< `(string-not-equal a b &key ...)`
+    string_lessp,        ///< `(string-lessp a b &key ...)`
+    string_greaterp,     ///< `(string-greaterp a b &key ...)`
     string_not_greaterp, ///< `(string-not-greaterp a b &key ...)`
     string_not_lessp,    ///< `(string-not-lessp a b &key ...)`
     string_upcase,       ///< `(string-upcase designator &key start end)`
@@ -595,9 +611,9 @@ constexpr builtin_entry::builtin_entry(std::string_view name, builtin_op op,
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 257> builtins = [] {
+inline constexpr std::array<builtin_entry, 273> builtins = [] {
     using enum builtin_family;
-    return std::array<builtin_entry, 257>{{
+    return std::array<builtin_entry, 273>{{
         {"APPEND", builtin_op::append, {0, -1}, {}},
         {"GENSYM", builtin_op::gensym, {0, 1}, {}},
         {"FUNCALL", builtin_op::funcall, {1, -1}, {}},
@@ -783,6 +799,28 @@ inline constexpr std::array<builtin_entry, 257> builtins = [] {
         {"PRINC-TO-STRING", builtin_op::princ_to_string, {1, 1}, {}},
         {"WRITE-TO-STRING", builtin_op::write_to_string, {1, -1}, {}},
         {"FORMAT", builtin_op::format_, {2, -1}, {}},
+        {"MAKE-STRING-OUTPUT-STREAM",
+         builtin_op::make_string_output_stream,
+         {0, 0},
+         {}},
+        {"GET-OUTPUT-STREAM-STRING",
+         builtin_op::get_output_stream_string,
+         {1, 1},
+         {}},
+        {"WRITE-STRING", builtin_op::write_string, {1, -1}, {}},
+        {"WRITE-LINE", builtin_op::write_line, {1, -1}, {}},
+        {"WRITE-CHAR", builtin_op::write_char, {1, 2}, {}},
+        {"TERPRI", builtin_op::terpri, {0, 1}, {}},
+        {"FRESH-LINE", builtin_op::fresh_line, {0, 1}, {}},
+        {"PRIN1", builtin_op::prin1, {1, 2}, {}},
+        {"PRINC", builtin_op::princ, {1, 2}, {}},
+        {"PRINT", builtin_op::print, {1, 2}, {}},
+        {"WRITE", builtin_op::write_, {1, -1}, {}},
+        {"STREAMP", builtin_op::streamp, {1, 1}, {}},
+        {"OUTPUT-STREAM-P", builtin_op::output_stream_p, {1, 1}, {}},
+        {"INPUT-STREAM-P", builtin_op::input_stream_p, {1, 1}, {}},
+        {"OPEN-STREAM-P", builtin_op::open_stream_p, {1, 1}, {}},
+        {"CLOSE", builtin_op::close, {1, -1}, {}},
         {"COPY-TREE", builtin_op::copy_tree, {1, 1}, {}},
         {"ACONS", builtin_op::acons, {3, 3}, {}},
         {"PAIRLIS", builtin_op::pairlis, {2, 3}, {}},
@@ -4040,11 +4078,13 @@ enum class object_type : unsigned char {
     sequence,
     function,
     atom,
-    restart
+    restart,
+    stream,
+    string_stream
 };
 
 /// Each @ref object_type and the standard symbol that names it.
-inline constexpr std::array<std::pair<std::string_view, object_type>, 17>
+inline constexpr std::array<std::pair<std::string_view, object_type>, 19>
     object_type_names{{{"LIST", object_type::list},
                        {"CONS", object_type::cons},
                        {"NULL", object_type::null},
@@ -4061,7 +4101,9 @@ inline constexpr std::array<std::pair<std::string_view, object_type>, 17>
                        {"SEQUENCE", object_type::sequence},
                        {"FUNCTION", object_type::function},
                        {"ATOM", object_type::atom},
-                       {"RESTART", object_type::restart}}};
+                       {"RESTART", object_type::restart},
+                       {"STREAM", object_type::stream},
+                       {"STRING-STREAM", object_type::string_stream}}};
 
 /// Returns true if @p v is a keyword: a symbol whose name the reader kept
 /// with its leading colon.
@@ -4077,6 +4119,7 @@ template <class Symbols>
 /// Every string and vector `cl` makes is simple, so the simple types hold
 /// of exactly what their general ones do; a string is a vector and an
 /// array, and a vector is a simple vector only if it is not a string.
+/// Every stream is a string output stream.
 template <class Symbols>
 [[nodiscard]] constexpr auto
 holds_object_type(value const &object, object_type type, standard_symbols known,
@@ -4116,6 +4159,9 @@ holds_object_type(value const &object, object_type type, standard_symbols known,
         return !detail::is_cons(object);
     case object_type::restart:
         return std::holds_alternative<value_restart>(object);
+    case object_type::stream:
+    case object_type::string_stream:
+        return std::holds_alternative<value_stream>(object);
     }
     return false;
 }
@@ -4163,10 +4209,10 @@ template <class Symbols>
     // The rest are named by their kind alone, in the order of @ref value's
     // alternatives; a condition and a symbol were answered above.
     constexpr std::array<std::string_view, std::variant_size_v<value>> names{
-        "FIXNUM",        "CHARACTER", "SYMBOL", "SIMPLE-STRING",
-        "CONS",          "FUNCTION",  "",       "RESTART",
-        "SIMPLE-VECTOR", "BIGNUM",    "RATIO",  "SINGLE-FLOAT",
-        "DOUBLE-FLOAT"};
+        "FIXNUM",        "CHARACTER",    "SYMBOL", "SIMPLE-STRING",
+        "CONS",          "FUNCTION",     "",       "RESTART",
+        "SIMPLE-VECTOR", "BIGNUM",       "RATIO",  "SINGLE-FLOAT",
+        "DOUBLE-FLOAT",  "STRING-STREAM"};
     return names[object.index()];
 }
 // 2a2be073-ab85-4dbd-b7dd-de4092adb429 end

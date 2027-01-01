@@ -1352,6 +1352,8 @@ constexpr auto objects_have_types() -> bool {
     value const character = value{smd::cl::eval::value_character{'a'}};
     value const car =
         value{smd::cl::eval::value_function{function_binding{builtin_op::car}}};
+    value const stream =
+        value{smd::cl::eval::value_stream{smd::cl::eval::as_cons(pair)}};
     return holds(none, "LIST") == true && holds(pair, "LIST") == true &&
            holds(v, "LIST") == false && holds(none, "CONS") == false &&
            holds(none, "NULL") == true && holds(keyword, "SYMBOL") == true &&
@@ -1374,9 +1376,16 @@ constexpr auto objects_have_types() -> bool {
            kind(number(1)) == "FIXNUM" && kind(character) == "CHARACTER" &&
            kind(text) == "SIMPLE-STRING" && kind(v) == "SIMPLE-VECTOR" &&
            kind(pair) == "CONS" && kind(car) == "FUNCTION" &&
+           holds(stream, "STREAM") == true &&
+           holds(stream, "STRING-STREAM") == true &&
+           holds(text, "STREAM") == false &&
+           holds(none, "STRING-STREAM") == false &&
+           holds(stream, "ATOM") == true &&
+           holds(stream, "SEQUENCE") == false &&
+           kind(stream) == "STRING-STREAM" &&
            std::ranges::all_of(
                std::array{none, yes, keyword, number(1), character, text, v,
-                          pair, car},
+                          pair, car, stream},
                [&](value const &object) {
                    return holds(object, kind(object)).value_or(true);
                }) &&
