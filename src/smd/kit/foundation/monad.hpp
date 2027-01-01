@@ -10,6 +10,7 @@
 #ifndef SRC_SMD_KIT_FOUNDATION_MONAD_HPP
 #define SRC_SMD_KIT_FOUNDATION_MONAD_HPP
 
+#include <smd/kit/foundation/constantly.hpp>
 #include <smd/kit/foundation/functor.hpp>
 #include <smd/kit/foundation/typeclass_base.hpp>
 
@@ -123,8 +124,7 @@ struct derive_monad : protected Impl {
         requires requires(Impl const &impl) {
             impl.join(std::forward<MM>(nested));
         } || requires(Impl const &impl) {
-            impl.bind(std::forward<MM>(nested),
-                      [](auto const & inner) { return inner; });
+            impl.bind(std::forward<MM>(nested), std::identity{});
         }
     {
         if constexpr (requires {
@@ -133,7 +133,7 @@ struct derive_monad : protected Impl {
             return impl_of(self).join(std::forward<MM>(nested));
         } else {
             return impl_of(self).bind(std::forward<MM>(nested),
-                                      [](auto const &inner) { return inner; });
+                                      std::identity{});
         }
     }
 
@@ -145,7 +145,7 @@ struct derive_monad : protected Impl {
     /// before the call. @c bind can skip work only when it is handed a
     /// function not to call.
     ///
-    /// @p second is captured by value rather than by reference: a deferred
+    /// @p second is held by value rather than by reference: a deferred
     /// instance could outlive this call, and DIV-0007 is what a captured
     /// reference costs when it does.
     ///
@@ -157,9 +157,7 @@ struct derive_monad : protected Impl {
             impl.then(std::forward<M>(first), std::forward<N>(second));
         } || requires(Impl const &impl) {
             impl.bind(std::forward<M>(first),
-                      [second = std::forward<N>(second)](auto const &) {
-                          return second;
-                      });
+                      constantly<std::decay_t<N>>{std::forward<N>(second)});
         }
     {
         if constexpr (requires {
@@ -171,10 +169,9 @@ struct derive_monad : protected Impl {
         } else {
             // One-way derivation, so it routes through self: a shadowing
             // bind on a wrapping map is still meant to be reached.
-            return self.bind(std::forward<M>(first),
-                             [second = std::forward<N>(second)](auto const &) {
-                                 return second;
-                             });
+            return self.bind(
+                std::forward<M>(first),
+                constantly<std::decay_t<N>>{std::forward<N>(second)});
         }
     }
 
