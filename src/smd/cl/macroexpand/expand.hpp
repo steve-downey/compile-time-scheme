@@ -100,6 +100,13 @@ template <class Tree, class Symbols>
                                              Symbols const &symbols)
     -> foundation::result<int>;
 
+/// Lowers FLET and LABELS onto LET and FUNCALL, after every macro has been
+/// expanded.
+template <class Tree, class Symbols>
+[[nodiscard]] constexpr auto local_functions(Tree const &source,
+                                             Symbols &symbols)
+    -> foundation::result<Tree>;
+
 template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
 [[nodiscard]] constexpr auto
 expand_hosts(reader::datum_tree<InputNodes, MaxList> const &source,
@@ -133,7 +140,12 @@ enum class host_macro {
     rotate,         ///< ROTATEF.
     shift,          ///< SHIFTF.
     push_new,       ///< PUSHNEW.
-    output_string   ///< WITH-OUTPUT-TO-STRING.
+    output_string,  ///< WITH-OUTPUT-TO-STRING.
+    times,          ///< DOTIMES.
+    each,           ///< DOLIST.
+    iterate,        ///< DO.
+    iterate_star,   ///< DO*.
+    forever         ///< LOOP, the simple form.
 };
 
 /// How a place on a list or a sequence stores an object.
@@ -197,7 +209,14 @@ enum class syntax {
     handler_case,
     restart_bind,
     restart_case,
-    with_simple_restart
+    with_simple_restart,
+    flet,
+    labels,
+    dotimes,
+    dolist,
+    do_,
+    do_star,
+    loop
 };
 
 enum class role {
@@ -210,10 +229,14 @@ enum class role {
     function_operand,
     clause,
     case_clause,
-    statement,     ///< An expression that must not become an atom: see
-                   ///< @ref guard_statement.
-    handler_clause ///< `(type lambda-list form...)` of HANDLER-CASE, or
-                   ///< `(name lambda-list option... form...)` of RESTART-CASE.
+    statement,      ///< An expression that must not become an atom: see
+                    ///< @ref guard_statement.
+    handler_clause, ///< `(type lambda-list form...)` of HANDLER-CASE, or
+                    ///< `(name lambda-list option... form...)` of RESTART-CASE.
+    iteration_spec, ///< `(variable form...)` of DOTIMES, DOLIST or DO.
+    iteration_list, ///< DO's list of variable specifications.
+    local_functions, ///< The definitions of FLET or LABELS.
+    local_function   ///< `(name lambda-list form...)` of FLET or LABELS.
 };
 
 template <class Tree>
@@ -297,6 +320,34 @@ struct builder {
     [[nodiscard]] constexpr auto with_simple_restart(children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto output_string(children const &values)
+        -> foundation::result<int>;
+
+    /// One variable of an iteration: its initial form and its step form,
+    /// each -1 when there is none.
+    struct loop_variable {
+        symbol::symbol_id name{};
+        int init = -1;
+        int step = -1;
+    };
+    using loop_variables =
+        foundation::static_vector<loop_variable, children{}.capacity()>;
+    [[nodiscard]] constexpr auto
+    iteration(bool sequential, loop_variables const &variables, int test,
+              children const &results, children const &body)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto steps(bool sequential,
+                                       loop_variables const &variables)
+        -> foundation::result<children>;
+    [[nodiscard]] constexpr auto jump(symbol::symbol_id tag)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto times(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto each(children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto iterate(bool sequential,
+                                         children const &values)
+        -> foundation::result<int>;
+    [[nodiscard]] constexpr auto forever(children const &values)
         -> foundation::result<int>;
     [[nodiscard]] constexpr auto setf(children const &values)
         -> foundation::result<int>;
@@ -439,7 +490,14 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
                                "HANDLER-CASE",
                                "RESTART-BIND",
                                "RESTART-CASE",
-                               "WITH-SIMPLE-RESTART"};
+                               "WITH-SIMPLE-RESTART",
+                               "FLET",
+                               "LABELS",
+                               "DOTIMES",
+                               "DOLIST",
+                               "DO",
+                               "DO*",
+                               "LOOP"};
     std::array<symbol::symbol_id, names.size()> ids{};
     std::ranges::transform(names, ids.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);
@@ -476,6 +534,20 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         }
         if (*parent == role::handler_clause) {
             return link.ordinal < 2 ? role::opaque : role::expression;
+        }
+        if (*parent == role::iteration_spec) {
+            return link.ordinal == 0 ? role::opaque : role::expression;
+        }
+        if (*parent == role::iteration_list) {
+            return within.is_leaf(index) ? role::opaque : role::iteration_spec;
+        }
+        if (*parent == role::local_functions) {
+            return role::local_function;
+        }
+        if (*parent == role::local_function) {
+            return link.ordinal == 0   ? role::opaque
+                   : link.ordinal == 1 ? role::lambda_list
+                                       : role::expression;
         }
         if (*parent == role::function_operand && !named(p, syntax::lambda)) {
             return role::opaque;
@@ -534,6 +606,24 @@ constexpr auto smd::cl::macroexpand::detail::roles(Tree const &tree,
         }
         if (named(p, syntax::tagbody)) {
             return within.is_leaf(index) ? role::opaque : role::statement;
+        }
+        if (named(p, syntax::flet) || named(p, syntax::labels)) {
+            return link.ordinal == 1 ? role::local_functions : role::expression;
+        }
+        // An iteration's body is an implicit TAGBODY: an atom is a tag.
+        auto const body = [&] {
+            return within.is_leaf(index) ? role::opaque : role::statement;
+        };
+        if (named(p, syntax::dotimes) || named(p, syntax::dolist)) {
+            return link.ordinal == 1 ? role::iteration_spec : body();
+        }
+        if (named(p, syntax::do_) || named(p, syntax::do_star)) {
+            return link.ordinal == 1   ? role::iteration_list
+                   : link.ordinal == 2 ? role::clause
+                                       : body();
+        }
+        if (named(p, syntax::loop)) {
+            return body();
         }
         if (named(p, syntax::cond)) {
             return role::clause;
@@ -692,6 +782,18 @@ constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::rewrite(
     }
     if (op == host_macro::output_string) {
         return output_string(values);
+    }
+    if (op == host_macro::times) {
+        return times(values);
+    }
+    if (op == host_macro::each) {
+        return each(values);
+    }
+    if (op == host_macro::iterate || op == host_macro::iterate_star) {
+        return iterate(op == host_macro::iterate_star, values);
+    }
+    if (op == host_macro::forever) {
+        return forever(values);
     }
     if (op == host_macro::places) {
         return setf(values);
@@ -1979,6 +2081,438 @@ smd::cl::macroexpand::detail::builder<Tree, Symbols>::output_string(
 }
 // c209d45d-c0db-4323-a33c-7841ea728d4f end
 
+// e266b68f-7c4b-4e19-b0db-0c0c55165237
+/// The loop DO, DO*, DOTIMES and DOLIST share:
+/// `(block nil
+///    (let (binding...) declaration...
+///      (tagbody top (if test (go end)) statement... step (go top) end)
+///      result...))`,
+/// with LET* for a sequential iteration, and the result forms in a PROGN.
+/// A variable with no initial form starts as `nil`. The tags are
+/// uninterned, so no tag in the body can name them, and the body's own
+/// atoms are its tags, as in any TAGBODY.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::iteration(
+    bool sequential, loop_variables const &variables, int test,
+    children const &results, children const &body) -> foundation::result<int> {
+    if (body.size() + 5 > body.capacity()) {
+        return foundation::parse_error{{}, "macro expansion list too wide"};
+    }
+    auto const declare = symbols.find("DECLARE");
+    auto const split = std::ranges::find_if_not(body, [&](int form) {
+        return declare && head_id(out, form) == *declare;
+    });
+    auto const bindings = foundation::fold_left_short(
+        variables, children{},
+        [&](children done,
+            loop_variable const &variable) -> foundation::result<children> {
+            auto const init = variable.init >= 0
+                                  ? foundation::result<int>{variable.init}
+                                  : named("NIL");
+            return foundation::and_then(init, [&](int value) {
+                return foundation::fmap(
+                    [&](int bound) {
+                        done.push_back(bound);
+                        return done;
+                    },
+                    binding(variable.name, value));
+            });
+        });
+    auto const ending = results.empty() ? named("NIL")
+                        : results.size() == 1
+                            ? foundation::result<int>{results[0]}
+                            : form("PROGN", results);
+    auto const loop = foundation::and_then(fresh("TOP"), [&](symbol::symbol_id
+                                                                 top) {
+        return foundation::and_then(fresh("END"), [&](symbol::symbol_id end) {
+            auto const exit = foundation::and_then(jump(end), [&](int leave) {
+                return form("IF", pack({test, leave}));
+            });
+            return foundation::and_then(exit, [&](int first) {
+                return foundation::and_then(
+                    steps(sequential, variables), [&](children const &stepped) {
+                        return foundation::and_then(jump(top), [&](int again) {
+                            return foundation::and_then(
+                                symbol_node(top), [&](int start) {
+                                    return foundation::and_then(
+                                        symbol_node(end), [&](int finish) {
+                                            children statements =
+                                                pack({start, first});
+                                            statements.append_range(
+                                                std::ranges::subrange(
+                                                    split, body.end()));
+                                            statements.append_range(stepped);
+                                            statements.push_back(again);
+                                            statements.push_back(finish);
+                                            return form("TAGBODY",
+                                                        std::move(statements));
+                                        });
+                                });
+                        });
+                    });
+            });
+        });
+    });
+    auto const scope =
+        foundation::and_then(bindings, [&](children const &bound) {
+            return foundation::and_then(
+                branch(reader::datum_branch::list, bound), [&](int list) {
+                    return foundation::and_then(loop, [&](int tagged) {
+                        return foundation::and_then(ending, [&](int answer) {
+                            children forms = pack({list});
+                            forms.append_range(
+                                std::ranges::subrange(body.begin(), split));
+                            forms.push_back(tagged);
+                            forms.push_back(answer);
+                            return form(sequential ? "LET*" : "LET",
+                                        std::move(forms));
+                        });
+                    });
+                });
+        });
+    return foundation::and_then(scope, [&](int bound) {
+        return foundation::and_then(named("NIL"), [&](int nil) {
+            return form("BLOCK", pack({nil, bound}));
+        });
+    });
+}
+
+/// `(go tag)`.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::jump(
+    symbol::symbol_id tag) -> foundation::result<int> {
+    return foundation::and_then(
+        symbol_node(tag), [&](int name) { return form("GO", pack({name})); });
+}
+
+/// The forms that step @p variables: a SETQ of each variable with a step
+/// form, in order, for a sequential iteration; for a parallel one with
+/// more than one, a LET that evaluates every step form first, then SETQs
+/// of the variables from it.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::steps(
+    bool sequential, loop_variables const &variables)
+    -> foundation::result<children> {
+    loop_variables stepped;
+    stepped.append_range(
+        variables |
+        std::views::filter([](loop_variable const &v) { return v.step >= 0; }));
+    auto const assign = [&](children done, symbol::symbol_id name,
+                            int value) -> foundation::result<children> {
+        return foundation::and_then(symbol_node(name), [&](int variable) {
+            return foundation::fmap(
+                [&](int set) {
+                    done.push_back(set);
+                    return done;
+                },
+                form("SETQ", pack({variable, value})));
+        });
+    };
+    if (sequential || stepped.size() < 2) {
+        return foundation::fold_left_short(
+            stepped, children{},
+            [&](children done, loop_variable const &variable) {
+                return assign(std::move(done), variable.name, variable.step);
+            });
+    }
+    struct held {
+        children bindings{};
+        names_list names{};
+    };
+    auto const temporaries = foundation::fold_left_short(
+        stepped, held{},
+        [&](held done,
+            loop_variable const &variable) -> foundation::result<held> {
+            return foundation::and_then(
+                fresh("STEP"), [&](symbol::symbol_id temporary) {
+                    return foundation::fmap(
+                        [&](int bound) {
+                            done.bindings.push_back(bound);
+                            done.names.push_back(temporary);
+                            return done;
+                        },
+                        binding(temporary, variable.step));
+                });
+        });
+    return foundation::and_then(temporaries, [&](held const &made) {
+        auto const assignments = foundation::fold_left_short(
+            std::views::zip(stepped, made.names), children{},
+            [&](children done, auto const &pair) {
+                auto const &[variable, temporary] = pair;
+                return foundation::and_then(
+                    symbol_node(temporary), [&](int value) {
+                        return assign(std::move(done), variable.name, value);
+                    });
+            });
+        return foundation::and_then(assignments, [&](children const &sets) {
+            return foundation::and_then(
+                branch(reader::datum_branch::list, made.bindings),
+                [&](int list) {
+                    children forms = pack({list});
+                    forms.append_range(sets);
+                    return foundation::fmap([](int let) { return pack({let}); },
+                                            form("LET", std::move(forms)));
+                });
+        });
+    });
+}
+
+/// `(dotimes (variable count [result]) form...)` evaluates count once,
+/// then runs the forms with the variable bound to 0, 1, and so on below
+/// it. The variable is bound once and stepped, as SBCL does, so a closure
+/// over it sees its last value; after the last pass it is the number of
+/// passes, which the result form sees (CLHS DOTIMES).
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::times(
+    children const &values) -> foundation::result<int> {
+    if (values.size() < 2 || !nonempty_list(out, values[1]) ||
+        out.branch(values[1]).children.size() < 2 ||
+        out.branch(values[1]).children.size() > 3 ||
+        !symbol_at(out, out.branch(values[1]).children[0]).valid()) {
+        return foundation::parse_error{
+            {}, "dotimes takes (variable count [result]) and forms"};
+    }
+    auto const &spec = out.branch(values[1]).children;
+    symbol::symbol_id const variable = symbol_at(out, spec[0]);
+    children body;
+    body.append_range(values | std::views::drop(2));
+    children results;
+    results.append_range(spec | std::views::drop(2));
+    auto const use = [&] { return symbol_node(variable); };
+    return foundation::and_then(fresh("COUNT"), [&](symbol::symbol_id count) {
+        auto const zero = leaf(reader::datum_atom{reader::datum_fixnum{0}});
+        auto const step = foundation::and_then(
+            use(), [&](int name) { return form("1+", pack({name})); });
+        auto const test = foundation::and_then(use(), [&](int name) {
+            return foundation::and_then(symbol_node(count), [&](int limit) {
+                return form(">=", pack({name, limit}));
+            });
+        });
+        return foundation::and_then(zero, [&](int start) {
+            return foundation::and_then(step, [&](int next) {
+                return foundation::and_then(test, [&](int done) {
+                    loop_variables variables;
+                    variables.push_back({count, spec[1], -1});
+                    variables.push_back({variable, start, next});
+                    return iteration(false, variables, done, results, body);
+                });
+            });
+        });
+    });
+}
+
+/// `(dolist (variable list [result]) form...)` evaluates list once, then
+/// runs the forms with the variable bound to each element in turn, and
+/// to `nil` when the result form is evaluated (CLHS DOLIST):
+/// `(block nil
+///    (let ((#:tail list))
+///      (tagbody top (if (null #:tail) (go end))
+///        (let ((variable (car #:tail))) declaration... (tagbody form...))
+///        (setq #:tail (cdr #:tail)) (go top) end)
+///      (let ((variable nil)) result)))`.
+/// Each pass binds the variable afresh, as SBCL does, so a closure made
+/// in one pass keeps that pass's element. CLHS leaves this open.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::each(
+    children const &values) -> foundation::result<int> {
+    if (values.size() < 2 || !nonempty_list(out, values[1]) ||
+        out.branch(values[1]).children.size() < 2 ||
+        out.branch(values[1]).children.size() > 3 ||
+        !symbol_at(out, out.branch(values[1]).children[0]).valid()) {
+        return foundation::parse_error{
+            {}, "dolist takes (variable list [result]) and forms"};
+    }
+    auto const &spec = out.branch(values[1]).children;
+    symbol::symbol_id const variable = symbol_at(out, spec[0]);
+    auto const body = values | std::views::drop(2);
+    auto const declare = symbols.find("DECLARE");
+    auto const split = std::ranges::find_if_not(body, [&](int form) {
+        return declare && head_id(out, form) == *declare;
+    });
+    auto const bound = [&](int value, children forms) {
+        return foundation::and_then(binding(variable, value), [&](int one) {
+            return foundation::and_then(
+                branch(reader::datum_branch::list, pack({one})), [&](int list) {
+                    children all = pack({list});
+                    all.append_range(forms);
+                    return form("LET", std::move(all));
+                });
+        });
+    };
+    return foundation::and_then(fresh("TAIL"), [&](symbol::symbol_id tail) {
+        auto const of = [&](std::string_view name) {
+            return foundation::and_then(symbol_node(tail), [&](int list) {
+                return form(name, pack({list}));
+            });
+        };
+        auto const pass = foundation::and_then(of("CAR"), [&](int first) {
+            children statements;
+            statements.append_range(std::ranges::subrange(split, body.end()));
+            return foundation::and_then(
+                form("TAGBODY", std::move(statements)), [&](int tagged) {
+                    children forms;
+                    forms.append_range(
+                        std::ranges::subrange(body.begin(), split));
+                    forms.push_back(tagged);
+                    return bound(first, std::move(forms));
+                });
+        });
+        auto const advance = foundation::and_then(of("CDR"), [&](int rest) {
+            return foundation::and_then(symbol_node(tail), [&](int name) {
+                return form("SETQ", pack({name, rest}));
+            });
+        });
+        auto const ending =
+            spec.size() < 3
+                ? named("NIL")
+                : foundation::and_then(
+                      named("NIL"),
+                      [&](int nil) { return bound(nil, pack({spec[2]})); });
+        auto const loop =
+            foundation::and_then(fresh("TOP"), [&](symbol::symbol_id top) {
+                return foundation::and_then(fresh("END"), [&](symbol::symbol_id
+                                                                  end) {
+                    auto const exit =
+                        foundation::and_then(of("NULL"), [&](int test) {
+                            return foundation::and_then(
+                                jump(end), [&](int leave) {
+                                    return form("IF", pack({test, leave}));
+                                });
+                        });
+                    return foundation::and_then(exit, [&](int first) {
+                        return foundation::and_then(pass, [&](int once) {
+                            return foundation::and_then(advance, [&](int next) {
+                                return foundation::and_then(
+                                    jump(top), [&](int again) {
+                                        return foundation::and_then(
+                                            symbol_node(top), [&](int start) {
+                                                return foundation::and_then(
+                                                    symbol_node(end),
+                                                    [&](int finish) {
+                                                        return form(
+                                                            "TAGBODY",
+                                                            pack({start, first,
+                                                                  once, next,
+                                                                  again,
+                                                                  finish}));
+                                                    });
+                                            });
+                                    });
+                            });
+                        });
+                    });
+                });
+            });
+        auto const scope =
+            foundation::and_then(binding(tail, spec[1]), [&](int held) {
+                return foundation::and_then(
+                    branch(reader::datum_branch::list, pack({held})),
+                    [&](int list) {
+                        return foundation::and_then(loop, [&](int tagged) {
+                            return foundation::and_then(
+                                ending, [&](int answer) {
+                                    return form("LET",
+                                                pack({list, tagged, answer}));
+                                });
+                        });
+                    });
+            });
+        return foundation::and_then(scope, [&](int inner) {
+            return foundation::and_then(named("NIL"), [&](int nil) {
+                return form("BLOCK", pack({nil, inner}));
+            });
+        });
+    });
+}
+
+/// `(do ((variable [init [step]])...) (test result...) form...)`, and DO*,
+/// whose variables are bound and stepped in sequence rather than in
+/// parallel (CLHS DO).
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::iterate(
+    bool sequential, children const &values) -> foundation::result<int> {
+    foundation::parse_error const malformed{
+        {},
+        sequential ? "do* takes variable specifications, an end clause "
+                     "and forms"
+                   : "do takes variable specifications, an end clause "
+                     "and forms"};
+    if (values.size() < 3 || !nonempty_list(out, values[2])) {
+        return malformed;
+    }
+    auto const nil = symbols.find("NIL");
+    bool const none =
+        out.is_leaf(values[1]) && nil && symbol_at(out, values[1]) == *nil;
+    if (!none && (out.is_leaf(values[1]) ||
+                  out.branch(values[1]).tag != reader::datum_branch::list)) {
+        return malformed;
+    }
+    children specs;
+    if (!none) {
+        specs.append_range(out.branch(values[1]).children);
+    }
+    auto const variables = foundation::fold_left_short(
+        specs, loop_variables{},
+        [&](loop_variables done,
+            int spec) -> foundation::result<loop_variables> {
+            if (symbol_at(out, spec).valid()) {
+                done.push_back({symbol_at(out, spec), -1, -1});
+                return done;
+            }
+            if (!nonempty_list(out, spec) ||
+                out.branch(spec).children.size() > 3 ||
+                !symbol_at(out, out.branch(spec).children[0]).valid()) {
+                return malformed;
+            }
+            auto const &parts = out.branch(spec).children;
+            done.push_back({symbol_at(out, parts[0]),
+                            parts.size() > 1 ? parts[1] : -1,
+                            parts.size() > 2 ? parts[2] : -1});
+            return done;
+        });
+    auto const &clause = out.branch(values[2]).children;
+    children results;
+    results.append_range(clause | std::views::drop(1));
+    children body;
+    body.append_range(values | std::views::drop(3));
+    return foundation::and_then(variables, [&](loop_variables const &bound) {
+        return iteration(sequential, bound, clause[0], results, body);
+    });
+}
+
+/// `(loop form...)`, the simple LOOP, runs the forms again and again until
+/// something transfers control out; RETURN leaves its implicit NIL block.
+/// An atom among the forms makes it the extended LOOP, which is diagnosed.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::builder<Tree, Symbols>::forever(
+    children const &values) -> foundation::result<int> {
+    if (std::ranges::any_of(values | std::views::drop(1),
+                            [&](int form) { return out.is_leaf(form); })) {
+        return foundation::parse_error{
+            {}, "loop: the extended LOOP is not implemented"};
+    }
+    if (values.size() + 2 > values.capacity()) {
+        return foundation::parse_error{{}, "macro expansion list too wide"};
+    }
+    auto const body =
+        foundation::and_then(fresh("TOP"), [&](symbol::symbol_id top) {
+            return foundation::and_then(symbol_node(top), [&](int start) {
+                return foundation::and_then(jump(top), [&](int again) {
+                    children statements = pack({start});
+                    statements.append_range(values | std::views::drop(1));
+                    statements.push_back(again);
+                    return form("TAGBODY", std::move(statements));
+                });
+            });
+        });
+    return foundation::and_then(body, [&](int tagged) {
+        return foundation::and_then(named("NIL"), [&](int nil) {
+            return form("BLOCK", pack({nil, tagged}));
+        });
+    });
+}
+// e266b68f-7c4b-4e19-b0db-0c0c55165237 end
+
 // 7c8067c3-ba7d-452e-97b7-ce4b7eea7d8a
 /// `(setf place object...)` stores each object in its place in turn, and
 /// returns the last object, or `nil` with none (CLHS SETF).
@@ -2543,7 +3077,12 @@ constexpr auto smd::cl::macroexpand::detail::expand_hosts(
                                "ROTATEF",
                                "SHIFTF",
                                "PUSHNEW",
-                               "WITH-OUTPUT-TO-STRING"};
+                               "WITH-OUTPUT-TO-STRING",
+                               "DOTIMES",
+                               "DOLIST",
+                               "DO",
+                               "DO*",
+                               "LOOP"};
     std::array<symbol::symbol_id, names.size()> hosts{};
     std::ranges::transform(names, hosts.begin(), [&](std::string_view name) {
         auto const found = symbols.find(name);
@@ -2694,6 +3233,300 @@ constexpr auto smd::cl::macroexpand::detail::next_macro_call(
 }
 // 6a27d4f1-b760-48ad-baf7-a0c5afdec6f4 end
 
+// dcaebf5e-7e99-45f2-a233-f96fed3d666b
+/// FLET and LABELS become LET: each local function is an uninterned
+/// variable holding its closure, a call to it is a FUNCALL of the
+/// variable, and `#'name` is the variable.
+///
+/// `(flet ((f lambda-list form...)...) body...)` becomes
+/// `(let ((#:f (lambda lambda-list (block f form...)))...) body...)`, so the
+/// closures are made where FLET is and see the enclosing functions.
+/// LABELS binds every variable to `nil` first, then assigns each closure,
+/// so each sees them all: `(let ((#:f nil)...) (setq #:f (lambda ...))...
+/// body...)`. Declarations at the head of a body stay at its head.
+///
+/// This runs after every macro has been expanded, so a call a macro wrote
+/// into the body is a call like any other. Which definition a name means is
+/// lexical: the innermost FLET or LABELS that binds it, where an FLET's own
+/// definitions are outside its scope and a LABELS's are inside.
+template <class Tree, class Symbols>
+constexpr auto smd::cl::macroexpand::detail::local_functions(Tree const &source,
+                                                             Symbols &symbols)
+    -> foundation::result<Tree> {
+    using children = typename Tree::child_list;
+    auto const flet = symbols.find("FLET");
+    auto const labels = symbols.find("LABELS");
+    if (!flet && !labels) {
+        return source;
+    }
+    auto const plans = roles(source, symbols);
+    auto const binder = [&](int index) {
+        if (index < 0 || (plans[index] != role::expression &&
+                          plans[index] != role::statement)) {
+            return false;
+        }
+        auto const head = head_id(source, index);
+        return head.valid() &&
+               ((flet && head == *flet) || (labels && head == *labels));
+    };
+    auto const nodes = std::views::iota(0, source.size());
+    if (std::ranges::none_of(nodes, binder)) {
+        return source;
+    }
+    auto const nil = symbols.find("NIL");
+    // The definitions of a binder: the elements of its second form.
+    auto const definitions = [&](int index) -> typename Tree::child_list {
+        auto const &parts = source.branch(index).children;
+        if (parts.size() < 2 || source.is_leaf(parts[1])) {
+            return {};
+        }
+        return source.branch(parts[1]).children;
+    };
+    auto const malformed = [&](int index) {
+        auto const &parts = source.branch(index).children;
+        if (parts.size() < 2) {
+            return true;
+        }
+        if (source.is_leaf(parts[1])) {
+            return !nil || symbol_at(source, parts[1]) != *nil;
+        }
+        return source.branch(parts[1]).tag != reader::datum_branch::list ||
+               std::ranges::any_of(definitions(index), [&](int definition) {
+                   return !nonempty_list(source, definition) ||
+                          source.branch(definition).children.size() < 2 ||
+                          !symbol_at(source,
+                                     source.branch(definition).children[0])
+                               .valid();
+               });
+    };
+    if (std::ranges::any_of(nodes, [&](int index) {
+            return binder(index) && malformed(index);
+        })) {
+        return foundation::parse_error{
+            {},
+            "flet and labels take (name lambda-list form...) "
+            "definitions and forms"};
+    }
+    builder<Tree, Symbols> ctx{{}, symbols, 0};
+    // The variable of each definition, at the definition's index.
+    auto const variables = foundation::fold_left_short(
+        nodes,
+        foundation::static_vector<symbol::symbol_id, Tree{}.capacity()>{},
+        [&](auto done, int index) -> foundation::result<decltype(done)> {
+            bool const defined =
+                plans[index] == role::local_function &&
+                binder(source.link(source.link(index).parent).parent);
+            if (!defined) {
+                done.push_back({});
+                return done;
+            }
+            auto const name =
+                symbol_at(source, source.branch(index).children[0]);
+            return foundation::fmap(
+                [&](symbol::symbol_id made) {
+                    done.push_back(made);
+                    return done;
+                },
+                ctx.fresh(symbols.name(name)));
+        });
+    if (!variables.has_value()) {
+        return variables.error();
+    }
+    auto const &local = variables.value();
+    // Inherited: the innermost binder whose definitions a node can call.
+    auto const scope = foundation::scan_down<int>(
+        source, [&](Tree const &within, int index, int const *parent) {
+            if (index == within.root() || !parent) {
+                return -1;
+            }
+            auto const link = within.link(index);
+            if (!binder(link.parent)) {
+                return *parent;
+            }
+            bool const outside = flet &&
+                                 head_id(within, link.parent) == *flet &&
+                                 link.ordinal == 1;
+            return outside ? *parent : link.parent;
+        });
+    // The variable @p name means at @p index, or the invalid id.
+    auto const resolve = [&](symbol::symbol_id name, int index) {
+        struct search {
+            int at;
+            symbol::symbol_id found{};
+        };
+        search state{scope[index]};
+        static_cast<void>(
+            foundation::trampoline(state, source.size() + 1, [&](search &s) {
+                if (s.at < 0) {
+                    return foundation::step_status::done;
+                }
+                auto const defined = definitions(s.at);
+                auto const hit =
+                    std::ranges::find_if(defined, [&](int definition) {
+                        return symbol_at(
+                                   source,
+                                   source.branch(definition).children[0]) ==
+                               name;
+                    });
+                if (hit != defined.end()) {
+                    s.found = local[*hit];
+                    return foundation::step_status::done;
+                }
+                s.at = scope[s.at];
+                return foundation::step_status::running;
+            }));
+        return state.found;
+    };
+    auto const function = symbols.find("FUNCTION");
+    auto const declare = symbols.find("DECLARE");
+    auto const declares = [&](int form) {
+        return declare && head_id(ctx.out, form) == *declare;
+    };
+    // `(lambda lambda-list declaration... (block name form...))` of the
+    // emitted definition @p made.
+    auto const closure = [&](int made) -> foundation::result<int> {
+        auto const &parts = ctx.out.branch(made).children;
+        auto const forms = parts | std::views::drop(2);
+        auto const split = std::ranges::find_if_not(forms, declares);
+        children block = ctx.pack({parts[0]});
+        block.append_range(std::ranges::subrange(split, forms.end()));
+        return foundation::and_then(
+            ctx.form("BLOCK", std::move(block)), [&](int named) {
+                children lambda = ctx.pack({parts[1]});
+                lambda.append_range(
+                    std::ranges::subrange(forms.begin(), split));
+                lambda.push_back(named);
+                return ctx.form("LAMBDA", std::move(lambda));
+            });
+    };
+    // The LET that FLET or LABELS at @p index becomes, from its emitted
+    // children @p made.
+    auto const lower = [&](int index,
+                           children const &made) -> foundation::result<int> {
+        bool const recursive = labels && head_id(source, index) == *labels;
+        auto const defined = definitions(index);
+        children emitted;
+        if (!ctx.out.is_leaf(made[1])) {
+            emitted.append_range(ctx.out.branch(made[1]).children);
+        }
+        struct parts {
+            children bindings{};
+            children assignments{};
+        };
+        auto const built = foundation::fold_left_short(
+            std::views::zip(defined, emitted), parts{},
+            [&](parts done, auto const &pair) -> foundation::result<parts> {
+                auto const &[definition, emitted_definition] = pair;
+                symbol::symbol_id const variable = local[definition];
+                auto const made_closure = closure(emitted_definition);
+                if (!recursive) {
+                    return foundation::and_then(
+                        made_closure, [&](int made_one) {
+                            return foundation::fmap(
+                                [&](int bound) {
+                                    done.bindings.push_back(bound);
+                                    return done;
+                                },
+                                ctx.binding(variable, made_one));
+                        });
+                }
+                return foundation::and_then(made_closure, [&](int made_one) {
+                    return foundation::and_then(
+                        ctx.symbol_node(variable), [&](int target) {
+                            return foundation::and_then(
+                                ctx.form("SETQ", ctx.pack({target, made_one})),
+                                [&](int set) {
+                                    done.assignments.push_back(set);
+                                    return foundation::and_then(
+                                        ctx.named("NIL"), [&](int empty) {
+                                            return foundation::fmap(
+                                                [&](int bound) {
+                                                    done.bindings.push_back(
+                                                        bound);
+                                                    return done;
+                                                },
+                                                ctx.binding(variable, empty));
+                                        });
+                                });
+                        });
+                });
+            });
+        return foundation::and_then(built, [&](parts const &all) {
+            auto const body = made | std::views::drop(2);
+            auto const split = std::ranges::find_if_not(body, declares);
+            if (body.size() + all.assignments.size() + 1 >
+                children{}.capacity()) {
+                return foundation::result<int>{foundation::parse_error{
+                    {}, "macro expansion list too wide"}};
+            }
+            return foundation::and_then(
+                ctx.branch(reader::datum_branch::list, all.bindings),
+                [&](int list) {
+                    children forms = ctx.pack({list});
+                    forms.append_range(
+                        std::ranges::subrange(body.begin(), split));
+                    forms.append_range(all.assignments);
+                    forms.append_range(
+                        std::ranges::subrange(split, body.end()));
+                    return ctx.form("LET", std::move(forms));
+                });
+        });
+    };
+    // Paramorphism: a call's head, FUNCTION's operand and a binder's
+    // definitions are syntax, read from the source node.
+    auto const emitted = foundation::para_short<int>(
+        source,
+        [&](Tree const &within, int index,
+            auto const &layer) -> foundation::result<int> {
+            if (auto const *leaf = std::get_if<reader::datum_atom>(&layer)) {
+                return ctx.leaf(*leaf);
+            }
+            auto const &branch = std::get<typename Tree::branch_type>(layer);
+            if (binder(index)) {
+                return lower(index, branch.children);
+            }
+            bool const executable = plans[index] == role::expression ||
+                                    plans[index] == role::statement;
+            auto const &written = within.branch(index).children;
+            // `#'name` and `(function name)`.
+            bool const quoted_function =
+                (branch.tag == reader::datum_branch::function &&
+                 written.size() == 1) ||
+                (function && head_id(within, index) == *function &&
+                 written.size() == 2);
+            if (executable && quoted_function) {
+                auto const name =
+                    symbol_at(within, written[written.size() - 1]);
+                auto const variable =
+                    name.valid() ? resolve(name, index) : symbol::symbol_id{};
+                if (variable.valid()) {
+                    return ctx.symbol_node(variable);
+                }
+            }
+            auto const head = head_id(within, index);
+            auto const variable = executable && head.valid()
+                                      ? resolve(head, index)
+                                      : symbol::symbol_id{};
+            if (variable.valid()) {
+                return foundation::and_then(
+                    ctx.symbol_node(variable), [&](int callee) {
+                        children call = ctx.pack({callee});
+                        call.append_range(branch.children |
+                                          std::views::drop(1));
+                        return ctx.form("FUNCALL", std::move(call));
+                    });
+            }
+            return ctx.branch(branch.tag, branch.children);
+        });
+    return foundation::fmap(
+        [&](int root) {
+            ctx.out.set_root(root);
+            return source_order(ctx.out);
+        },
+        emitted);
+}
+// dcaebf5e-7e99-45f2-a233-f96fed3d666b end
+
 template <int OutputNodes, int InputNodes, int MaxList, class SymbolTable>
 constexpr auto smd::cl::macroexpand::normalize(
     reader::datum_tree<InputNodes, MaxList> const &source, SymbolTable &symbols,
@@ -2814,8 +3647,12 @@ constexpr auto smd::cl::macroexpand::expand_with(
     if (!finished.has_value())
         return foundation::parse_error{
             {}, "macro expansion rewrite limit exceeded"};
-    return detail::expand_hosts<0>(current.form, symbols,
-                                   {.rewrites = current.remaining});
+    return foundation::and_then(
+        detail::expand_hosts<0>(current.form, symbols,
+                                {.rewrites = current.remaining}),
+        [&](tree const &expanded) {
+            return detail::local_functions(expanded, symbols);
+        });
 }
 // 68d06a55-5bb9-40ad-b5ee-f284dc150c2f end
 

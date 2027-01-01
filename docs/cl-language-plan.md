@@ -318,7 +318,8 @@ A printer of values followed, outside the lanes above: PRIN1-TO-STRING, PRINC-TO
 The float functions that DIV-0048 listed as absent followed: FFLOOR and its relatives, SQRT, EXP, LOG, the trigonometric and hyperbolic functions, DECODE-FLOAT and its relatives, the float constants, and COERCE to the number types.
 The sequence library came back for MAP, MAP-INTO, COERCE between sequence types, EQUALP, and TYPEP and TYPE-OF of the sequence types.
 Streams start with string output streams: WITH-OUTPUT-TO-STRING, the printing functions and FORMAT write to a string stream, and `*standard-output*` is one (DIV-0051).
-Iteration and local functions come next, briefed in `step-brief-language.md`: DOTIMES, DOLIST, DO, simple LOOP, FLET and LABELS, which `cl` does not have yet.
+Iteration and local functions followed: DOTIMES, DOLIST, DO, DO*, the simple LOOP, FLET and LABELS, all rewrites in the expander (DIV-0052).
+MACROLET, SYMBOL-MACROLET, and local functions shadowing macros come next, briefed in `step-brief-language.md`.
 The others are written when the lane before them merges, from the representation it leaves.
 
 ## 5. Conformance and verification

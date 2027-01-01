@@ -1506,6 +1506,55 @@ The sixteen new names bring the builtins to 273 names and 2,233 characters, whic
 In a Debug build the twenty stream slices peak at 2.13 to 4.50 GB each, against 4.26 GB for the largest slice of MAP, COERCE and EQUALP.
 The largest compiles grow a little: =driver_keyword_lists= from 6.03 to 6.14 GB, =machine.test= from 4.57 to 4.72 GB, and =builtin.test= from 1.45 to 1.56 GB.
 
+** Iteration and local functions
+:PROPERTIES:
+:CUSTOM_ID: d65b8dbb-0d5d-4337-920e-5df329cc0342
+:END:
+
+=cl= had BLOCK, RETURN-FROM, TAGBODY and GO, but none of the macros CLHS builds from them, and no way to name a local function (DIV-0052).
+This step adds DOTIMES, DOLIST, DO, DO*, the simple LOOP, FLET and LABELS.
+None of them needs a new core form, a new machine frame or a change to the elaborator: each is a rewrite of the datum tree before the elaborator sees it, as decision D18 prefers.
+
+*** The loops are host macros
+
+DO, DO*, DOTIMES and DOLIST are host macros, rewritten in the expander's one bottom-up pass, so their bodies are already expanded when they are.
+Each becomes a NIL block around a TAGBODY whose tags are uninterned, so no tag or variable in the body can name them:
+=(do ((i 0 (1+ i))) ((= i 3) r) body...)= is =(block nil (let ((i 0)) (tagbody top (if (= i 3) (go end)) body... (setq i (1+ i)) (go top) end) r))=.
+DO* binds with LET* and steps with one SETQ after another; DO evaluates every step form into an uninterned temporary first and then assigns them, so the steps are parallel.
+Declarations at the head of the body move to the head of the LET, where they apply to the bindings.
+The body is an implicit TAGBODY, so its atoms are tags, and the expander gives its forms the statement role TAGBODY's already have, so a macro call there that expands to an atom is wrapped in PROGN rather than read as a tag.
+
+DOTIMES evaluates its count once into an uninterned variable and binds its variable once, stepping it with =1+=, as SBCL does; a closure made in the body sees the last value.
+DOLIST binds its variable afresh on each pass, as SBCL does, so a closure keeps its pass's element; CLHS leaves both choices open, and the corpus pins SBCL's.
+The simple LOOP is a TAGBODY with one tag; a LOOP with an atom among its forms is the extended LOOP, which is diagnosed.
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::e266b68f-7c4b-4e19-b0db-0c0c55165237]] :lines 2- :src cpp :end "e266b68f-7c4b-4e19-b0db-0c0c55165237 end"
+
+*** Local functions are lowered after every macro
+
+FLET and LABELS are lowered by a pass of their own, which runs once every user macro and host macro has been expanded.
+A macro's expansion can call a local function, so the calls can be found only in the expanded program.
+Each local function becomes an uninterned variable, which a LET binds to its closure; a call to the function becomes a FUNCALL of the variable, and =#'f= or =(function f)= becomes the variable.
+The closure's body is a block named after the function, so RETURN-FROM leaves it.
+
+Which local function a name means is found from the tree, not from an environment: each node inherits the innermost FLET or LABELS whose functions it can call, by =scan_down=, and a name is looked up outwards through those binders.
+An FLET's own definitions are outside its scope, so they see the enclosing functions; a LABELS's are inside.
+LABELS binds every variable to =nil= and then assigns each closure with SETQ; a closure shares the bindings it captures, so each function sees the others, and itself, which is all mutual recursion needs (DIV-0009).
+
+#+transclude: [[file:../src/smd/cl/macroexpand/expand.hpp::dcaebf5e-7e99-45f2-a233-f96fed3d666b]] :lines 2- :src cpp :end "dcaebf5e-7e99-45f2-a233-f96fed3d666b end"
+
+Because user macros are expanded first, a local function does not shadow a user macro of the same name, which CLHS says it should; DIV-0052 records that, with the extended LOOP and MACROLET, which are not implemented.
+
+*** Cost
+
+No builtin is added, so the symbol tables do not grow: the builtins stay 273 names and 2,233 characters.
+Until FLET or LABELS has been read, the lowering pass looks the two names up and returns its input.
+After that it assigns roles to every form once more, and rebuilds the tree only if the form contains a binder.
+
+A loop runs every pass at compile time, so the iteration corpus costs more to compile than earlier tables: in ten-case slices, as before, the largest peaked at 7.01 GB in Debug.
+Its slices hold five cases instead, and the thirty-two of them peak at no more than 4.17 GB, against 4.50 GB for the largest string-stream slice.
+=expand.test= went from 2.64 to 3.41 GB with the new expansions' =static_assert=s, and =driver_keyword_lists= from 6.14 to 6.43 GB; =machine.test= stays at 4.72 GB and =builtin.test= at 1.56 GB.
+
 ** The interned symbol table survives into the runtime program
 
 Decision D12's symbol table (=smd::cl::symbol::symbol_table=, step R2) is not reader-only scaffolding that a later stage discards: the same table instance that interning built is the one the evaluator resolves every variable, function-slot, and =eq= comparison against at run time (=eval::symbol_table=, step R5's alias over it in =src/smd/cl/eval/builtin.hpp=). That is only safe because the table owns its name characters outright -- interning copies a name into the table's own pool rather than storing a view into the reader's datum arena or any other caller-owned storage -- so a program built from this table is self-contained the moment elaboration finishes, with nothing left dangling once the source text and the datum tree that read it go out of scope. This is the rebuild's answer to the dangling-view failure =docs/divergences/DIV-0007= documents for the pivot's =source_literal=: R2 designed the table so that failure mode has no equivalent here, not by patching it after the fact but by never storing a borrowed view in the first place.

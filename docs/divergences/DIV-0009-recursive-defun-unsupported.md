@@ -80,3 +80,11 @@ That is D12's function slot doing the job D12 was recorded for.
 Nothing here is fixed in `src/smd/smdlisp/**`, and nothing will be.
 That tree is the rebuild's behavioural oracle and is never edited (`AGENTS.md` § "Which trees you may edit"), so everything above the classification section goes on describing it accurately.
 Where the two trees disagree about recursion the old one is a wrong oracle by design: this is a `defect`, which a test must never pin (D16).
+
+## Note (2027-01-01, step iteration)
+
+Appended, not edited in place.
+
+LABELS needs nothing DEFUN's self-reference did not.
+It becomes a LET that binds each local function's variable to `nil` and then assigns each closure with SETQ, and a closure shares the bindings it captures, so each body sees every assignment, its own included.
+`(labels ((fact (n) (if (= n 0) 1 (* n (fact (- n 1)))))) (fact 5))` and a pair of mutually recursive functions are corpus cases (DIV-0052).
