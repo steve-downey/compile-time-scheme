@@ -254,6 +254,12 @@ A conditional whose arms contain no serious term stays in direct style in either
 The rule was read from the machine's source for the builtins of this subset; a builtin that calls a function, and `cerror`, are serious because control does come back to them.
 A read of a variable copies it to the place of the term that reads it, at the position the source has it, so a later write cannot change what was read.
 There is no assignment yet to test that with; `(let ((c (cons 1 2))) (+ (car c) (car (rplaca c 10))))` tests the order of a read and a write in the heap, and gives 11 as the machine does.
+2027-01-01: Review of [first-order-core](#first-order-core).
+Nothing the stage found refutes the approach for first-order code, but the subset has no call, loop, exit or suspension, so it does not test the hard part.
+With no serious term a compiled program is one sender around direct-style code, with no receiver inside it.
+That is what the ruling under [decisions](#decisions-the-exploration-assumes) calls a function body that is a sender, and its condition that the continuation of a serious term is a receiver holds vacuously, because there is no serious term.
+What senders add between terms has to be shown by calls, handlers and host senders, in [calls-and-frames](#calls-and-frames), [exits-and-handlers](#exits-and-handlers) and [host-senders](#host-senders).
+The stage also found that the check [linear-encoding](#linear-encoding) made for compiler data in the executable missed the steps of a compiled program's plan at `-O0`; the log of [operation-state-naming](#operation-state-naming) has the entry, and both encodings are corrected.
 
 ### compile-errors
 
@@ -395,7 +401,7 @@ Nothing the stage found refutes the approach, and the facade is kept as built fo
 The ruling expected a small loss of efficiency from erasing below the function.
 Measured on a term that does no work, the loss is about 4 ns a term at `-O3`, and it takes with it everything the optimiser does across terms, which for the indexed chain meant removing the whole chain.
 So the erased receiver is not applied to every continuation: [cps-form](#cps-form) now asks the conversion to say which continuations need it.
-The chain figures are single runs on a loaded machine, and at five thousand terms `g++-17` and three of the `g++-16` cases were not run; [cost-at-scale](#cost-at-scale) measures the chain again on both compilers.
+The chain figures are single runs on a loaded machine, and at five thousand terms `g++-17` and five of the `g++-16` cases were not run; [cost-at-scale](#cost-at-scale) measures the chain again on both compilers.
 
 ### cps-form
 
@@ -529,6 +535,17 @@ In each family the limit is the same for reading and elaborating alone, so the e
 Checking the 1002 supported corpus entries this way is expensive in itself, because each entry is read and elaborated, and run on the machine, during constant evaluation: 32 entries take two minutes and 2.2 GB to compile in `Debug` and over three minutes and 3.4 GB in `Asan`, and the test executable is 0.6 and 1.2 GB.
 A later stage that supports more of the corpus should not multiply that, for instance by checking most entries at runtime only.
 
+### front-end-cost
+
+**Question.** Why does reading and elaborating a program during constant evaluation take compiler memory that grows faster than the program, and what would make it grow in proportion to the program?
+**Status.** OPEN, raised by [first-order-core](#first-order-core).
+A balanced sum of 96 terms takes 5.9 GB to read and elaborate, and 122 terms is the largest that reads and elaborates within 12 GB; the encoding adds 0.1 GB at 96 terms.
+The machine is fed by the same front end, so the project has this cost already.
+It matters here because it sets the size of program that can be compiled from source, and [cost-at-scale](#cost-at-scale) asks for a thousand and five thousand nodes.
+**Candidates.** Copies of trees and tables whose capacity is fixed, which the compiler keeps until the constant evaluation ends; capacities computed from the source that are much larger than what is used; each pass of the macro expander and the elaborator making a tree of its own; the symbol table.
+The compiler itself is a candidate too, if a construct costs memory in proportion to an object's size where the language does not require a copy.
+**Still open.** All of it: [first-order-core](#first-order-core) measured the growth and did not isolate a cause.
+
 ### program-interface
 
 **Question.** What does the user write, and how does a compiled program meet host senders?
@@ -556,6 +573,9 @@ A stage that changes nothing the conformance corpus is built from may leave `cl_
 A cold build of the corpus takes hours for each leg, and a playground stage cannot change its result.
 The full matrix runs once on [reflected-sender-zero](#reflected-sender-zero), and again on any stage that touches `src/smd/cl/` or `src/smd/kit/`.
 Every stage records compile time, peak compiler memory and object size for its tests.
+**Amended 2027-01-01, after [first-order-core](#first-order-core).** The Catch2 discovery file of a test target is shared by the configurations and names the binary that linked last, so `ctest -C Asan` runs the `Debug` binary when `Debug` linked last.
+A leg's `ctest` therefore runs straight after that leg links, and a stage that verifies from a warm build also runs each test binary directly from its configuration's directory.
+A stage that supports more of the corpus checks the entries at runtime and keeps a `static_assert` for its small programs and one slice of the corpus, because 32 entries in a `static_assert` take two minutes and 2.2 GB to compile in `Debug`.
 
 The stages, in reading order:
 
@@ -564,14 +584,17 @@ The stages, in reading order:
 3. [first-order-core](#first-order-core)
 4. [erased-sender](#erased-sender)
 5. [cps-conversion](#cps-conversion)
-6. [calls-and-frames](#calls-and-frames)
-7. [bounded-stack](#bounded-stack)
-8. [exits-and-handlers](#exits-and-handlers)
-9. [host-senders](#host-senders)
-10. [cost-at-scale](#cost-at-scale)
+6. [front-end-memory](#front-end-memory)
+7. [calls-and-frames](#calls-and-frames)
+8. [bounded-stack](#bounded-stack)
+9. [exits-and-handlers](#exits-and-handlers)
+10. [host-senders](#host-senders)
+11. [cost-at-scale](#cost-at-scale)
 
 [linear-encoding](#linear-encoding) was inserted on 2026-12-31, after the first stage's measurements.
 [erased-sender](#erased-sender) and [cps-conversion](#cps-conversion) were inserted the same day, after the ruling on what counts as compiled to senders.
+[front-end-memory](#front-end-memory) was inserted on 2027-01-01, after [first-order-core](#first-order-core) found that the front end runs out of compiler memory at 122 terms, where the encoding was measured up to 1024.
+It changes nothing the other stages build on, so it runs beside them.
 
 ### reflected-sender-zero
 
@@ -630,9 +653,23 @@ A checker for the direct-style input, and a checker for the form: every name bou
 An encoder from the form to senders and receivers as a second pass, tried with indexed receivers and with an erased receiver at every continuation.
 **Amended 2026-12-31, after [erased-sender](#erased-sender).** The form records for each continuation whether it has to be erased, as [cps-form](#cps-form) describes, and the checker for the form checks that mark.
 The encoder with an erased receiver at every continuation is kept as the upper bound on the cost, measured with `cl::eval::value` and real builtins where [erased-sender](#erased-sender) measured terms that do no work.
+**Amended 2027-01-01, after [first-order-core](#first-order-core).** With the line between trivial and serious terms that [first-order-core](#first-order-core) draws by default, a first-order program has no serious term and its form is one block that returns.
+The conversion takes which terms are serious as a parameter, as the single planner takes `cut`, and the tests of continuations, joins and marks use the setting where a builtin that can signal is serious.
+The two encoders and the form's evaluator check the supported corpus entries at runtime instead of in a `static_assert` for each entry.
 **Exit.** The corpus entries that [first-order-core](#first-order-core) supports agree with the machine through the two passes.
 The conversion has tests that involve no sender.
 Its costs are measured against the single planner of [first-order-core](#first-order-core).
+
+### front-end-memory
+
+**Answers.** [front-end-cost](#front-end-cost).
+**Build.** Nothing under `src/smd/cl/` or `src/smd/kit/`.
+Measure compiler memory against program size for the reader, the macro expander and the elaborator separately, and against the capacities of the arenas with the program held fixed.
+Measure what one copy of a large object costs during constant evaluation on each compiler, and which constructs make a copy.
+Try each candidate change on a copy of the headers outside the repository and measure the same programs.
+**Exit.** The growth is attributed to named causes, each with a measurement that isolates it.
+Each cause that the front end can remove has a change that was tried on a copy, with its measured effect and the largest program it allows.
+The stage ends with a proposal for `main`, where a change to the front end lands by itself because it does not depend on the exploration, and with a reproducer for anything that only a change to the compiler would fix.
 
 ### calls-and-frames
 
@@ -688,12 +725,17 @@ If only the `static_assert` criterion fails, the checking of a compiled program 
 **Amended 2026-12-31, after [erased-sender](#erased-sender).** The indexed chain of five thousand terms with tail calls did not finish compiling at `-O3` without sanitizers, and was stopped after ten and a half minutes with the compiler at 9.4 GB.
 So `RelWithDebInfo`, which here is `-O3` without sanitizers, is measured beside `Debug` and `Asan`, every compile runs under a memory limit, and a compile that is stopped is recorded as a result.
 The chain measurements of [erased-sender](#erased-sender) are repeated as best of three on `g++-16` and `g++-17`.
+**Amended 2027-01-01, after [first-order-core](#first-order-core).** The sizes asked for cannot be read from source today: the largest balanced sum that reads and elaborates within 12 GB has 122 terms.
+The encoding is measured at those sizes on core trees built by hand, as [first-order-core](#first-order-core) did up to 1024 terms, and from source at the sizes the front end allows.
+If a change proposed by [front-end-memory](#front-end-memory) is on `main` by then, the measurements from source are repeated with it.
 **Exit.** A growth curve for each cost, and a statement of the largest program that stays inside the budget.
 
 ### Closing the exploration
 
 The exploration closes with each question above graduated in place and one decision: proceed, proceed in a narrower shape, or stop.
 The feature branch merges to `main` with that decision, whichever it is, because the playground and its measurements are worth keeping either way.
+**Amended 2027-01-01, after [first-order-core](#first-order-core).** The exploration branched from `main` when the corpus had 3113 entries in 30 tables, and `main` has gained tables since.
+`core_corpus.hpp` lists the tables it classifies, and its test passes without the new ones, so a merge of `main` into the feature branch has to add them to that list and classify their entries.
 
 ## Application
 
