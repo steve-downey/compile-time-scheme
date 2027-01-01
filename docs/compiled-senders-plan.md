@@ -136,11 +136,20 @@ The exception is [higher-order-builtins](#higher-order-builtins), which no explo
 ### value-to-type-bridge
 
 **Question.** How does a constexpr tree become a C++ type?
-**Status.** Partly answered: reflection works on both compilers.
+**Status.** Answered for a toy language by [reflected-sender-zero](#reflected-sender-zero): a consteval fold whose carrier is `std::meta::info`, on both compilers.
+Literals that are not structural values, and the real core tree, are still open.
 **Candidates.** A consteval fold returning `std::meta::info`, or templates indexed by node number over a static tree.
 **Leaning.** The fold.
 It is an ordinary function, so it can be a recursion scheme over `tagged_tree` with an algebra whose carrier is `info`, which is the shape `AGENTS.md` already asks traversals to have.
 **Still open.** How literals reach runtime (`reflect_constant`, `define_static_string`, `define_static_array`), whether the existing schemes are usable with a consteval-only carrier, and whether transient `std::vector` can replace fixed arenas inside the generator.
+**Log.**
+2026-12-30: The playground package `src/smd/cps/` compiles a source string to a sender type with `compile_program`, on `g++-16` and `g++-17`.
+The fold is the existing `cata` from `src/smd/cl/foundation/tagged_tree_schemes.hpp`, unmodified, with `std::meta::info` as its carrier and a consteval algebra.
+The scheme is a `constexpr` function template, and calling a consteval algebra makes its instantiation an immediate function, so no consteval copy of the schemes is needed.
+Integer literals and an enumeration reach the type through `reflect_constant`; strings and other non-structural literals were not tried.
+A transient `std::vector` works inside the parser during constant evaluation, while the tree itself is still the fixed-capacity `tagged_tree`.
+The program type is an empty class.
+An executable that only runs a compiled program contains no symbol from the parser, the tree or the generator at `-O0` or at `-O3` with sanitizers, and its source text is not in the stripped binary either.
 
 ### instruction-set
 
@@ -148,6 +157,30 @@ It is an ordinary function, so it can be a recursion scheme over `tagged_tree` w
 **Status.** Partly answered: only hand-written types can have a constexpr twin.
 **Leaning.** Hand-written sender types as the instruction set, modelling `sender` so that Beman is used at the boundary for `sync_wait`, `when_all` and schedulers.
 **Still open.** How many distinct sender types the core needs, and whether `let_value` and `then` can be used anywhere inside a program without losing the twin.
+**Log.**
+2026-12-30: The three toy instructions run in a `static_assert` through member `connect` and `start`, and the same types run under `sync_wait`, `when_all`, `then` and `write_env`.
+The fallback to the customisation points is needed in practice, because the members of Beman's own receivers are private.
+Beman's `sender_in` cannot be used to check an instruction: at the vendored revision it holds for every sender in every environment, because its `is_constant` concept ignores its argument.
+Tests must name `completion_signatures_of_t`, or ask whether `sync_wait` accepts the sender.
+
+### operation-state-naming
+
+**Question.** How are operation states and receivers named so that names and object size grow linearly with the program?
+**Status.** OPEN, raised by [reflected-sender-zero](#reflected-sender-zero).
+In the first encoding a child's operation state is `Child::state<Parent::state<Receiver>::lhs_receiver>`, so every state's type spells out its whole continuation and every sender beneath it.
+**Candidates.** States and receivers named by a short program tag and a node index, with the continuation found by index and the storage in one flat frame for the body; a function pointer for each node obtained with `extract`, which erases the type at every step; or erasure at chosen cut points only.
+**Leaning.** The program tag and node index.
+The calls stay direct, and one frame for a body is the shape [calls-and-recursion](#calls-and-recursion) needs for an activation frame in any case.
+
+### trivial-terms
+
+**Question.** Which terms get a continuation?
+**Status.** OPEN, raised by [reflected-sender-zero](#reflected-sender-zero).
+The first encoding made every node an instruction, so a constant arithmetic expression of 1023 nodes was a chain of 1023 completions.
+A continuation-passing compiler ordinarily separates serious terms, which may call a function, exit or suspend, from trivial ones, which only compute a value.
+**Candidates.** Every node is an instruction, or only serious terms are, and a maximal trivial subterm is evaluated in direct style inside the one instruction that needs its value.
+**Leaning.** Only serious terms.
+**Still open.** A Common Lisp primitive can signal a condition, so few terms are trivial in the strict sense, and the direct-style path needs a way to leave for the signalling path.
 
 ### compile-errors
 
@@ -155,6 +188,12 @@ It is an ordinary function, so it can be a recursion scheme over `tagged_tree` w
 **Status.** OPEN.
 **Candidates.** A C++ diagnostic, or a sender that completes with the elaboration error.
 The conformance corpus expects malformed programs to complete on the error channel, so the second is needed at least as a mode.
+**Log.**
+2026-12-30: An exception that leaves the consteval generator is a usable diagnostic on both compilers, because GCC prints its type and its `what()`.
+The message can be built during constant evaluation and carries the line and column in the Lisp source: "error: uncaught exception of type 'smd::cps::compile_error'; 'what()': 'line 2, column 5: expected an operator: +, - or *'".
+The caret points at the C++ splice and not into the string, and one follow-on error about the failed splice comes after it.
+The same exception can be caught by another consteval function, so a mode that turns the error into a sender remains possible.
+A free variable that nothing supplies is a different case: it is a constraint failure in `sync_wait`, and its diagnostic is about two hundred lines that name the query `get_x` only near the end.
 
 ### value-representation
 
@@ -163,6 +202,12 @@ The conformance corpus expects malformed programs to complete on the error chann
 **Leaning.** `set_value_t(eval::value)` first, with the heap, function slots and dynamic state in a runtime context reached through the receiver's environment.
 Typed completion signatures for fixnum-only code are an optimisation to try after the semantics work.
 Multiple values need a choice between a variadic signature, `eval::multiple_values`, and a values register in the context.
+**Log.**
+2026-12-30: The receiver's environment works as the route to runtime context, both in a constant expression and at runtime.
+The toy's free variable is an environment query, read by an instruction at any depth, supplied by the constexpr driver's receiver or by Beman's `write_env`.
+The query must declare itself a forwarding query, or Beman's algorithms remove it between the program and the outer receiver.
+A program with a free variable is a dependent sender, so leaving the variable unsupplied is rejected at compile time.
+Every receiver in the program forwards the query by one call to the receiver outside it, so a lookup costs calls in proportion to nesting depth at `-O0`.
 
 ### lexical-environment
 
@@ -185,6 +230,10 @@ The function slot of a `defun` name is resolved at call time, so a named call is
 **Status.** OPEN, and the gate for the whole idea.
 **Candidates.** `[[gnu::musttail]]` on every completion, or a trampoline that bounces at call boundaries, which in sender terms is a scheduler.
 **Still open.** Whether `musttail` survives real receivers with destructors and differing signatures, what the trampoline costs per call, and how the constexpr twin behaves against `-fconstexpr-depth` and `-fconstexpr-ops-limit`.
+**Log.**
+2026-12-31: [reflected-sender-zero](#reflected-sender-zero) showed that the question is wider than loops and tail calls.
+A straight-line program is already a chain of calls as long as the program, and the constexpr twin meets `-fconstexpr-depth` at 167 nodes.
+[linear-encoding](#linear-encoding) takes the straight-line half, and [bounded-stack](#bounded-stack) keeps loops and calls.
 
 ### control-channels
 
@@ -206,6 +255,18 @@ An exit that crosses a function boundary needs `set_stopped` with the target and
 **Status.** OPEN.
 The operation state's type names its whole continuation, so nesting may grow faster than program size.
 The budget is set from a baseline measured before the first stage.
+**Log.**
+2026-12-30: The first measurements are in `metrics/compiled-senders.jsonl`, taken with a generated closed expression of up to 1023 nodes.
+Building and splicing the type is cheap: 1023 nodes add about one second to a translation unit and need no compiler limit raised.
+Connecting and running it is not.
+The continuation chain is as deep as the program is long, whatever the shape of the tree, because each instruction's `start` calls the next one's inside `set_value`.
+With default limits the largest program that runs in a `static_assert` has 167 nodes, where `-fconstexpr-depth` (512) stops it, and balanced, left-nested and right-nested trees all stop at the same size.
+With that raised, `-ftemplate-depth` (900) stops it just past 1021 nodes; `-fconstexpr-ops-limit` was never reached.
+With both raised, 1023 nodes compile in about 30 seconds with 2.3 GB of compiler memory, on both compilers.
+Object size is quadratic in program size, because every operation state's type names its whole continuation: 17, 60, 213 and 796 MB in the `Debug` configuration at 127, 255, 511 and 1023 nodes.
+Without debug information the 1023-node object is still 40 MB, and nearly all of it is symbol and section names.
+At that growth the five-thousand-node program that [cost-at-scale](#cost-at-scale) asks for would need an object of roughly 19 GB in `Debug`, so nesting the continuation in the type does not scale and a later stage has to shorten the names or cut the chain.
+The same chain is runtime stack: a straight-line program of 1023 nodes ran in 160 KB of stack at `-O0` where one of 63 nodes ran in 32 KB, so [stack-depth](#stack-depth) concerns program length as well as loops.
 
 ### program-interface
 
@@ -221,27 +282,46 @@ The branch is `compiled-senders`, and each stage is a pull request into it, stac
 During the exploration `-freflection` is a compile option on the playground's own targets.
 Making it a flag for the whole build is a decision for the application.
 
-From stage 2 on, the input is the real `core::core_tree`, restricted to the tags a stage supports.
+From [first-order-core](#first-order-core) on, the input is the real `core::core_tree`, restricted to the tags a stage supports.
 That keeps the reader and elaborator as the way tests are written, and it lets any corpus program whose tags are all supported run on both backends from the first day.
 
 Every stage asserts its results in a `static_assert` and in a runtime test, and passes `make test-matrix` on `gcc-16` and `gcc-17`.
+A stage that changes nothing the conformance corpus is built from may leave `cl_conformance_test` out of the four legs.
+A cold build of the corpus takes hours for each leg, and a playground stage cannot change its result.
+The full matrix runs once on [reflected-sender-zero](#reflected-sender-zero), and again on any stage that touches `src/smd/cl/` or `src/smd/kit/`.
 Every stage records compile time, peak compiler memory and object size for its tests.
 
 The stages, in reading order:
 
 1. [reflected-sender-zero](#reflected-sender-zero)
-2. [first-order-core](#first-order-core)
-3. [calls-and-frames](#calls-and-frames)
-4. [bounded-stack](#bounded-stack)
-5. [exits-and-handlers](#exits-and-handlers)
-6. [host-senders](#host-senders)
-7. [cost-at-scale](#cost-at-scale)
+2. [linear-encoding](#linear-encoding)
+3. [first-order-core](#first-order-core)
+4. [calls-and-frames](#calls-and-frames)
+5. [bounded-stack](#bounded-stack)
+6. [exits-and-handlers](#exits-and-handlers)
+7. [host-senders](#host-senders)
+8. [cost-at-scale](#cost-at-scale)
+
+[linear-encoding](#linear-encoding) was inserted on 2026-12-31, after the first stage's measurements.
 
 ### reflected-sender-zero
 
 **Answers.** [value-to-type-bridge](#value-to-type-bridge).
 **Build.** The first probe as a tested component, with the toy expression language it already has.
 **Exit.** The program type is an empty class, and the test binary contains no symbol from the tree or the parser.
+
+### linear-encoding
+
+**Answers.** [operation-state-naming](#operation-state-naming), [trivial-terms](#trivial-terms), and the straight-line half of [stack-depth](#stack-depth).
+**Why it was inserted.** [reflected-sender-zero](#reflected-sender-zero) found that object size grows with the square of the program and that the chain of calls is as long as the program.
+Both come from the encoding and not from the idea, and [first-order-core](#first-order-core) would meet both on its first corpus programs.
+**Build.** A second encoding of the toy language, beside the first.
+States and receivers are named by a program tag and a node index, and trivial subterms are evaluated in direct style.
+The toy gains one serious operator, so that there is still a chain of completions to measure.
+Run a chain of serious terms three ways: direct calls, calls marked `[[gnu::musttail]]`, and a driver loop that each instruction returns to.
+Repeat the first stage's measurements on the same generated programs, and add one of about five thousand nodes.
+**Exit.** From 511 nodes to 1023 and from 1023 to about five thousand, compile time, compiler memory and object size grow no faster than the program does.
+A straight-line program of about five thousand serious terms runs in a `static_assert` and at `-O0`, and the stage states which of the three ways allow it and what each costs.
 
 ### first-order-core
 
