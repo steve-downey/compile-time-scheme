@@ -85,7 +85,18 @@ TEST_CASE("LinearChainTest - FiveThousandTermsRunInAConstantExpression") {
 TEST_CASE("LinearChainTest - StackDoesNotGrowWithTheProgram") {
     // A chain of calls keeps at least a return address for each term. The
     // exact depth depends on what the optimizer inlined.
+    //
+    // Without optimization a tail call is made only where it is required,
+    // which is the case this test is for, and there the chain has five
+    // thousand terms. An optimizing build inlines the tail calls into one
+    // function. At five thousand terms that took 6.4 GB to compile, and with
+    // debug information the compiler had passed 9 GB when it was stopped, so
+    // there the chain is shorter.
+#ifdef __OPTIMIZE__
+    constexpr int terms = 500;
+#else
     constexpr int terms = 5000;
+#endif
     constexpr auto one_address_each =
         static_cast<std::intptr_t>(terms * sizeof(void *));
 
