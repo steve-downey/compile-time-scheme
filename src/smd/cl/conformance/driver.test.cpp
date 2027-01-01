@@ -96,6 +96,15 @@ constexpr auto known_resolves_nil_and_t() -> bool {
            done.how.as_value() == smd::cl::eval::symbol_value(done.known.nil);
 }
 
+// A builtin is an ordinary definition, so a program may replace it. Every
+// program starts from its own copy of the installed table, so the program
+// after it finds the builtin as it was installed.
+constexpr auto replacing_a_builtin_stays_in_its_program() -> bool {
+    auto const replaced = yields("(defun car (x) 42) (car 7)", 42);
+    auto const untouched = yields("(car (cons 1 2))", 1);
+    return replaced && untouched;
+}
+
 } // namespace
 
 static_assert(one_form_is_its_own_value());
@@ -105,6 +114,7 @@ static_assert(an_empty_source_is_diagnosed());
 static_assert(a_read_failure_and_a_run_failure_both_land_in_outcome());
 static_assert(the_witness_reports_whether_it_was_defined());
 static_assert(known_resolves_nil_and_t());
+static_assert(replacing_a_builtin_stays_in_its_program());
 
 TEST_CASE("DriverTest - HeaderIsIdempotent") { REQUIRE(true); }
 
@@ -122,6 +132,10 @@ TEST_CASE("DriverTest - EmptyAndFailingSources") {
 TEST_CASE("DriverTest - Witness") {
     CHECK(the_witness_reports_whether_it_was_defined());
     CHECK(known_resolves_nil_and_t());
+}
+
+TEST_CASE("DriverTest - ProgramsDoNotShareATable") {
+    CHECK(replacing_a_builtin_stays_in_its_program());
 }
 
 namespace {
