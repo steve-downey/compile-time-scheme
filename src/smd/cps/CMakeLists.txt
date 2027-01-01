@@ -19,16 +19,23 @@ target_sources(
             BASE_DIRS ${PROJECT_SOURCE_DIR}/src
             FILES
                 chain.hpp
+                check_cps.hpp
                 compile_program.hpp
+                convert_to_cps.hpp
+                core_check.hpp
                 core_corpus.hpp
                 core_let_value.hpp
                 core_plan.hpp
                 core_program.hpp
                 core_runtime.hpp
                 core_source.hpp
+                cps_code.hpp
+                cps_form.hpp
+                cps_program.hpp
                 erased_chain.hpp
                 erased_receiver.hpp
                 erased_sender.hpp
+                evaluate_cps.hpp
                 expression.hpp
                 frame_arena.hpp
                 instructions.hpp
@@ -118,68 +125,116 @@ if(SCHEMEPOC_ENABLE_TESTING)
         PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
     )
 
-    # Compare SIZE of the supported corpus entries with the machine in each of
-    # COUNT translation units; see core_corpus_slice.test.cpp.
-    function(smd_cps_corpus_slices size count)
+    # The continuation-passing form, and its encodings as senders.
+    add_executable(smd_cps_form_test)
+    target_sources(
+        smd_cps_form_test
+        PRIVATE
+            check_cps.test.cpp
+            convert_to_cps.test.cpp
+            core_check.test.cpp
+            cps_code.test.cpp
+            cps_corpus.test.cpp
+            cps_form.test.cpp
+            cps_program.test.cpp
+            evaluate_cps.test.cpp
+    )
+    target_link_libraries(
+        smd_cps_form_test
+        PRIVATE smd.cps Catch2::Catch2WithMain
+    )
+
+    # Add to the executable TEST one translation unit of SOURCE that compares
+    # some of the supported corpus entries with the machine: SIZE of them from
+    # FIRST on, or if COSTLY only those that need more than the default budget
+    # for one constant evaluation. Those get the budget that everything in
+    # ../cl is compiled with. Nothing else in this package raises a compiler
+    # limit.
+    function(
+        smd_cps_corpus_slice
+        test
+        source
+        name
+        first
+        size
+        limit
+        costly
+    )
+        add_library(${name} OBJECT ${source})
+        target_compile_definitions(
+            ${name}
+            PRIVATE
+                SMD_CPS_SLICE_COSTLY=${costly}
+                SMD_CPS_SLICE_FIRST=${first}
+                SMD_CPS_SLICE_SIZE=${size}
+                SMD_CPS_SLICE_LIMIT=${limit}
+        )
+        if(costly)
+            target_compile_options(
+                ${name}
+                PRIVATE -fconstexpr-ops-limit=134217728
+            )
+        endif()
+        target_link_libraries(${name} PRIVATE smd.cps Catch2::Catch2)
+        target_sources(${test} PRIVATE $<TARGET_OBJECTS:${name}>)
+        set_property(
+            TARGET ${name}
+            PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
+        )
+    endfunction()
+
+    # All of them, SIZE in each of COUNT translation units.
+    function(
+        smd_cps_corpus_slices
+        test
+        source
+        prefix
+        size
+        count
+    )
         math(EXPR limit "${size} * ${count}")
         math(EXPR last_slice "${count} - 1")
         foreach(slice RANGE ${last_slice})
             math(EXPR first "${slice} * ${size}")
-            set(slice_target smd_cps_corpus_${slice})
-            add_library(${slice_target} OBJECT core_corpus_slice.test.cpp)
-            target_compile_definitions(
-                ${slice_target}
-                PRIVATE
-                    SMD_CPS_SLICE_COSTLY=false
-                    SMD_CPS_SLICE_FIRST=${first}
-                    SMD_CPS_SLICE_SIZE=${size}
-                    SMD_CPS_SLICE_LIMIT=${limit}
-            )
-            target_link_libraries(
-                ${slice_target}
-                PRIVATE smd.cps Catch2::Catch2
-            )
-            target_sources(
-                smd_cps_core_test
-                PRIVATE $<TARGET_OBJECTS:${slice_target}>
-            )
-            set_property(
-                TARGET ${slice_target}
-                PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
+            smd_cps_corpus_slice(
+                ${test}
+                ${source}
+                ${prefix}_${slice}
+                ${first}
+                ${size}
+                ${limit}
+                false
             )
         endforeach()
+        smd_cps_corpus_slice(
+            ${test}
+            ${source}
+            ${prefix}_costly
+            0
+            ${limit}
+            ${limit}
+            true
+        )
     endfunction()
-    smd_cps_corpus_slices(32 32)
-
-    # The entries that need more than the default budget for one constant
-    # evaluation, with the budget that everything in ../cl is compiled with.
-    # Nothing else in this package raises a compiler limit.
-    add_library(smd_cps_corpus_costly OBJECT core_corpus_slice.test.cpp)
-    target_compile_definitions(
-        smd_cps_corpus_costly
-        PRIVATE
-            SMD_CPS_SLICE_COSTLY=true
-            SMD_CPS_SLICE_FIRST=0
-            SMD_CPS_SLICE_SIZE=1024
-            SMD_CPS_SLICE_LIMIT=1024
-    )
-    target_compile_options(
-        smd_cps_corpus_costly
-        PRIVATE -fconstexpr-ops-limit=134217728
-    )
-    target_link_libraries(smd_cps_corpus_costly PRIVATE smd.cps Catch2::Catch2)
-    target_sources(
+    smd_cps_corpus_slices(
         smd_cps_core_test
-        PRIVATE $<TARGET_OBJECTS:smd_cps_corpus_costly>
+        core_corpus_slice.test.cpp
+        smd_cps_corpus
+        32
+        32
     )
-    set_property(
-        TARGET smd_cps_corpus_costly
-        PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
+    smd_cps_corpus_slices(
+        smd_cps_form_test
+        cps_corpus_slice.test.cpp
+        smd_cps_form_corpus
+        128
+        8
     )
 
     include(Catch)
     catch_discover_tests(smd_cps_test)
     catch_discover_tests(smd_cps_core_test)
+    catch_discover_tests(smd_cps_form_test)
 
     # An executable that only uses a compiled program must run, and must
     # contain nothing of the parser, the tree or the plan. The test binary,
@@ -224,6 +279,20 @@ if(SCHEMEPOC_ENABLE_TESTING)
             "-DSOURCE_TEXT=(evenp x)" -DCORE_RUNTIME=ON -P
             ${CMAKE_CURRENT_SOURCE_DIR}/check_no_compiler_symbols.cmake
     )
+    # The same program by way of its continuation-passing form.
+    add_executable(smd_cps_run_form)
+    target_sources(smd_cps_run_form PRIVATE run_form.cpp)
+    target_link_libraries(smd_cps_run_form PRIVATE smd.cps)
+    add_test(NAME smd_cps_run_form COMMAND smd_cps_run_form)
+    add_test(
+        NAME smd_cps_no_compiler_symbols_form
+        COMMAND
+            ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+            -DBINARY=$<TARGET_FILE:smd_cps_run_form>
+            -DSYMBOLS=$<TARGET_FILE:smd_cps_run_form>.symbols
+            "-DSOURCE_TEXT=(evenp x)" -DCORE_RUNTIME=ON -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_no_compiler_symbols.cmake
+    )
     add_test(
         NAME smd_cps_no_compiler_symbols_core_control
         COMMAND
@@ -232,6 +301,16 @@ if(SCHEMEPOC_ENABLE_TESTING)
             -DSYMBOLS=$<TARGET_FILE:smd_cps_core_test>.symbols
             "-DSOURCE_TEXT=(evenp x)" -DCORE_RUNTIME=ON
             -DEXPECT_COMPILER_SYMBOLS=ON -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/check_no_compiler_symbols.cmake
+    )
+    add_test(
+        NAME smd_cps_no_compiler_symbols_form_control
+        COMMAND
+            ${CMAKE_COMMAND} -DNM=${CMAKE_NM}
+            -DBINARY=$<TARGET_FILE:smd_cps_form_test>
+            -DSYMBOLS=$<TARGET_FILE:smd_cps_form_test>.symbols
+            "-DSOURCE_TEXT=(evenp x)" -DCORE_RUNTIME=ON
+            -DEXPECT_COMPILER_SYMBOLS=ON -DFORM_ONLY=ON -P
             ${CMAKE_CURRENT_SOURCE_DIR}/check_no_compiler_symbols.cmake
     )
     add_test(

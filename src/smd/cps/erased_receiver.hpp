@@ -195,7 +195,14 @@ constexpr auto smd::cps::erased_receiver<Value, Error, Env>::set_value(
         code = self.code_;
     }
     if constexpr (std::is_trivially_copyable_v<Value>) {
+        // With sanitizers GCC warns here that the address of a local can
+        // escape, depending on what it inlined. In the dump of a program that
+        // it warns about, the local is the erased receiver itself, and only
+        // the sanitizers' own checks are given its address.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-musttail-local-addr"
         [[gnu::musttail]] return code(self.frame_, value);
+#pragma GCC diagnostic pop
     } else {
         code(self.frame_, std::move(value));
     }
