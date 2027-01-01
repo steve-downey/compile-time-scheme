@@ -1,6 +1,6 @@
 # BL-0019: a program is compiled and run in one constant evaluation
 
-- **Status:** open — the lane is admitted in `docs/cl-language-plan.md` § 4 and two steps are in: a function in an image built by the compiler is called at run time, and the image can be given storage that grows and reclaims nothing; passing data to a call, resume and linking are open; the owner's direction, 2026-12-31
+- **Status:** open — the lane is admitted in `docs/cl-language-plan.md` § 4 and three steps are in: a function in an image built by the compiler is called at run time, the image can be given storage that grows and reclaims nothing, and a call can be made in the image itself, which is how a string or a list is passed to one; resume and linking are open; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey of what compiling and running a program costs, asked for on 2026-12-30 alongside the language spine. The question was whether linking and running could be deferred to run time, and not only done in constant evaluation.
 - **Frozen-tree impact:** none.
@@ -29,7 +29,6 @@ Run later comes first, and its first step is done.
 `conformance::call_function` calls a function by name in an image and returns the image as the call leaves it.
 The program is read, expanded, elaborated and run in one place, which may be a constant evaluation, and the call needs only the machine.
 `conformance::run_function` is that call at the default capacities in the compiled driver of [BL-0018](BL-0018-compile-the-pipeline-once.md), so an executable that calls into a `constexpr` image compiles none of the pipeline.
-The arguments of a call are values that need no storage, such as fixnums; a list or a string has to be made in the image first, and nothing does that yet.
 The report now carries how many activations its run numbered, and a call goes on from that count.
 Without it a closure kept in the image, which had captured a block that exited while the image was built, exited from a live block of the same number in the later call; in one run the same program is the error "target has already exited".
 Resume has to carry the count in the same way.
@@ -40,6 +39,15 @@ The storage that grows is in too.
 `conformance::with_growing_storage` copies an image into a report with such limits, each object under the handle it had, and `grow` and `run_function` in `compiled_image.hpp` are that and the call, compiled once.
 Nothing is reclaimed, so a call is bounded by memory.
 The symbol table and the core tree keep their capacities, because a call interns little and elaborates nothing.
+
+The third step is a call in the image itself.
+`conformance::call_function_in_place` takes the image by reference and returns how the call completed.
+A heap that grows is moved into the machine and back, where `call_function` copied it three times, so a call into a grown image costs what the call does and not what the image holds.
+A fixed heap is arrays, and is copied each way.
+`call_function` is now a copy of the image and a call in place.
+An argument that needs storage is made in the image's heap before the call, with the heap's own `make_string` and `cons`, and a result that has storage is read from it afterwards with `string` and `list`.
+The call leaves the image's own completion alone, so an image can still be called after a call into it failed: what the failed call assigned is still assigned, and a special variable it had bound is as it was before.
+`run_function_in_place` is that call compiled once, for a fixed image in `compiled_driver.hpp` and a grown one in `compiled_image.hpp`.
 
 The files are `src/smd/cl/conformance/driver.hpp` for resume, `src/smd/cl/conformance/image.hpp`, the compiled driver and `compiled_image.hpp` for running later, and `src/smd/cl/eval/heap.hpp` and `src/smd/kit/foundation/segmented_vector.hpp` for the storage.
 Linking is new.
@@ -112,17 +120,34 @@ On the stack's branch, a `constexpr` image that defines `fib` and a function tha
 The same calls at smaller sizes run clean under the address and undefined-behaviour sanitizers.
 The 244 MB is what nothing reclaimed costs: every environment a call made is still there when it returns.
 
+**A call in place.**
+On the stack's branch at `-O2`, a grown image that had run `(fib n)` was then called a thousand times with a function that adds its argument to a special variable.
+
+| Before the calls | A thousand calls in place | A thousand calls through `call_function` |
+| --- | --- | --- |
+| `(fib 15)` | 83 ms | 530 ms |
+| `(fib 20)` | 88 ms | 1,142 ms |
+| `(fib 25)` | 71 ms | 6,660 ms |
+
+These are single runs on a loaded machine.
+`call_function` is as this step leaves it, with one copy of the image for each call; as it was, with three copies of the heap, it was not timed.
+A call in a copy costs more the more the image holds, and a call in place does not.
+What a call in place still costs is not the addition: under callgrind, 71% of the instructions of two thousand such calls are in `memset`.
+Each call makes a machine, and that was not looked into further.
+
 ## Open questions
 
 - Which forms run when the image is built and which when it is loaded? This is `compile-file` and `eval-when`, and a macro's expander has to run at build time whatever the answer.
 - Is resume a member of the driver, replacing `evaluate_program`'s body, or a second entry beside it?
-- How does a caller pass a list or a string to a function in an image?
+- A caller makes an argument with the heap's own members, one `cons` at a time for a list. Does an image want an interface of its own for that: a list from a range, a symbol by name, a result printed as text?
 - Decision D14 keeps capacity out of the value types, so storage that grows should be a change of storage and nothing else. It was: no value type, builtin or machine step changed, only what the heap and the frame stack are made of.
 - A bignum is interned by searching the digit pool, and a ratio by searching the ratios, so making many of either is quadratic. That was bounded by the pools' capacities and is not now.
 - A growing machine has no budget of steps, so a program that does not end does not end. Does a run-time call want a budget the caller sets?
 - When the run-time machine comes to reclaim environments, how does it, given that a closure may hold one? Until it does, a long-running program holds everything it ever bound.
 - Does resuming have to copy the whole image? A copy is cheap in operations (zero-initialising the core tree costs 65,024), and it is half a megabyte at run time.
-- Does a call have to copy the heap? `call_function` copies it three times: into the image it returns, into the machine and back. With storage that grows, each call is then linear in everything the image has ever allocated.
+- A call in place moves a growing heap and copies a fixed one, twice, because moving a `static_vector` is copying it. Should the machine borrow the image's heap and not own one?
+- A call in place makes a machine for itself. Is that what a small call costs, and should a program that makes many calls keep one machine between them?
+- A call that fails in place leaves what it had allocated and assigned. Is that what a caller wants, or does it want the image as it was before the call, which costs the copy `call_function` makes?
 - Is linking wanted at all, or is a chain of images, each resumed from the last, enough?
 - Does the sender backend (`src/smd/cl/sender/`) run an image, or only a machine it was handed?
 
@@ -136,6 +161,6 @@ The storage policy and the semantics are design work of the size of a spine step
 
 This is a lane in the sense of `docs/cl-language-plan.md` § 4, "Later lanes and their admission criteria", and it is admitted there.
 The owner has chosen its first target and its storage, and it lands through a feature branch of stacked pull requests.
-Passing a list or a string to a call is the next thing a program that runs later needs.
+A program that runs for long needs its storage reclaimed next: the 244 MB above is what one call left.
 Resume alone is worth taking earlier only if something wants the installed library as an image.
 That saves a program the install, which is 0.55M operations of the 8.7M the smallest program costs ([BL-0016](BL-0016-standard-name-lookup.md)), so it is not a reason by itself.
