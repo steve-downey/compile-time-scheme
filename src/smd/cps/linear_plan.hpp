@@ -10,17 +10,15 @@
 #include <smd/cps/compile_program.hpp>
 #include <smd/cps/expression.hpp>
 #include <smd/cps/operation.hpp>
+#include <smd/cps/program_tag.hpp>
 
 #include <algorithm>
 #include <array>
-#include <concepts>
 #include <cstddef>
 #include <functional>
 #include <meta>
 #include <numeric>
 #include <span>
-#include <string_view>
-#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -92,17 +90,6 @@ struct linear_plan {
     int scratch_count{}; ///< Places the widest trivial term needs.
     bool reads_x{};      ///< Whether the free variable occurs.
 };
-
-/// A type that stands for a program and is named instead of it.
-///
-/// Calling it gives the source text, as anything a `std::string_view` can
-/// be made from. The type's own name appears in every symbol of the compiled
-/// program, so it should be short: a declared struct, or a closure type.
-template <class Tag>
-concept program_tag = std::is_empty_v<Tag> && std::default_initializable<Tag> &&
-                      requires(Tag tag) {
-                          { tag() } -> std::convertible_to<std::string_view>;
-                      };
 
 /// Plans the program @p Tag stands for.
 /// @throws compile_error if its source is malformed.

@@ -137,7 +137,7 @@ The exception is [higher-order-builtins](#higher-order-builtins), which no explo
 
 **Question.** How does a constexpr tree become a C++ type?
 **Status.** Answered for a toy language by [reflected-sender-zero](#reflected-sender-zero): a consteval fold whose carrier is `std::meta::info`, on both compilers.
-Literals that are not structural values, and the real core tree, are still open.
+For the real core tree [first-order-core](#first-order-core) indexes templates over a static plan instead, which also carries literals that are not structural values.
 **Candidates.** A consteval fold returning `std::meta::info`, or templates indexed by node number over a static tree.
 **Leaning.** The fold.
 It is an ordinary function, so it can be a recursion scheme over `tagged_tree` with an algebra whose carrier is `info`, which is the shape `AGENTS.md` already asks traversals to have.
@@ -155,11 +155,17 @@ The type of a compiled program is `linear_program<Tag, Chain, Host>`, and no `st
 The only reflection facility it uses is `define_static_array`, which moves the steps from a transient `std::vector` into static storage; `template for` then expands them.
 `substitute`, `reflect_constant`, `extract` and `define_aggregate` were not needed for a language whose results are all `int`.
 The front end is now the part that meets a compiler limit: `-fconstexpr-ops-limit` applies to each constant expression, and parsing, placing and planning are three separate constexpr variables so that each has its own budget.
+2026-12-31: [first-order-core](#first-order-core) used the second candidate, templates indexed by position over a static plan, for the real core tree.
+The sizes of the front end's arenas are computed from the source text, and the elaborated program is one constant that the plan is made from.
+Strings and the digits of large integers reach the program as pointers into static storage made with `define_static_string` and `define_static_array`, held in a plan step.
+Only values of structural types can be in a plan, so a literal is a few scalars there and becomes an `eval::value` in the instruction.
 
 ### instruction-set
 
 **Question.** Are the senders Beman's algorithms or types this project writes?
-**Status.** Partly answered: only hand-written types can have a constexpr twin.
+**Status.** Answered for first-order code by [first-order-core](#first-order-core): one hand-written sender type for a program, and not the standard's algorithms.
+Only hand-written types can have a constexpr twin.
+What a call of a function and a host sender need is open.
 **Leaning.** Hand-written sender types as the instruction set, modelling `sender` so that Beman is used at the boundary for `sync_wait`, `when_all` and schedulers.
 **Still open.** How many distinct sender types the core needs, and whether `let_value` and `then` can be used anywhere inside a program without losing the twin.
 Whether one program can run by the driver loop during constant evaluation and by tail calls through its receivers at runtime.
@@ -185,6 +191,17 @@ Among the [decisions the exploration assumes](#decisions-the-exploration-assumes
 2026-12-31: `let_value` cannot be used inside a program whose completions have no `exception_ptr`.
 At the vendored revision it names `set_error` with an `exception_ptr` on its receiver even when nothing it calls can throw, so it does not compile with an erased receiver, and [erased-sender](#erased-sender) wrote a small sender in its place.
 `just`, `then`, `schedule` and `when_all` had no such trouble.
+2026-12-31: [first-order-core](#first-order-core) compiles the real core tree with one sender type, `core_program`, in the encoding of [linear-encoding](#linear-encoding).
+A conditional needed no new sender: an instruction that ends in a branch has two successors, chosen in the driver loop by returning one of two indices and in the tail-calling form by one of two `musttail` calls.
+The same subset was written with `let_value` and `then`, and the standard's algorithms do not suffice for it.
+Nothing in them completes with a value or an error according to a value, short of throwing, and nothing chooses between two senders of different types, so the comparison has two hand-written senders of its own.
+A hand-written sender whose `connect` is not `noexcept` makes `let_value` add an `exception_ptr` completion to the whole program.
+The vendored `let_value` gives its function an rvalue where the standard gives an lvalue.
+2026-12-31, [first-order-core](#first-order-core): the comparison on `g++-16` in `Debug`, where a translation unit that only reads and elaborates the program takes 8.4 seconds.
+A sum of 4, 8 and 16 terms has an operation state of 864, 1784 and 3600 bytes with `let_value`, and of 56, 64 and 80 bytes in the linear encoding with the receiver included.
+The linked program is 42, 101 and 245 MB, against 9 MB.
+Beyond the front end, 4 and 8 terms take 7.6 and 10.9 seconds with `let_value` against 5.1 and 5.2, and the compiler specialises 58 and 76 thousand more function templates against 41 thousand for both sizes.
+At 16 terms `let_value` exceeds the default `-ftemplate-depth` of 900, so it has no result without raising a limit.
 
 ### operation-state-naming
 
@@ -202,11 +219,18 @@ So a program connected to several receiver types is instantiated once for each, 
 [calls-and-frames](#calls-and-frames) should erase the return receiver for that reason as well as for recursion.
 The steps of a term must be read through the plan inside the expansion statement.
 When an instruction or a block was given a name there, GCC stored it, and the steps it points at appeared in the executable as template parameter objects; the `nm` check caught it.
+2026-12-31: [first-order-core](#first-order-core) kept this naming for the real core tree, and one frame of `eval::value` serves arguments, bindings and results.
+A variable bound by `let` is the place where its value was computed, so binding costs no copy.
+A reference to the plan, `constexpr auto const &plan = ...`, inside an instruction put the plan in the `-O0` executable, and the `nm` check caught it; the plan must be read only in the initialisers of constants.
+Those constants reached the executable too, and no check caught that until this stage looked at the read-only data by hand.
+At `-O0` both compilers store the value of a `constexpr` local of class type under the bare name of the variable, such as `step.12`, so the steps of the plan were in the executable as data; the toy of [linear-encoding](#linear-encoding) had the same leak, and its claim that nothing of the plan reaches the executable was wrong at `-O0`.
+Declaring such a constant `static constexpr` removes it, because a static constant that is only read in constant expressions is not emitted.
+Both encodings do so now, and the symbol check rejects any stored local constant.
 
 ### trivial-terms
 
 **Question.** Which terms get a continuation?
-**Status.** Answered for a toy language by [linear-encoding](#linear-encoding): only serious terms are instructions.
+**Status.** Answered for first-order code by [linear-encoding](#linear-encoding) and [first-order-core](#first-order-core): only serious terms are instructions, and a builtin that can signal is not serious for that reason alone.
 How a trivial term signals is still open.
 The first encoding made every node an instruction, so a constant arithmetic expression of 1023 nodes was a chain of 1023 completions.
 A continuation-passing compiler ordinarily separates serious terms, which may call a function, exit or suspend, from trivial ones, which only compute a value.
@@ -220,11 +244,22 @@ Evaluating a subterm by one function for each node was tried and dropped: a left
 This order of evaluation is safe only because the toy has no assignment.
 In `(+ x (! e))` the read of `x` happens in the instruction after `!`, and in Common Lisp it must happen before it.
 So a read of a variable that a serious term could assign is not trivial, or its value has to be saved in the frame before that term runs.
+2026-12-31: [first-order-core](#first-order-core) finds that no builtin of its subset is serious, although most can signal.
+A signal from a builtin either leaves the program for good or runs a handler as a subroutine; no restart of the machine returns a value to the builtin that signaled.
+So a builtin evaluated in direct style returns a diagnostic if it signaled, and the instruction that runs it then leaves for the error channel.
+With that line a whole program of the subset is one instruction, conditionals included.
+The other line was built too: with `cut::signals` every builtin that can signal ends an instruction and completes a continuation receiver on one of its two channels.
+Both give the same results on every supported corpus entry.
+A conditional whose arms contain no serious term stays in direct style in either, as a forward skip over steps, and only one with a serious arm becomes a branch between instructions.
+The rule was read from the machine's source for the builtins of this subset; a builtin that calls a function, and `cerror`, are serious because control does come back to them.
+A read of a variable copies it to the place of the term that reads it, at the position the source has it, so a later write cannot change what was read.
+There is no assignment yet to test that with; `(let ((c (cons 1 2))) (+ (car c) (car (rplaca c 10))))` tests the order of a read and a write in the heap, and gives 11 as the machine does.
 
 ### compile-errors
 
 **Question.** What does an ill-formed Lisp program compile to?
-**Status.** OPEN.
+**Status.** Answered by [first-order-core](#first-order-core): a diagnostic by default, and an error completion on request.
+An error found after reading has no position.
 **Candidates.** A C++ diagnostic, or a sender that completes with the elaboration error.
 The conformance corpus expects malformed programs to complete on the error channel, so the second is needed at least as a mode.
 **Log.**
@@ -236,11 +271,23 @@ A free variable that nothing supplies is a different case: it is a constraint fa
 2026-12-31: In [linear-encoding](#linear-encoding) the parse is the initialiser of a constexpr variable template, and the diagnostic still carries the line and column.
 An exception there cannot be caught by another consteval function, so a mode that turns the error into a sender would have to store the parser's result and not its value.
 This was reasoned from where the parse now happens and was not tested.
+2026-12-31: [first-order-core](#first-order-core) has both modes for the real front end, chosen by a template parameter of the program.
+By default a program that does not read or elaborate fails a `static_assert` whose message is the front end's, with the line and column.
+In the other mode the program compiles and completes on the error channel with the same `parse_error`, position included, as the machine gives for that source.
+That mode works as the entry above supposed, by storing the front end's result and not its value.
+A form that the compiler does not support is always a diagnostic, which names the form.
+An error found by the macro expander or the elaborator has no position, because their diagnostics and the core tree carry none, so the message is all there is.
+An unbound variable or an undefined function is not malformed, and compiles to a program that signals when it reaches the term, as the machine does.
+2026-12-31, [first-order-core](#first-order-core): null cannot stand for "no error" in code that has to run during constant evaluation.
+With `-fsanitize=undefined`, which the `Asan` configuration includes, neither GCC 16 nor GCC 17 accepts the comparison of a string literal's address with null as a constant expression, so a program that signalled had no constant result in that configuration while it worked in `Debug`.
+The compiled program now returns an optional message.
+`parse_error`'s own `==` makes the same null test, so two errors cannot be compared in a `static_assert` in that configuration, and the tests use a comparison of their own; changing `smd::kit::foundation::parse_error` was outside this stage.
 
 ### value-representation
 
 **Question.** What do completions carry, and where does the heap live?
-**Status.** OPEN.
+**Status.** Partly answered by [first-order-core](#first-order-core): a frame slot holds an `eval::value`, and the heap is the machine's, supplied by the environment.
+Functions as values, and roots for a collector, are open.
 **Leaning.** `set_value_t(eval::value)` first, with the heap, function slots and dynamic state in a runtime context reached through the receiver's environment.
 Typed completion signatures for fixnum-only code are an optimisation to try after the semantics work.
 Multiple values need a choice between a variadic signature, `eval::multiple_values`, and a values register in the context.
@@ -251,6 +298,15 @@ The query must declare itself a forwarding query, or Beman's algorithms remove i
 A program with a free variable is a dependent sender, so leaving the variable unsupplied is rejected at compile time.
 Every receiver in the program forwards the query by one call to the receiver outside it, so a lookup costs calls in proportion to nesting depth at `-O0`.
 2026-12-31: In [linear-encoding](#linear-encoding) an instruction reads the environment of the program's outer receiver directly from the frame, and a continuation receiver answers `get_env` with that same environment, so a lookup is one step at any depth.
+2026-12-31: In [first-order-core](#first-order-core) a frame slot holds an `eval::value` unchanged: 12 bytes, trivially copyable, an immediate or a handle into the heap.
+The heap is the machine's `eval::heap`, owned by whoever runs the program and reached through the environment, because a result can be a handle and the operation state is gone when the result is read.
+A program completes with `set_value_t(eval::value)` or `set_error_t(parse_error)`.
+`eval::value` cannot be a constant inside a plan, though: it is a `std::variant`, which is not a structural type, so it can be neither a template argument nor an element of `define_static_array`.
+`symbol_id` is not structural either, because its member is private.
+The adapter is a plan step made of scalars, from which the instruction builds the value.
+Strings, large integers and ratios are made in the heap each time the term runs, as the machine makes them.
+A symbol is an index into the table that the front end filled for that one program, and the names are not in the executable.
+So two programs compiled separately do not agree on a symbol other than the predefined ones, and a program cannot print one; a later stage that needs either has to give the runtime context a table of names.
 
 ### lexical-environment
 
@@ -392,6 +448,10 @@ That runs 5000 terms in a `static_assert` at default limits on both compilers, a
 It is in the caller's frame and changes nothing in the erased receiver, and its flag is for one thread; a callee that may complete on another needs it to be atomic.
 It bounds a straight line and not recursion: for that `start` also has to hand the callee back to a loop outside all the frames, and an owning pointer to a frame that has not been started is something it could return.
 That last step was reasoned and not built.
+2026-12-31, [first-order-core](#first-order-core): with the real builtins, a chain of 512 calls of `1+`, each an instruction of its own, runs in 400 bytes of stack at `-O0` in the driver loop and 384 bytes with tail calls on `g++-16`, the same as 64 of them, and in 82 KB with direct calls, about 160 bytes for each.
+A conditional reaches either successor by a `musttail` call, which the compiler accepts, so it should add no stack, but that was not measured.
+With the default cut there is one instruction, so nothing is chained and the stack does not depend on the chain choice.
+These are the bytes between the caller and the receiver's completion, so they leave out what a builtin uses while it runs.
 
 ### control-channels
 
@@ -400,6 +460,10 @@ That last step was reasoned and not built.
 A `return-from` whose block is lexically visible in the same function can complete the block's receiver directly, which is what the continuation-passing form is for.
 An exit that crosses a function boundary needs `set_stopped` with the target and payload in the context, as the `smdlisp` backend did.
 `handler-bind` runs its handler without unwinding, so it needs a handler stack in the context and no channel at all.
+**Log.**
+2026-12-31: [first-order-core](#first-order-core) uses the error channel for what the machine calls `outcome` with a `parse_error`, which is a signal that nothing handles.
+A handler has to run before that completion, so [exits-and-handlers](#exits-and-handlers) needs a call at the point where a direct-style builtin has returned its diagnostic; the encoding has exactly one such point for each step.
+That was reasoned and not tried.
 
 ### higher-order-builtins
 
@@ -410,7 +474,8 @@ An exit that crosses a function boundary needs `set_stopped` with the target and
 ### compile-time-cost
 
 **Question.** What does compiling a program this way cost in time, memory, symbol length and object size?
-**Status.** OPEN for the real core tree.
+**Status.** Measured for first-order programs by [first-order-core](#first-order-core), and OPEN at the size that [cost-at-scale](#cost-at-scale) asks for.
+The encoding's cost is small and the front end's memory grows with about the square of the program, which stops a program at around a hundred terms.
 For a toy language the encoding of [linear-encoding](#linear-encoding) grows no faster than the program up to 4095 nodes, and its front end does.
 The operation state's type names its whole continuation, so nesting may grow faster than program size.
 The budget is set from a baseline measured before the first stage.
@@ -446,6 +511,23 @@ In `Debug` it takes 24 seconds as the indexed one does, or 17 against 50 with th
 At `-O3` without sanitizers the indexed chain with tail calls did not finish at 5000 terms; it was stopped after ten and a half minutes with the compiler at 9.4 GB.
 At 500 terms it takes 11 seconds and 975 MB there, and the driver loop does not have the problem.
 The `RelWithDebInfo` configuration is therefore one to measure in [cost-at-scale](#cost-at-scale).
+2026-12-31: [first-order-core](#first-order-core) measured the real front end and the encoding apart, and the front end is the cost that grows.
+In `Debug` on `g++-16`, a translation unit that only reads and elaborates a balanced sum of 16, 32, 64 and 96 terms takes 7.6, 8.3, 10.5 and 13.6 seconds, and 0.9, 1.3, 3.1 and 5.9 GB of compiler memory.
+From 64 to 96 terms memory grows 1.9 times for 1.5 times the program, which is close to its square.
+Planning, instantiating and running the program in a `static_assert` adds 6.2, 6.3, 6.5 and 6.9 seconds, and at 96 terms 0.1 GB.
+Nearly all of that addition is fixed, and it is the interpreter's builtins: every one of them is behind the one function that applies a builtin, and a translation unit with a single call of that function and no program takes 4.7 seconds of compiler time and 13 MB of object more than one without.
+The object is 14.9 MB at 16 terms and 15.1 MB at 96.
+`Asan` and `g++-17` give the same shape.
+The cause inside the front end was not isolated; the compiler keeps the memory of a constant evaluation until it ends, and the front end copies trees and tables of fixed capacity, so the copies are suspect.
+The encoding alone was measured with a core tree built by hand.
+For sums of 64, 256 and 1024 terms it adds 5.7, 9.0 and 13.6 seconds to building the tree, and the whole compile of the largest takes 1.7 GB, so it grows much more slowly than the program.
+With every builtin made an instruction of its own 1024 terms add 19.6 seconds, and the object is 29.5 MB against 16.6 MB.
+Without the front end the largest sum that runs in a `static_assert` at default limits has about 1500 terms, where `-fconstexpr-ops-limit` stops it.
+At default compiler limits the largest balanced sum that compiles and runs in a `static_assert` within 12 GB has 122 terms, and needs 9.7 GB; 127 terms need more than 18 GB, and at 128 `-fconstexpr-ops-limit` is exceeded as well.
+The largest sum with a conditional at each join has 27 terms, and the deepest nest of bindings has 25, stopped in the same way, and a chain of calls stops at 92 by `-fconstexpr-depth`.
+In each family the limit is the same for reading and elaborating alone, so the encoding is never what stops a program.
+Checking the 1002 supported corpus entries this way is expensive in itself, because each entry is read and elaborated, and run on the machine, during constant evaluation: 32 entries take two minutes and 2.2 GB to compile in `Debug` and over three minutes and 3.4 GB in `Asan`, and the test executable is 0.6 and 1.2 GB.
+A later stage that supports more of the corpus should not multiply that, for instance by checking most entries at runtime only.
 
 ### program-interface
 
