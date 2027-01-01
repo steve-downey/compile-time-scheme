@@ -717,6 +717,42 @@ class machine {
     /// return it as a fresh string.
     constexpr auto apply_print(builtin_op op, arg_list const &args) -> void;
 
+    /// WRITE and WRITE-TO-STRING: sets @p style from the keywords in
+    /// @p keys, `:escape`, `:base` and `:radix`, and returns false if it
+    /// signaled a `type-error` for a base that is not from 2 to 36.
+    [[nodiscard]] constexpr auto
+    style_from_keys(print_style &style,
+                    std::array<std::optional<value>, 4> const &keys) -> bool;
+
+    /// The stream functions: makes, writes to, empties, asks about and
+    /// closes a string output stream, as @p op says, with @p args.
+    constexpr auto apply_stream(builtin_op op, arg_list const &args) -> void;
+
+    /// The stream @p designator names: a stream itself, or
+    /// `*standard-output*` for `nil` or `t`. Nothing after signaling a
+    /// `type-error` for anything else.
+    [[nodiscard]] constexpr auto designated_stream(value const &designator)
+        -> std::optional<value_stream>;
+
+    /// The value of `*standard-output*`. While the variable has none, the
+    /// first call makes a string output stream its global value, so a
+    /// program's output collects there until it reads it.
+    [[nodiscard]] constexpr auto standard_output() -> foundation::result<value>;
+
+    /// Appends @p text to @p stream, and returns false if it signaled an
+    /// `error` for a closed stream or the heap is full.
+    [[nodiscard]] constexpr auto write_text(value_stream stream,
+                                            std::string_view text) -> bool;
+
+    /// Returns true if the next character written to @p stream would start
+    /// a line.
+    [[nodiscard]] constexpr auto at_line_start(value_stream stream) const
+        -> bool;
+
+    /// GET-OUTPUT-STREAM-STRING: completes with the text written to
+    /// @p stream as a fresh string, and empties the stream.
+    constexpr auto take_output(value_stream stream) -> void;
+
     /// COERCE: converts a real to a float type, returns an object of a
     /// number type it already has, or of T, and signals a `type-error` for
     /// one it does not have.
@@ -1008,6 +1044,13 @@ struct machine<Limits, CoreTree, SymbolTable>::leaf_visitor {
         if (!bound) {
             bound = print_variable_default(self->symbols_.name(leaf.id),
                                            self->known_);
+        }
+        if (!bound && self->symbols_.name(leaf.id) == "*STANDARD-OUTPUT*") {
+            auto const made = self->standard_output();
+            if (!made.has_value()) {
+                return outcome{made.error()};
+            }
+            bound = made.value();
         }
         if (!bound) {
             // Signaling pushes a frame and leaves the machine's own pending
@@ -1850,6 +1893,10 @@ machine<Limits, CoreTree, SymbolTable>::invoke(function_binding const &target,
         }
         if (prints(*op)) {
             apply_print(*op, args);
+            return;
+        }
+        if (streams(*op)) {
+            apply_stream(*op, args);
             return;
         }
         auto applied = apply_builtin(*op, args, store_, known_);
@@ -3928,9 +3975,14 @@ inline constexpr std::array<std::string_view, 4> compare_keyword_names{
 inline constexpr std::array<std::string_view, 2> bound_keyword_names{":START",
                                                                      ":END"};
 
-/// The keywords WRITE-TO-STRING accepts, in order.
-inline constexpr std::array<std::string_view, 3> write_keyword_names{
-    ":ESCAPE", ":BASE", ":RADIX"};
+/// The keywords WRITE accepts, in order; WRITE-TO-STRING accepts the
+/// first three.
+inline constexpr std::array<std::string_view, 4> write_keyword_names{
+    ":ESCAPE", ":BASE", ":RADIX", ":STREAM"};
+
+/// The keyword CLOSE accepts. A string output stream has nothing to
+/// abort, so `:abort` changes nothing.
+inline constexpr std::array<std::string_view, 1> close_keyword_names{":ABORT"};
 
 /// The keywords MAKE-STRING accepts, in order. The element type is
 /// accepted and not read: every string holds characters.
@@ -4232,10 +4284,18 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_print(
         return;
     }
     if (op == builtin_op::format_) {
-        if (!is_false(args[0], known_)) {
+        if (std::holds_alternative<value_string>(args[0])) {
             signal_error(condition_type::error, args[0], nil_value(known_),
-                         "format: only a destination of nil is implemented");
+                         "format: a string destination is not implemented");
             return;
+        }
+        // Nil asks for a string; t or a stream names where to write.
+        std::optional<value_stream> destination;
+        if (!is_false(args[0], known_)) {
+            destination = designated_stream(args[0]);
+            if (!destination) {
+                return;
+            }
         }
         auto const *control = std::get_if<value_string>(&args[1]);
         if (control == nullptr) {
@@ -4248,8 +4308,9 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_print(
         std::string const spelled{store_.string(control->ref)};
         std::vector<value> const arguments(std::next(args.begin(), 2),
                                            args.end());
-        auto const text =
-            format_text(spelled, arguments, store_, symbols_, *style, limit);
+        bool const line_start = !destination || at_line_start(*destination);
+        auto const text = format_text(spelled, arguments, store_, symbols_,
+                                      *style, limit, line_start);
         if (!text) {
             if (text.error().storage) {
                 complete(
@@ -4260,7 +4321,11 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_print(
                          text.error().message);
             return;
         }
-        keep(*text);
+        if (!destination) {
+            keep(*text);
+        } else if (write_text(*destination, *text)) {
+            complete(outcome{nil_value(known_)});
+        }
         return;
     }
     if (op == builtin_op::write_to_string) {
@@ -4271,20 +4336,8 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_print(
                          nil_value(known_), "bad keyword arguments");
             return;
         }
-        if ((*keys)[0]) {
-            style->escape = !is_false(*(*keys)[0], known_);
-        }
-        if ((*keys)[1]) {
-            auto const *n = std::get_if<value_fixnum>(&*(*keys)[1]);
-            if (n == nullptr || n->value < 2 || n->value > 36) {
-                signal_type_error(*(*keys)[1], "(INTEGER 2 36)",
-                                  "the base must be an integer from 2 to 36");
-                return;
-            }
-            style->base = n->value;
-        }
-        if ((*keys)[2]) {
-            style->radix = !is_false(*(*keys)[2], known_);
+        if (!style_from_keys(*style, *keys)) {
+            return;
         }
     }
     auto const text = print_value(args[0], store_, symbols_, *style, limit);
@@ -4295,6 +4348,290 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_print(
     keep(text.value());
 }
 // 3638f518-4aa1-4847-8552-e1b12840d6d6 end
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::style_from_keys(
+    print_style &style, std::array<std::optional<value>, 4> const &keys)
+    -> bool {
+    if (keys[0]) {
+        style.escape = !is_false(*keys[0], known_);
+    }
+    if (keys[1]) {
+        auto const *n = std::get_if<value_fixnum>(&*keys[1]);
+        if (n == nullptr || n->value < 2 || n->value > 36) {
+            signal_type_error(*keys[1], "(INTEGER 2 36)",
+                              "the base must be an integer from 2 to 36");
+            return false;
+        }
+        style.base = n->value;
+    }
+    if (keys[2]) {
+        style.radix = !is_false(*keys[2], known_);
+    }
+    return true;
+}
+
+// 7d078747-958c-422e-a47e-232f024685b5
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::standard_output()
+    -> foundation::result<value> {
+    auto const id = symbol::intern_checked(symbols_, "*STANDARD-OUTPUT*");
+    if (!id.has_value()) {
+        return id.error();
+    }
+    if (auto const bound = symbols_.value(id.value())) {
+        return *bound;
+    }
+    return foundation::fmap(
+        [this, &id](value const &cell) {
+            value const stream{value_stream{as_cons(cell)}};
+            symbols_.set_value(id.value(), stream);
+            return stream;
+        },
+        store_.cons(nil_value(known_), nil_value(known_)));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::designated_stream(
+    value const &designator) -> std::optional<value_stream> {
+    if (auto const *stream = std::get_if<value_stream>(&designator)) {
+        return *stream;
+    }
+    if (!is_false(designator, known_) && !is_symbol(designator, known_.t)) {
+        signal_type_error(designator, "(OR STREAM BOOLEAN)",
+                          "not a stream designator");
+        return std::nullopt;
+    }
+    // `cl` has no terminal, so t names `*standard-output*` as nil does.
+    auto const standard = standard_output();
+    if (!standard.has_value()) {
+        complete(outcome{standard.error()});
+        return std::nullopt;
+    }
+    if (auto const *stream = std::get_if<value_stream>(&standard.value())) {
+        return *stream;
+    }
+    signal_type_error(standard.value(), "STREAM",
+                      "*standard-output* is not a stream");
+    return std::nullopt;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::write_text(
+    value_stream stream, std::string_view text) -> bool {
+    if (!is_false(store_.cell(stream.cell).cdr, known_)) {
+        signal_error(condition_type::error, value{stream}, nil_value(known_),
+                     "the stream is closed");
+        return false;
+    }
+    if (text.empty()) {
+        return true;
+    }
+    value const written = store_.cell(stream.cell).car;
+    auto const added =
+        foundation::and_then(store_.make_string(text), [&](value const &piece) {
+            return store_.cons(piece, written);
+        });
+    if (!added.has_value()) {
+        complete(outcome{added.error()});
+        return false;
+    }
+    store_.set_car(stream.cell, added.value());
+    return true;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::at_line_start(value_stream stream) const
+    -> bool {
+    value const &written = store_.cell(stream.cell).car;
+    if (is_false(written, known_)) {
+        return true;
+    }
+    // The latest string is never empty.
+    value const &latest = store_.cell(as_cons(written)).car;
+    return store_.string(std::get<value_string>(latest).ref).back() == '\n';
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::take_output(value_stream stream)
+    -> void {
+    // The strings are kept latest first, so they are joined in reverse.
+    auto const pieces = store_.list(store_.cell(stream.cell).car) |
+                        std::ranges::to<std::vector<value>>();
+    std::string const joined = std::ranges::fold_left(
+        pieces | std::views::reverse, std::string{},
+        [this](std::string text, value const &piece) {
+            text += store_.string(std::get<value_string>(piece).ref);
+            return text;
+        });
+    auto const made = store_.make_string(std::string_view{joined});
+    if (made.has_value()) {
+        store_.set_car(stream.cell, nil_value(known_));
+    }
+    complete(to_outcome(made));
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_stream(
+    builtin_op op, arg_list const &args) -> void {
+    if (op == builtin_op::make_string_output_stream) {
+        complete(to_outcome(foundation::fmap(
+            [](value const &cell) {
+                return value{value_stream{as_cons(cell)}};
+            },
+            store_.cons(nil_value(known_), nil_value(known_)))));
+        return;
+    }
+    if (op == builtin_op::streamp) {
+        complete(outcome{boolean_value(
+            std::holds_alternative<value_stream>(args[0]), known_)});
+        return;
+    }
+    // The optional stream argument, after @p first arguments.
+    auto const stream_after = [&](int first) {
+        return designated_stream(args.size() > first ? args[first]
+                                                     : nil_value(known_));
+    };
+    switch (op) {
+    case builtin_op::get_output_stream_string:
+    case builtin_op::output_stream_p:
+    case builtin_op::input_stream_p:
+    case builtin_op::open_stream_p:
+    case builtin_op::close: {
+        auto const *stream = std::get_if<value_stream>(&args[0]);
+        if (stream == nullptr) {
+            signal_type_error(args[0], "STREAM", "not a stream");
+            return;
+        }
+        if (op == builtin_op::get_output_stream_string) {
+            take_output(*stream);
+            return;
+        }
+        if (op == builtin_op::close) {
+            if (!read_keys(args, 1, detail::close_keyword_names, 0b1U)) {
+                signal_error(condition_type::program_error, nil_value(known_),
+                             nil_value(known_), "bad keyword arguments");
+                return;
+            }
+            store_.set_cdr(stream->cell, boolean_value(true, known_));
+            complete(outcome{boolean_value(true, known_)});
+            return;
+        }
+        bool const open = is_false(store_.cell(stream->cell).cdr, known_);
+        complete(
+            outcome{boolean_value(op == builtin_op::output_stream_p ||
+                                      (op == builtin_op::open_stream_p && open),
+                                  known_)});
+        return;
+    }
+    case builtin_op::write_char: {
+        auto const *character = std::get_if<value_character>(&args[0]);
+        if (character == nullptr) {
+            signal_type_error(args[0], "CHARACTER", "not a character");
+            return;
+        }
+        auto const stream = stream_after(1);
+        if (stream &&
+            write_text(*stream, std::string_view{&character->value, 1})) {
+            complete(outcome{args[0]});
+        }
+        return;
+    }
+    case builtin_op::terpri: {
+        auto const stream = stream_after(0);
+        if (stream && write_text(*stream, "\n")) {
+            complete(outcome{nil_value(known_)});
+        }
+        return;
+    }
+    case builtin_op::fresh_line: {
+        auto const stream = stream_after(0);
+        if (!stream) {
+            return;
+        }
+        bool const needed = !at_line_start(*stream);
+        if (!needed || write_text(*stream, "\n")) {
+            complete(outcome{boolean_value(needed, known_)});
+        }
+        return;
+    }
+    case builtin_op::write_string:
+    case builtin_op::write_line: {
+        auto const *text = std::get_if<value_string>(&args[0]);
+        if (text == nullptr) {
+            signal_type_error(args[0], "STRING", "not a string");
+            return;
+        }
+        auto const keys =
+            read_keys(args, std::min(2, static_cast<int>(args.size())),
+                      detail::bound_keyword_names, 0b11U);
+        if (!keys) {
+            signal_error(condition_type::program_error, nil_value(known_),
+                         nil_value(known_), "bad keyword arguments");
+            return;
+        }
+        auto const stream = stream_after(1);
+        if (!stream) {
+            return;
+        }
+        auto const bounds =
+            read_bounds((*keys)[0], (*keys)[1], text->ref.length);
+        if (!bounds) {
+            return;
+        }
+        std::string written{store_.string(text->ref).substr(
+            bounds->first, bounds->second - bounds->first)};
+        if (op == builtin_op::write_line) {
+            written += '\n';
+        }
+        if (write_text(*stream, written)) {
+            complete(outcome{args[0]});
+        }
+        return;
+    }
+    default:
+        break;
+    }
+    // PRIN1, PRINC, PRINT and WRITE.
+    auto style = current_style(op != builtin_op::princ);
+    if (!style) {
+        return;
+    }
+    std::optional<value_stream> stream;
+    if (op == builtin_op::write_) {
+        auto const keys =
+            read_keys(args, 1, detail::write_keyword_names, 0b1111U);
+        if (!keys) {
+            signal_error(condition_type::program_error, nil_value(known_),
+                         nil_value(known_), "bad keyword arguments");
+            return;
+        }
+        if (!style_from_keys(*style, *keys)) {
+            return;
+        }
+        stream = designated_stream((*keys)[3].value_or(nil_value(known_)));
+    } else {
+        stream = stream_after(1);
+    }
+    if (!stream) {
+        return;
+    }
+    auto const text = print_value(args[0], store_, symbols_, *style,
+                                  decltype(store_)::string_capacity());
+    if (!text.has_value()) {
+        complete(outcome{text.error()});
+        return;
+    }
+    // PRINT starts a line and ends with a space (CLHS 22.3.1).
+    std::string const written =
+        op == builtin_op::print ? "\n" + text.value() + " " : text.value();
+    if (write_text(*stream, written)) {
+        complete(outcome{args[0]});
+    }
+}
+// 7d078747-958c-422e-a47e-232f024685b5 end
 
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::apply_text(

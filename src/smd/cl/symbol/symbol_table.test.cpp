@@ -281,3 +281,22 @@ static_assert(clearing_one_operator_slot_leaves_the_others());
 TEST_CASE("SymbolTableTest - ClearingOneOperatorSlotLeavesTheOthers") {
     CHECK(clearing_one_operator_slot_leaves_the_others());
 }
+
+namespace {
+// The standard special variables `cl` gives a meaning to are special as
+// soon as they are interned, with no value until the program gives one.
+constexpr auto standard_specials_are_special_when_interned() -> bool {
+    table symbols;
+    auto const output = symbols.intern("*STANDARD-OUTPUT*");
+    auto const base = symbols.intern("*PRINT-BASE*");
+    auto const other = symbols.intern("*OUTPUT*");
+    return smd::cl::symbol::is_standard_special("*STANDARD-OUTPUT*") &&
+           !smd::cl::symbol::is_standard_special("*STANDARD-INPUT*") &&
+           symbols.is_special(output) && symbols.is_special(base) &&
+           !symbols.is_special(other) && !symbols.value(output);
+}
+} // namespace
+static_assert(standard_specials_are_special_when_interned());
+TEST_CASE("SymbolTableTest - StandardSpecials") {
+    CHECK(standard_specials_are_special_when_interned());
+}
