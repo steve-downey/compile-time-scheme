@@ -217,6 +217,10 @@ lint-manual: venv
 lint-manual: ## Run all manual tools in pre-commit
 	$(PRE_COMMIT) run --hook-stage manual -a
 
+.PHONY: algorithm-checks
+algorithm-checks: ## Run the algorithms-check clang-tidy plugin where ALGORITHMS_CHECK_PLUGIN names one
+	scripts/algorithm-checks.sh
+
 .PHONY: coverage
 coverage: ## Build and run the tests with the GCOV profile and process the results
 coverage: venv $(_build_path)/CMakeCache.txt
