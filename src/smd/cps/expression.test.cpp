@@ -35,6 +35,13 @@ constexpr auto nested_tree() -> expression<16> {
     return tree;
 }
 
+// The control for the symbol check looks in this executable for the functions
+// of the parser, to show that the check's pattern finds them in a binary that
+// parses at runtime. An optimizing build can inline the parser whole into the
+// tests, so the address of one function is kept, and that function is then
+// emitted whatever was inlined.
+[[gnu::used]] constinit auto *const kept_parser = &parse_expression<16>;
+
 constexpr auto parses_to_nested_tree(std::string_view source) -> bool {
     auto const parsed = parse_expression<16>(source);
     return parsed.has_value() && parsed.value() == nested_tree();
