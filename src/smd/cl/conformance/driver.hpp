@@ -458,10 +458,8 @@ struct basic_program_report {
     core::core_tree<CoreNodes, CoreChildren>
         program{}; ///< Owned function bodies.
     eval::symbol_table<MaxSymbols, MaxNameChars>
-        symbols{}; ///< Owned names and slots.
-    eval::heap<Limits.cells, Limits.string_chars, Limits.closures,
-               Limits.digits, Limits.ratios>
-        store{}; ///< Owned objects.
+        symbols{};                  ///< Owned names and slots.
+    eval::heap_for<Limits> store{}; ///< Owned objects.
 };
 
 /// The report with the convenience driver's default capacities.

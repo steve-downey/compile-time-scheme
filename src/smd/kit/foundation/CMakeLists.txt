@@ -23,6 +23,7 @@ target_sources(
                 parse_error.hpp
                 result.hpp
                 result_instances.hpp
+                segmented_vector.hpp
                 source_pos.hpp
                 source_span.hpp
                 static_vector.hpp
@@ -53,6 +54,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
             parse_error.test.cpp
             result.test.cpp
             result_instances.test.cpp
+            segmented_vector.test.cpp
             source_pos.test.cpp
             source_span.test.cpp
             static_vector.test.cpp

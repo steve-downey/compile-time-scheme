@@ -1,6 +1,6 @@
 # BL-0019: a program is compiled and run in one constant evaluation
 
-- **Status:** open — the lane is admitted in `docs/cl-language-plan.md` § 4 and its first step is in: a function in an image built by the compiler is called at run time; storage that grows and reclaims nothing is next; the owner's direction, 2026-12-31
+- **Status:** open — the lane is admitted in `docs/cl-language-plan.md` § 4 and two steps are in: a function in an image built by the compiler is called at run time, and the image can be given storage that grows and reclaims nothing; passing data to a call, resume and linking are open; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey of what compiling and running a program costs, asked for on 2026-12-30 alongside the language spine. The question was whether linking and running could be deferred to run time, and not only done in constant evaluation.
 - **Frozen-tree impact:** none.
@@ -34,16 +34,20 @@ The report now carries how many activations its run numbered, and a call goes on
 Without it a closure kept in the image, which had captured a block that exited while the image was built, exited from a live block of the same number in the later call; in one run the same program is the error "target has already exited".
 Resume has to carry the count in the same way.
 
-Next, the run-time machine gets storage that grows, behind the heap interface it has now, and reclaims nothing.
+The storage that grows is in too.
+`eval::basic_heap` keeps its objects in pools that are a policy: `fixed_pools` are the `static_vector`s the heap had, and `growing_pools` are `kit::foundation::segmented_vector`s, which allocate in blocks and never move an element.
+`eval::limits` has a `grows` field, and a machine whose limits grow has a growing heap and a growing stack of frames, and no budget of steps to speak of.
+`conformance::with_growing_storage` copies an image into a report with such limits, each object under the handle it had, and `grow` and `run_function` in `compiled_image.hpp` are that and the call, compiled once.
+Nothing is reclaimed, so a call is bounded by memory.
+The symbol table and the core tree keep their capacities, because a call interns little and elaborates nothing.
 
-The files are `src/smd/cl/conformance/driver.hpp` for resume, `src/smd/cl/conformance/image.hpp` and the compiled driver for running later, and `src/smd/cl/eval/heap.hpp` for the storage.
+The files are `src/smd/cl/conformance/driver.hpp` for resume, `src/smd/cl/conformance/image.hpp`, the compiled driver and `compiled_image.hpp` for running later, and `src/smd/cl/eval/heap.hpp` and `src/smd/kit/foundation/segmented_vector.hpp` for the storage.
 Linking is new.
 
 ## Why it is not done
 
 Resume was tried on the day this was written and works, but as an experiment outside the tree.
 What resuming and linking mean for the language is not decided: `docs/cl-language-plan.md` records that this evaluator's order is a source evaluator's and that `compile-file` and `eval-when` are not implemented.
-The storage that grows is not written.
 Linking has not been tried at all.
 
 ## Evidence
@@ -102,14 +106,23 @@ The object file of that `main` is 759 KB at `-O2`, most of it the one image it n
 `eval::limits` gives a program 1024 cells, a lexical environment is cons cells in that heap (`src/smd/cl/eval/environment.hpp`), and nothing is reclaimed.
 That is a fair bound for a test and a poor one for a program meant to run.
 
+**With storage that grows.**
+On the stack's branch, a `constexpr` image that defines `fib` and a function that recurses to the depth of its argument was copied with `with_growing_storage` and called at run time, built at `-O1`.
+`(fib 25)` is 75025 and a recursion 100,000 deep returns, together in 0.76 s and 244 MB, where the image itself reports "heap is full" and "control stack overflow" for both.
+The same calls at smaller sizes run clean under the address and undefined-behaviour sanitizers.
+The 244 MB is what nothing reclaimed costs: every environment a call made is still there when it returns.
+
 ## Open questions
 
 - Which forms run when the image is built and which when it is loaded? This is `compile-file` and `eval-when`, and a macro's expander has to run at build time whatever the answer.
 - Is resume a member of the driver, replacing `evaluate_program`'s body, or a second entry beside it?
 - How does a caller pass a list or a string to a function in an image?
-- Decision D14 keeps capacity out of the value types, so storage that grows should be a change of storage and nothing else. Is it? Not tried.
-- When the run-time machine comes to reclaim environments, how does it, given that a closure may hold one?
+- Decision D14 keeps capacity out of the value types, so storage that grows should be a change of storage and nothing else. It was: no value type, builtin or machine step changed, only what the heap and the frame stack are made of.
+- A bignum is interned by searching the digit pool, and a ratio by searching the ratios, so making many of either is quadratic. That was bounded by the pools' capacities and is not now.
+- A growing machine has no budget of steps, so a program that does not end does not end. Does a run-time call want a budget the caller sets?
+- When the run-time machine comes to reclaim environments, how does it, given that a closure may hold one? Until it does, a long-running program holds everything it ever bound.
 - Does resuming have to copy the whole image? A copy is cheap in operations (zero-initialising the core tree costs 65,024), and it is half a megabyte at run time.
+- Does a call have to copy the heap? `call_function` copies it three times: into the image it returns, into the machine and back. With storage that grows, each call is then linear in everything the image has ever allocated.
 - Is linking wanted at all, or is a chain of images, each resumed from the last, enough?
 - Does the sender backend (`src/smd/cl/sender/`) run an image, or only a machine it was handed?
 
@@ -123,6 +136,6 @@ The storage policy and the semantics are design work of the size of a spine step
 
 This is a lane in the sense of `docs/cl-language-plan.md` § 4, "Later lanes and their admission criteria", and it is admitted there.
 The owner has chosen its first target and its storage, and it lands through a feature branch of stacked pull requests.
-The storage step is next.
+Passing a list or a string to a call is the next thing a program that runs later needs.
 Resume alone is worth taking earlier only if something wants the installed library as an image.
 That saves a program the install, which is 0.55M operations of the 8.7M the smallest program costs ([BL-0016](BL-0016-standard-name-lookup.md)), so it is not a reason by itself.

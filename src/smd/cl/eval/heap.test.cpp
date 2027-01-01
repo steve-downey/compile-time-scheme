@@ -11,16 +11,21 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <ranges>
 #include <string_view>
+#include <variant>
 
 using smd::cl::eval::as_cons;
+using smd::cl::eval::bignum_digit;
 using smd::cl::eval::closure_ref;
 using smd::cl::eval::cons_ref;
+using smd::cl::eval::growing_heap;
 using smd::cl::eval::heap;
 using smd::cl::eval::standard_symbols;
 using smd::cl::eval::value;
+using smd::cl::eval::value_bignum;
 using smd::cl::eval::value_fixnum;
 using smd::cl::eval::value_string;
 using smd::cl::eval::value_symbol;
@@ -242,6 +247,104 @@ constexpr auto too_many_closures_is_diagnosed() -> bool {
            !store.make_closure(1, nil()).has_value();
 }
 
+// ------------------------------------------------------------------
+// A heap that grows
+// ------------------------------------------------------------------
+
+// The pools' first blocks hold 1024 elements each. Five thousand cells are
+// made without a diagnosis, and the first one is where it was.
+constexpr auto a_growing_heap_is_not_full() -> bool {
+    growing_heap store;
+    auto const first = store.cons(number(0), nil());
+    auto const &held = store.cell(as_cons(first.value()));
+    auto const all =
+        std::ranges::all_of(std::views::iota(1, 5000), [&store](int n) {
+            return store.cons(number(n), nil()).has_value();
+        });
+    return all && held.car == number(0) &&
+           &store.cell(as_cons(first.value())) == &held;
+}
+
+// Four hundred strings of eight characters pass two block edges, where a
+// string that does not fit starts the next block. Each is whole, and a
+// view of the first string is still good at the end.
+constexpr auto a_growing_heap_keeps_a_string_whole() -> bool {
+    growing_heap store;
+    auto const first = store.make_string("first");
+    auto const view = store.string(std::get<value_string>(first.value()).ref);
+    auto const all =
+        std::ranges::all_of(std::views::iota(0, 400), [&store](int) {
+            auto const made = store.make_string("abcdefgh");
+            return made.has_value() &&
+                   store.string(std::get<value_string>(made.value()).ref) ==
+                       "abcdefgh";
+        });
+    return all && view == "first";
+}
+
+// A string longer than the first blocks goes in the first block that
+// holds it.
+constexpr auto a_growing_heap_holds_a_long_string() -> bool {
+    growing_heap store;
+    auto const made = store.make_string(std::views::repeat('x', 3000));
+    if (!made.has_value()) {
+        return false;
+    }
+    auto const text = store.string(std::get<value_string>(made.value()).ref);
+    return text.size() == 3000 &&
+           std::ranges::all_of(text, [](char c) { return c == 'x'; });
+}
+
+// Seventy bignums of sixteen digits pass a block edge, where one that
+// does not fit starts the next block. Each reads back, and the first one
+// made is found again under the handle it had.
+constexpr auto a_growing_heap_interns_bignums() -> bool {
+    growing_heap store;
+    std::array<bignum_digit, 2> const one{1, 1};
+    auto const first = store.make_bignum(false, one);
+    auto const all = std::ranges::all_of(std::views::iota(2, 72), [&store](
+                                                                      int n) {
+        std::array<bignum_digit, 16> digits{};
+        digits.fill(static_cast<bignum_digit>(n));
+        auto const made = store.make_bignum(false, digits);
+        return made.has_value() &&
+               std::ranges::equal(store.bignum_digits(
+                                      std::get<value_bignum>(made.value()).ref),
+                                  digits);
+    });
+    auto const again = store.make_bignum(false, one);
+    return all && first.has_value() && again.has_value() &&
+           first.value() == again.value();
+}
+
+// A growing heap made from a fixed one holds each object under the handle
+// the fixed one gave it, and then takes more than the fixed one could.
+constexpr auto a_grown_heap_holds_what_the_fixed_one_held() -> bool {
+    heap<2, 16, 1> fixed;
+    auto const list = fixed.cons(number(1), nil());
+    auto const pair = fixed.cons(number(2), list.value());
+    auto const text = fixed.make_string("abc");
+    auto const empty = fixed.make_string("");
+    std::array<bignum_digit, 2> const digits{7, 9};
+    auto const big = fixed.make_bignum(true, digits);
+    auto const made = fixed.make_closure(3, list.value());
+    if (fixed.cons(number(3), nil()).has_value()) {
+        return false;
+    }
+    growing_heap grown{fixed};
+    auto const more = grown.cons(number(3), pair.value());
+    return more.has_value() &&
+           std::ranges::equal(grown.list(more.value()),
+                              std::array{number(3), number(2), number(1)}) &&
+           grown.string(std::get<value_string>(text.value()).ref) == "abc" &&
+           grown.string(std::get<value_string>(empty.value()).ref).empty() &&
+           std::ranges::equal(
+               grown.bignum_digits(std::get<value_bignum>(big.value()).ref),
+               digits) &&
+           grown.make_bignum(true, digits).value() == big.value() &&
+           grown.closure_at(made.value()).lambda_node == 3;
+}
+
 } // namespace
 
 static_assert(list_view_yields_elements_in_order());
@@ -259,6 +362,11 @@ static_assert(closures_remember_node_and_environment());
 static_assert(a_full_heap_is_diagnosed());
 static_assert(a_full_string_pool_is_diagnosed());
 static_assert(too_many_closures_is_diagnosed());
+static_assert(a_growing_heap_is_not_full());
+static_assert(a_growing_heap_keeps_a_string_whole());
+static_assert(a_growing_heap_holds_a_long_string());
+static_assert(a_growing_heap_interns_bignums());
+static_assert(a_grown_heap_holds_what_the_fixed_one_held());
 
 TEST_CASE("HeapTest - HeaderIsIdempotent") { REQUIRE(true); }
 
@@ -284,4 +392,12 @@ TEST_CASE("HeapTest - CapacityIsDiagnosed") {
     CHECK(a_full_heap_is_diagnosed());
     CHECK(a_full_string_pool_is_diagnosed());
     CHECK(too_many_closures_is_diagnosed());
+}
+
+TEST_CASE("HeapTest - AHeapThatGrows") {
+    CHECK(a_growing_heap_is_not_full());
+    CHECK(a_growing_heap_keeps_a_string_whole());
+    CHECK(a_growing_heap_holds_a_long_string());
+    CHECK(a_growing_heap_interns_bignums());
+    CHECK(a_grown_heap_holds_what_the_fixed_one_held());
 }

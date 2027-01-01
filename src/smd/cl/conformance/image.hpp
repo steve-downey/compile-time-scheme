@@ -61,6 +61,47 @@ call_function(basic_program_report<Limits, CoreNodes, CoreChildren, MaxSymbols,
     -> basic_program_report<Limits, CoreNodes, CoreChildren, MaxSymbols,
                             MaxNameChars>;
 
+/// Returns @p image with storage that grows: the same program, names and
+/// objects, each object under the handle it has in @p image, in a report
+/// whose machine allocates cells, characters, digits, closures and frames
+/// as a call needs them and has no budget of steps.
+///
+/// An image the compiler built has capacities, because a constant has a
+/// size. A call into it has only what the program left of them. A call
+/// into what this returns is bounded by memory, and reclaims nothing.
+///
+/// What it returns allocates, so it is not usable as a constant, though a
+/// constant evaluation may make one and call into it.
+template <eval::limits Limits, int CoreNodes, int CoreChildren, int MaxSymbols,
+          int MaxNameChars>
+    requires(!Limits.grows)
+[[nodiscard]] constexpr auto with_growing_storage(
+    basic_program_report<Limits, CoreNodes, CoreChildren, MaxSymbols,
+                         MaxNameChars> const &image)
+    -> basic_program_report<eval::growing(Limits), CoreNodes, CoreChildren,
+                            MaxSymbols, MaxNameChars>;
+
+template <eval::limits Limits, int CoreNodes, int CoreChildren, int MaxSymbols,
+          int MaxNameChars>
+    requires(!Limits.grows)
+constexpr auto with_growing_storage(
+    basic_program_report<Limits, CoreNodes, CoreChildren, MaxSymbols,
+                         MaxNameChars> const &image)
+    -> basic_program_report<eval::growing(Limits), CoreNodes, CoreChildren,
+                            MaxSymbols, MaxNameChars> {
+    basic_program_report<eval::growing(Limits), CoreNodes, CoreChildren,
+                         MaxSymbols, MaxNameChars>
+        grown;
+    grown.how = image.how;
+    grown.known = image.known;
+    grown.witness_defined = image.witness_defined;
+    grown.activations = image.activations;
+    grown.program = image.program;
+    grown.symbols = image.symbols;
+    grown.store = eval::growing_heap{image.store};
+    return grown;
+}
+
 template <eval::limits Limits, int CoreNodes, int CoreChildren, int MaxSymbols,
           int MaxNameChars>
 constexpr auto

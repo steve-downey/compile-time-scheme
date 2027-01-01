@@ -302,6 +302,7 @@ The rule is therefore one lane at a time in `eval/machine.hpp`.
    Its first step adds a call into a finished program, `conformance::call_function`.
    Of the four shared files it changes only `eval/machine.hpp`, by two members that let a machine go on from another's count of activations.
    Its storage step changes `eval/heap.hpp` and the machine's use of it, so that step takes a slot of its own in the integration order.
+   In `eval/machine.hpp` it adds a field to `limits` and chooses the heap and the frame stack by it; no step of the machine changes.
    `docs/backlog/BL-0019-lisp-images-at-run-time.md` holds what was measured and what is undecided.
 
 **File ownership.**
