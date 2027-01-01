@@ -4,7 +4,10 @@
 #include <smd/cl/conformance/compiled_driver.hpp>
 
 #include <smd/cl/conformance/driver.hpp>
+#include <smd/cl/conformance/image.hpp>
+#include <smd/cl/eval/value.hpp>
 
+#include <span>
 #include <string_view>
 
 namespace smd::cl::conformance {
@@ -12,6 +15,11 @@ namespace smd::cl::conformance {
 auto run_program(std::string_view source, std::string_view witness_name)
     -> program_report {
     return evaluate_program(source, witness_name);
+}
+
+auto run_function(program_report const &image, std::string_view name,
+                  std::span<eval::value const> args) -> program_report {
+    return call_function(image, name, args);
 }
 
 } // namespace smd::cl::conformance

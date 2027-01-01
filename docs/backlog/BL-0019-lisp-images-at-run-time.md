@@ -1,6 +1,6 @@
 # BL-0019: a program is compiled and run in one constant evaluation
 
-- **Status:** open — run later is the first target, on storage that grows and reclaims nothing; the owner's direction, 2026-12-31
+- **Status:** open — the lane is admitted in `docs/cl-language-plan.md` § 4 and its first step is in: a function in an image built by the compiler is called at run time; storage that grows and reclaims nothing is next; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey of what compiling and running a program costs, asked for on 2026-12-30 alongside the language spine. The question was whether linking and running could be deferred to run time, and not only done in constant evaluation.
 - **Frozen-tree impact:** none.
@@ -25,17 +25,25 @@ An image built in constant evaluation and continued at run time, by the same mac
 Two images built apart, on the same base, combined.
 Their symbol tables have to be merged, and every symbol id in the second one's core tree and heap renumbered.
 
-Run later comes first.
-The program is read, expanded and elaborated in constant evaluation, and the machine runs the image in the executable.
-The run-time machine gets storage that grows, behind the heap interface it has now, and reclaims nothing.
+Run later comes first, and its first step is done.
+`conformance::call_function` calls a function by name in an image and returns the image as the call leaves it.
+The program is read, expanded, elaborated and run in one place, which may be a constant evaluation, and the call needs only the machine.
+`conformance::run_function` is that call at the default capacities in the compiled driver of [BL-0018](BL-0018-compile-the-pipeline-once.md), so an executable that calls into a `constexpr` image compiles none of the pipeline.
+The arguments of a call are values that need no storage, such as fixnums; a list or a string has to be made in the image first, and nothing does that yet.
+The report now carries how many activations its run numbered, and a call goes on from that count.
+Without it a closure kept in the image, which had captured a block that exited while the image was built, exited from a live block of the same number in the later call; in one run the same program is the error "target has already exited".
+Resume has to carry the count in the same way.
 
-The files are `src/smd/cl/conformance/driver.hpp` for the first, and whatever [BL-0018](BL-0018-compile-the-pipeline-once.md) adds for the second.
-The third is new.
+Next, the run-time machine gets storage that grows, behind the heap interface it has now, and reclaims nothing.
+
+The files are `src/smd/cl/conformance/driver.hpp` for resume, `src/smd/cl/conformance/image.hpp` and the compiled driver for running later, and `src/smd/cl/eval/heap.hpp` for the storage.
+Linking is new.
 
 ## Why it is not done
 
-Resume and run-later were tried on the day this was written and work, but as an experiment outside the tree.
-What they mean for the language is not decided: `docs/cl-language-plan.md` records that this evaluator's order is a source evaluator's and that `compile-file` and `eval-when` are not implemented.
+Resume was tried on the day this was written and works, but as an experiment outside the tree.
+What resuming and linking mean for the language is not decided: `docs/cl-language-plan.md` records that this evaluator's order is a source evaluator's and that `compile-file` and `eval-when` are not implemented.
+The storage that grows is not written.
 Linking has not been tried at all.
 
 ## Evidence
@@ -98,6 +106,7 @@ That is a fair bound for a test and a poor one for a program meant to run.
 
 - Which forms run when the image is built and which when it is loaded? This is `compile-file` and `eval-when`, and a macro's expander has to run at build time whatever the answer.
 - Is resume a member of the driver, replacing `evaluate_program`'s body, or a second entry beside it?
+- How does a caller pass a list or a string to a function in an image?
 - Decision D14 keeps capacity out of the value types, so storage that grows should be a change of storage and nothing else. Is it? Not tried.
 - When the run-time machine comes to reclaim environments, how does it, given that a closure may hold one?
 - Does resuming have to copy the whole image? A copy is cheap in operations (zero-initialising the core tree costs 65,024), and it is half a megabyte at run time.
@@ -112,7 +121,8 @@ The storage policy and the semantics are design work of the size of a spine step
 
 ## Decision criteria
 
-This is a lane in the sense of `docs/cl-language-plan.md` § 4, "Later lanes and their admission criteria", and its admission is still to be written there.
+This is a lane in the sense of `docs/cl-language-plan.md` § 4, "Later lanes and their admission criteria", and it is admitted there.
 The owner has chosen its first target and its storage, and it lands through a feature branch of stacked pull requests.
+The storage step is next.
 Resume alone is worth taking earlier only if something wants the installed library as an image.
 That saves a program the install, which is 0.55M operations of the 8.7M the smallest program costs ([BL-0016](BL-0016-standard-name-lookup.md)), so it is not a reason by itself.
