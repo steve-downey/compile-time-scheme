@@ -572,6 +572,68 @@ constexpr auto a_used_table_installs_by_searching() -> bool {
            });
 }
 
+// A builtin's arity and families are in its row, and the row is reached
+// from the operation without a search.
+constexpr auto every_row_is_reached_from_its_operation() -> bool {
+    return std::ranges::all_of(builtins, [](builtin_entry const &entry) {
+        return &smd::cl::eval::row_of(entry.op) == &entry;
+    });
+}
+
+constexpr auto a_set_of_families_holds_what_was_put_in_it() -> bool {
+    using smd::cl::eval::builtin_families;
+    using enum smd::cl::eval::builtin_family;
+    auto const both = walks_list | maps_lists;
+    return both.has(walks_list) && both.has(maps_lists) && !both.has(numeric) &&
+           (both | numeric).has(numeric) &&
+           !builtin_families{}.has(walks_list) &&
+           builtin_families{numeric}.has(numeric);
+}
+
+// The families are stated in the rows. A builtin may be in several, and
+// most are in none.
+constexpr auto a_row_states_its_families() -> bool {
+    using smd::cl::eval::builtin_families;
+    using enum smd::cl::eval::builtin_family;
+    auto const families = [](builtin_op op) {
+        return smd::cl::eval::row_of(op).families;
+    };
+    return families(builtin_op::car) == builtin_families{} &&
+           families(builtin_op::member) == builtin_families{walks_list} &&
+           families(builtin_op::mapcar) == (walks_list | maps_lists) &&
+           families(builtin_op::some) ==
+               (walks_list | maps_lists | takes_sequences) &&
+           families(builtin_op::union_) == (walks_list | compares_sets) &&
+           families(builtin_op::add) == builtin_families{numeric} &&
+           families(builtin_op::gcd) == (numeric | integer_function) &&
+           families(builtin_op::ffloor) == (numeric | float_function) &&
+           families(builtin_op::nstring_upcase) ==
+               builtin_families{converts_in_place} &&
+           families(builtin_op::characterp) == builtin_families{text_operation};
+}
+
+// The predicates answer from the row.
+constexpr auto the_predicates_read_the_row() -> bool {
+    using enum smd::cl::eval::builtin_family;
+    return std::ranges::all_of(builtins, [](builtin_entry const &entry) {
+        auto const in = entry.families;
+        auto const op = entry.op;
+        return smd::cl::eval::walks_list(op) == in.has(walks_list) &&
+               smd::cl::eval::maps_lists(op) == in.has(maps_lists) &&
+               smd::cl::eval::compares_sets(op) == in.has(compares_sets) &&
+               smd::cl::eval::is_numeric(op) == in.has(numeric) &&
+               smd::cl::eval::is_integer_function(op) ==
+                   in.has(integer_function) &&
+               smd::cl::eval::is_float_function(op) == in.has(float_function) &&
+               smd::cl::eval::converts_in_place(op) ==
+                   in.has(converts_in_place) &&
+               smd::cl::eval::takes_sequences(op) == in.has(takes_sequences) &&
+               smd::cl::eval::detail::handles_text(op) ==
+                   in.has(text_operation) &&
+               smd::cl::eval::arity_of(op) == entry.arity;
+    });
+}
+
 } // namespace
 
 static_assert(no_builtin_ever_unwinds());
@@ -605,6 +667,10 @@ static_assert(every_builtin_is_installed());
 static_assert(a_table_too_small_is_diagnosed());
 static_assert(builtin_names_are_distinct());
 static_assert(a_used_table_installs_by_searching());
+static_assert(every_row_is_reached_from_its_operation());
+static_assert(a_set_of_families_holds_what_was_put_in_it());
+static_assert(a_row_states_its_families());
+static_assert(the_predicates_read_the_row());
 
 TEST_CASE("BuiltinTest - HeaderIsIdempotent") { REQUIRE(true); }
 
@@ -652,6 +718,13 @@ TEST_CASE("BuiltinTest - Installation") {
     CHECK(a_table_too_small_is_diagnosed());
     CHECK(builtin_names_are_distinct());
     CHECK(a_used_table_installs_by_searching());
+}
+
+TEST_CASE("BuiltinTest - RowsStateArityAndFamilies") {
+    CHECK(every_row_is_reached_from_its_operation());
+    CHECK(a_set_of_families_holds_what_was_put_in_it());
+    CHECK(a_row_states_its_families());
+    CHECK(the_predicates_read_the_row());
 }
 
 namespace {

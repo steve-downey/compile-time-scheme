@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <charconv>
 #include <compare>
 #include <cstdint>
@@ -305,48 +306,97 @@ enum class builtin_op : std::uint16_t {
     mismatch             ///< `(mismatch sequence sequence &key ...)`
 };
 
+/// A family of builtins that one piece of the evaluator treats alike. A
+/// builtin may be in several, and most are in none.
+enum class builtin_family : std::uint16_t {
+    walks_list = 1U << 0U, ///< Walks a list and calls a function it is passed.
+    maps_lists = 1U << 1U, ///< A MAP function, or SOME and its relatives.
+    compares_sets = 1U << 2U,     ///< Compares two lists as sets, or ADJOIN.
+    numeric = 1U << 3U,           ///< Takes numbers: `+` through `/`.
+    integer_function = 1U << 4U,  ///< GCD through LOGBITP.
+    float_function = 1U << 5U,    ///< FFLOOR through FLOAT-RADIX.
+    converts_in_place = 1U << 6U, ///< The NSTRING- case conversions.
+    takes_sequences = 1U << 7U,   ///< Runs on a list, a string or a vector.
+    text_operation = 1U << 8U,    ///< What `apply_text_operation` runs.
+};
+
+/// The set of families one builtin is in.
+struct builtin_families {
+    std::uint16_t bits = 0; ///< One bit for each @ref builtin_family.
+
+    /// The empty set.
+    constexpr builtin_families() = default;
+    /// The set that holds only @p family.
+    constexpr builtin_families(builtin_family family); // NOLINT(*-explicit-*)
+
+    /// Returns true if @p family is in this set.
+    [[nodiscard]] constexpr auto has(builtin_family family) const -> bool;
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(builtin_families, builtin_families)
+        -> bool = default;
+};
+
+/// Returns the set that holds @p left and everything in @p right.
+[[nodiscard]] constexpr auto operator|(builtin_families left,
+                                       builtin_families right)
+    -> builtin_families;
+/// Returns the set that holds @p left and @p right.
+[[nodiscard]] constexpr auto operator|(builtin_family left,
+                                       builtin_family right)
+    -> builtin_families;
+
+constexpr builtin_families::builtin_families(builtin_family family)
+    : bits{static_cast<std::uint16_t>(family)} {}
+
+constexpr auto builtin_families::has(builtin_family family) const -> bool {
+    return (bits & static_cast<std::uint16_t>(family)) != 0;
+}
+
+constexpr auto operator|(builtin_families left, builtin_families right)
+    -> builtin_families {
+    builtin_families both;
+    both.bits = static_cast<std::uint16_t>(left.bits | right.bits);
+    return both;
+}
+
+constexpr auto operator|(builtin_family left, builtin_family right)
+    -> builtin_families {
+    return builtin_families{left} | builtin_families{right};
+}
+
+// The predicates from here to @ref takes_sequences, and @ref arity_of, read
+// the builtin's row in @ref builtins, where its families and its arity are
+// stated. They do not depend on where an operation stands in
+// @ref builtin_op. The functions that map a run of operations onto an
+// enumeration by offset, such as @ref rounding_of and @ref slot_read_by,
+// still do.
+
 /// Returns true if @p op walks a list and calls a function the program
 /// passes it, and so runs on the machine as a sequence of states.
-[[nodiscard]] constexpr auto walks_list(builtin_op op) -> bool {
-    return static_cast<int>(op) >= static_cast<int>(builtin_op::member);
-}
+[[nodiscard]] constexpr auto walks_list(builtin_op op) -> bool;
 
 /// Returns true if @p op is one of the MAP functions or SOME and its
 /// relatives, which walk one or more lists in step and take no keyword
 /// arguments.
-[[nodiscard]] constexpr auto maps_lists(builtin_op op) -> bool {
-    return static_cast<int>(op) >= static_cast<int>(builtin_op::mapcar) &&
-           static_cast<int>(op) <= static_cast<int>(builtin_op::notevery);
-}
+[[nodiscard]] constexpr auto maps_lists(builtin_op op) -> bool;
 
 /// Returns true if @p op compares the elements of two lists as sets, or
 /// adds an item to a list as ADJOIN does.
-[[nodiscard]] constexpr auto compares_sets(builtin_op op) -> bool {
-    return static_cast<int>(op) >= static_cast<int>(builtin_op::union_) &&
-           static_cast<int>(op) <= static_cast<int>(builtin_op::adjoin);
-}
+[[nodiscard]] constexpr auto compares_sets(builtin_op op) -> bool;
 
 /// Returns true if @p op is one of the numeric functions, `+` through `/`,
 /// which take numbers and are applied by one function.
-[[nodiscard]] constexpr auto is_numeric(builtin_op op) -> bool {
-    return static_cast<int>(op) >= static_cast<int>(builtin_op::add) &&
-           static_cast<int>(op) <= static_cast<int>(builtin_op::divide);
-}
+[[nodiscard]] constexpr auto is_numeric(builtin_op op) -> bool;
 
 /// Returns true if @p op is one of the integer functions, GCD through
 /// LOGBITP, which @ref detail::apply_integer_function applies. EXPT and
 /// SIGNUM are among them although they also take ratios.
-[[nodiscard]] constexpr auto is_integer_function(builtin_op op) -> bool {
-    return static_cast<int>(op) >= static_cast<int>(builtin_op::gcd) &&
-           static_cast<int>(op) <= static_cast<int>(builtin_op::logbitp);
-}
+[[nodiscard]] constexpr auto is_integer_function(builtin_op op) -> bool;
 
 /// Returns true if @p op is one of the float functions, FFLOOR through
 /// FLOAT-RADIX, which compute with floats whatever their arguments are.
-[[nodiscard]] constexpr auto is_float_function(builtin_op op) -> bool {
-    return static_cast<int>(op) >= static_cast<int>(builtin_op::ffloor) &&
-           static_cast<int>(op) <= static_cast<int>(builtin_op::float_radix);
-}
+[[nodiscard]] constexpr auto is_float_function(builtin_op op) -> bool;
 
 /// How an integer division rounds its quotient: toward negative infinity,
 /// toward positive infinity, toward zero, or to the nearest integer with
@@ -424,12 +474,7 @@ enum class rounding : unsigned char { floor, ceiling, truncate, round };
 
 /// Returns true if @p op is NSTRING-UPCASE, NSTRING-DOWNCASE or
 /// NSTRING-CAPITALIZE, which convert a string in place.
-[[nodiscard]] constexpr auto converts_in_place(builtin_op op) -> bool {
-    return static_cast<int>(op) >=
-               static_cast<int>(builtin_op::nstring_upcase) &&
-           static_cast<int>(op) <=
-               static_cast<int>(builtin_op::nstring_capitalize);
-}
+[[nodiscard]] constexpr auto converts_in_place(builtin_op op) -> bool;
 
 /// Returns which ends STRING-TRIM, STRING-LEFT-TRIM or STRING-RIGHT-TRIM
 /// trims, as a pair of left and right, if @p op is one of them.
@@ -463,12 +508,7 @@ enum class rounding : unsigned char { floor, ceiling, truncate, round };
 /// a list, a string or a vector alike, by walking a fresh list of the
 /// elements. The list functions proper, such as MEMBER, MAPCAR and SORT,
 /// take lists only.
-[[nodiscard]] constexpr auto takes_sequences(builtin_op op) -> bool {
-    return (static_cast<int>(op) >= static_cast<int>(builtin_op::some) &&
-            static_cast<int>(op) <=
-                static_cast<int>(builtin_op::delete_if_not)) ||
-           op == builtin_op::search || op == builtin_op::mismatch;
-}
+[[nodiscard]] constexpr auto takes_sequences(builtin_op op) -> bool;
 
 /// Returns the slot a condition reader reads, if @p op is one.
 [[nodiscard]] constexpr auto slot_read_by(builtin_op op)
@@ -486,6 +526,10 @@ enum class rounding : unsigned char { floor, ceiling, truncate, round };
 struct builtin_arity {
     int least = 0;
     int most = -1;
+
+    // HIDDEN FRIEND
+    friend constexpr auto operator==(builtin_arity, builtin_arity)
+        -> bool = default;
 };
 
 // 17133e21-d839-407d-ae6e-5d4c824ff450
@@ -495,138 +539,7 @@ struct builtin_arity {
 /// table, so a builtin's arity is stated once: the machine signals a
 /// `program-error` from it, and a direct call to @ref apply_builtin reports
 /// the same failure as a diagnosed error.
-[[nodiscard]] constexpr auto arity_of(builtin_op op) -> builtin_arity {
-    switch (op) {
-    case builtin_op::cons:
-    case builtin_op::eq:
-    case builtin_op::eql:
-    case builtin_op::equal:
-    case builtin_op::equalp:
-    case builtin_op::nth:
-    case builtin_op::nthcdr:
-    case builtin_op::rplaca:
-    case builtin_op::rplacd:
-    case builtin_op::elt:
-    case builtin_op::svref:
-    case builtin_op::aref:
-    case builtin_op::string_trim:
-    case builtin_op::string_left_trim:
-    case builtin_op::string_right_trim:
-    case builtin_op::handler_bind:
-    case builtin_op::restart_bind:
-        return {2, 2};
-    case builtin_op::typep:
-        return {2, 3};
-    case builtin_op::gensym:
-    case builtin_op::compute_restarts:
-    case builtin_op::abort:
-    case builtin_op::continue_:
-    case builtin_op::muffle_warning:
-        return {0, 1};
-    case builtin_op::find_restart:
-    case builtin_op::store_value:
-    case builtin_op::use_value:
-    case builtin_op::last:
-        return {1, 2};
-    case builtin_op::subseq:
-    case builtin_op::pairlis:
-        return {2, 3};
-    case builtin_op::digit_char_p:
-    case builtin_op::float_:
-    case builtin_op::floor:
-    case builtin_op::ceiling:
-    case builtin_op::truncate:
-    case builtin_op::round:
-    case builtin_op::ffloor:
-    case builtin_op::fceiling:
-    case builtin_op::ftruncate:
-    case builtin_op::fround:
-    case builtin_op::log:
-    case builtin_op::atan:
-    case builtin_op::float_sign:
-        return {1, 2};
-    case builtin_op::mod:
-    case builtin_op::rem:
-    case builtin_op::expt:
-    case builtin_op::ash:
-    case builtin_op::logbitp:
-    case builtin_op::scale_float:
-    case builtin_op::coerce:
-        return {2, 2};
-    case builtin_op::char_:
-    case builtin_op::schar:
-        return {2, 2};
-    case builtin_op::make_string:
-    case builtin_op::make_array:
-    case builtin_op::write_to_string:
-    case builtin_op::concatenate:
-    case builtin_op::string_upcase:
-    case builtin_op::string_downcase:
-    case builtin_op::string_capitalize:
-    case builtin_op::nstring_upcase:
-    case builtin_op::nstring_downcase:
-    case builtin_op::nstring_capitalize:
-        return {1, -1};
-    case builtin_op::fill:
-    case builtin_op::replace:
-    case builtin_op::map_into:
-        return {2, -1};
-    case builtin_op::map_:
-        return {3, -1};
-    case builtin_op::acons:
-    case builtin_op::set_elt:
-    case builtin_op::set_svref:
-    case builtin_op::set_aref:
-    case builtin_op::set_char:
-        return {3, 3};
-    case builtin_op::subst:
-        return {3, -1};
-    case builtin_op::append:
-    case builtin_op::list:
-    case builtin_op::vector_:
-    case builtin_op::add:
-    case builtin_op::multiply:
-    case builtin_op::gcd:
-    case builtin_op::lcm:
-    case builtin_op::logand:
-    case builtin_op::logior:
-    case builtin_op::logxor:
-    case builtin_op::logeqv:
-    case builtin_op::values:
-    case builtin_op::nconc:
-        return {0, -1};
-    case builtin_op::subtract:
-    case builtin_op::numeric_equal:
-    case builtin_op::less:
-    case builtin_op::greater:
-    case builtin_op::not_equal:
-    case builtin_op::less_equal:
-    case builtin_op::greater_equal:
-    case builtin_op::min:
-    case builtin_op::max:
-    case builtin_op::divide:
-    case builtin_op::funcall:
-    case builtin_op::signal:
-    case builtin_op::error:
-    case builtin_op::warn:
-    case builtin_op::make_condition:
-    case builtin_op::invoke_restart:
-    case builtin_op::list_star:
-        return {1, -1};
-    case builtin_op::apply:
-    case builtin_op::cerror:
-    case builtin_op::format_:
-        return {2, -1};
-    default:
-        if (char_order_of(op)) {
-            return {1, -1};
-        }
-        if (string_order_of(op)) {
-            return {2, -1};
-        }
-        return walks_list(op) ? builtin_arity{2, -1} : builtin_arity{1, 1};
-    }
-}
+[[nodiscard]] constexpr auto arity_of(builtin_op op) -> builtin_arity;
 
 /// Returns the diagnostic for a call to @p op with the wrong number of
 /// arguments.
@@ -654,279 +567,460 @@ struct builtin_arity {
 }
 // 17133e21-d839-407d-ae6e-5d4c824ff450 end
 
-/// One builtin's ANSI name, spelled as the reader's `:upcase` read case
-/// leaves it, and the operation it names.
+/// One builtin: its ANSI name, spelled as the reader's `:upcase` read case
+/// leaves it, the operation it names, how many arguments it takes, and the
+/// families it is in.
+///
+/// A row is built from all four, so a builtin cannot be added with its
+/// arity or its families left to a default.
 struct builtin_entry {
-    std::string_view name{}; ///< The symbol name to install it under.
-    builtin_op op{};         ///< What it does.
+    std::string_view name;     ///< The symbol name to install it under.
+    builtin_op op;             ///< What it does.
+    builtin_arity arity;       ///< How many arguments it takes.
+    builtin_families families; ///< The families it is in.
+
+    constexpr builtin_entry(std::string_view name, builtin_op op,
+                            builtin_arity arity, builtin_families families);
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(builtin_entry, builtin_entry)
         -> bool = default;
 };
 
+constexpr builtin_entry::builtin_entry(std::string_view name, builtin_op op,
+                                       builtin_arity arity,
+                                       builtin_families families)
+    : name{name}, op{op}, arity{arity}, families{families} {}
+
 // 9c1c6a0d-3a34-4b0f-9b6a-0a4a9f2d5e10
 /// Every builtin, as name/operation pairs; the interpreter installs these
 /// into function slots before it runs anything.
-inline constexpr std::array<builtin_entry, 257> builtins{{
-    {"APPEND", builtin_op::append},
-    {"GENSYM", builtin_op::gensym},
-    {"FUNCALL", builtin_op::funcall},
-    {"APPLY", builtin_op::apply},
-    {"CAR", builtin_op::car},
-    {"CDR", builtin_op::cdr},
-    {"CONS", builtin_op::cons},
-    {"LIST", builtin_op::list},
-    {"NULL", builtin_op::null},
-    {"NOT", builtin_op::not_},
-    {"EQ", builtin_op::eq},
-    {"EQL", builtin_op::eql},
-    {"ATOM", builtin_op::atom},
-    {"CONSP", builtin_op::consp},
-    {"SYMBOLP", builtin_op::symbolp},
-    {"LENGTH", builtin_op::length},
-    {"+", builtin_op::add},
-    {"-", builtin_op::subtract},
-    {"*", builtin_op::multiply},
-    {"=", builtin_op::numeric_equal},
-    {"<", builtin_op::less},
-    {">", builtin_op::greater},
-    {"/=", builtin_op::not_equal},
-    {"<=", builtin_op::less_equal},
-    {">=", builtin_op::greater_equal},
-    {"1+", builtin_op::one_plus},
-    {"1-", builtin_op::one_minus},
-    {"ABS", builtin_op::abs},
-    {"MIN", builtin_op::min},
-    {"MAX", builtin_op::max},
-    {"ZEROP", builtin_op::zerop},
-    {"PLUSP", builtin_op::plusp},
-    {"MINUSP", builtin_op::minusp},
-    {"EVENP", builtin_op::evenp},
-    {"ODDP", builtin_op::oddp},
-    {"NUMBERP", builtin_op::numberp},
-    {"INTEGERP", builtin_op::integerp},
-    {"RATIONALP", builtin_op::rationalp},
-    {"NUMERATOR", builtin_op::numerator},
-    {"DENOMINATOR", builtin_op::denominator},
-    {"RATIONAL", builtin_op::rational},
-    {"RATIONALIZE", builtin_op::rationalize},
-    {"FLOATP", builtin_op::floatp},
-    {"FLOAT", builtin_op::float_},
-    {"FLOOR", builtin_op::floor},
-    {"CEILING", builtin_op::ceiling},
-    {"TRUNCATE", builtin_op::truncate},
-    {"ROUND", builtin_op::round},
-    {"MOD", builtin_op::mod},
-    {"REM", builtin_op::rem},
-    {"GCD", builtin_op::gcd},
-    {"LCM", builtin_op::lcm},
-    {"ISQRT", builtin_op::isqrt},
-    {"EXPT", builtin_op::expt},
-    {"SIGNUM", builtin_op::signum},
-    {"LOGAND", builtin_op::logand},
-    {"LOGIOR", builtin_op::logior},
-    {"LOGXOR", builtin_op::logxor},
-    {"LOGEQV", builtin_op::logeqv},
-    {"LOGNOT", builtin_op::lognot},
-    {"ASH", builtin_op::ash},
-    {"INTEGER-LENGTH", builtin_op::integer_length},
-    {"LOGCOUNT", builtin_op::logcount},
-    {"LOGBITP", builtin_op::logbitp},
-    {"FFLOOR", builtin_op::ffloor},
-    {"FCEILING", builtin_op::fceiling},
-    {"FTRUNCATE", builtin_op::ftruncate},
-    {"FROUND", builtin_op::fround},
-    {"SQRT", builtin_op::sqrt},
-    {"EXP", builtin_op::exp},
-    {"LOG", builtin_op::log},
-    {"SIN", builtin_op::sin},
-    {"COS", builtin_op::cos},
-    {"TAN", builtin_op::tan},
-    {"ASIN", builtin_op::asin},
-    {"ACOS", builtin_op::acos},
-    {"ATAN", builtin_op::atan},
-    {"SINH", builtin_op::sinh},
-    {"COSH", builtin_op::cosh},
-    {"TANH", builtin_op::tanh},
-    {"DECODE-FLOAT", builtin_op::decode_float},
-    {"INTEGER-DECODE-FLOAT", builtin_op::integer_decode_float},
-    {"SCALE-FLOAT", builtin_op::scale_float},
-    {"FLOAT-SIGN", builtin_op::float_sign},
-    {"FLOAT-DIGITS", builtin_op::float_digits},
-    {"FLOAT-PRECISION", builtin_op::float_precision},
-    {"FLOAT-RADIX", builtin_op::float_radix},
-    {"/", builtin_op::divide},
-    {"VALUES", builtin_op::values},
-    {"VALUES-LIST", builtin_op::values_list},
-    {"SIGNAL", builtin_op::signal},
-    {"ERROR", builtin_op::error},
-    {"WARN", builtin_op::warn},
-    {"%HANDLER-BIND", builtin_op::handler_bind},
-    {"MAKE-CONDITION", builtin_op::make_condition},
-    {"TYPEP", builtin_op::typep},
-    {"TYPE-OF", builtin_op::type_of},
-    {"COERCE", builtin_op::coerce},
-    {"SIMPLE-CONDITION-FORMAT-CONTROL", builtin_op::format_control},
-    {"SIMPLE-CONDITION-FORMAT-ARGUMENTS", builtin_op::format_arguments},
-    {"TYPE-ERROR-DATUM", builtin_op::datum},
-    {"TYPE-ERROR-EXPECTED-TYPE", builtin_op::expected_type},
-    {"CELL-ERROR-NAME", builtin_op::name},
-    {"ARITHMETIC-ERROR-OPERATION", builtin_op::operation},
-    {"ARITHMETIC-ERROR-OPERANDS", builtin_op::operands},
-    {"%RESTART-BIND", builtin_op::restart_bind},
-    {"COMPUTE-RESTARTS", builtin_op::compute_restarts},
-    {"FIND-RESTART", builtin_op::find_restart},
-    {"INVOKE-RESTART", builtin_op::invoke_restart},
-    {"RESTART-NAME", builtin_op::restart_name},
-    {"ABORT", builtin_op::abort},
-    {"CONTINUE", builtin_op::continue_},
-    {"MUFFLE-WARNING", builtin_op::muffle_warning},
-    {"STORE-VALUE", builtin_op::store_value},
-    {"USE-VALUE", builtin_op::use_value},
-    {"CERROR", builtin_op::cerror},
-    {"EQUAL", builtin_op::equal},
-    {"EQUALP", builtin_op::equalp},
-    {"FIRST", builtin_op::first},
-    {"SECOND", builtin_op::second},
-    {"THIRD", builtin_op::third},
-    {"FOURTH", builtin_op::fourth},
-    {"FIFTH", builtin_op::fifth},
-    {"SIXTH", builtin_op::sixth},
-    {"SEVENTH", builtin_op::seventh},
-    {"EIGHTH", builtin_op::eighth},
-    {"NINTH", builtin_op::ninth},
-    {"TENTH", builtin_op::tenth},
-    {"REST", builtin_op::rest},
-    {"NTH", builtin_op::nth},
-    {"NTHCDR", builtin_op::nthcdr},
-    {"LAST", builtin_op::last},
-    {"LIST*", builtin_op::list_star},
-    {"COPY-LIST", builtin_op::copy_list},
-    {"REVERSE", builtin_op::reverse},
-    {"NCONC", builtin_op::nconc},
-    {"NREVERSE", builtin_op::nreverse},
-    {"RPLACA", builtin_op::rplaca},
-    {"RPLACD", builtin_op::rplacd},
-    {"SUBSEQ", builtin_op::subseq},
-    {"ELT", builtin_op::elt},
-    {"VECTOR", builtin_op::vector_},
-    {"VECTORP", builtin_op::vectorp},
-    {"SIMPLE-VECTOR-P", builtin_op::simple_vector_p},
-    {"SVREF", builtin_op::svref},
-    {"AREF", builtin_op::aref},
-    {"MAKE-ARRAY", builtin_op::make_array},
-    {"%SET-ELT", builtin_op::set_elt},
-    {"%SET-SVREF", builtin_op::set_svref},
-    {"%SET-AREF", builtin_op::set_aref},
-    {"%SET-CHAR", builtin_op::set_char},
-    {"PRIN1-TO-STRING", builtin_op::prin1_to_string},
-    {"PRINC-TO-STRING", builtin_op::princ_to_string},
-    {"WRITE-TO-STRING", builtin_op::write_to_string},
-    {"FORMAT", builtin_op::format_},
-    {"COPY-TREE", builtin_op::copy_tree},
-    {"ACONS", builtin_op::acons},
-    {"PAIRLIS", builtin_op::pairlis},
-    {"CHARACTERP", builtin_op::characterp},
-    {"STRINGP", builtin_op::stringp},
-    {"STRING", builtin_op::string},
-    {"CHAR-CODE", builtin_op::char_code},
-    {"CODE-CHAR", builtin_op::code_char},
-    {"CHAR-UPCASE", builtin_op::char_upcase},
-    {"CHAR-DOWNCASE", builtin_op::char_downcase},
-    {"UPPER-CASE-P", builtin_op::upper_case_p},
-    {"LOWER-CASE-P", builtin_op::lower_case_p},
-    {"ALPHA-CHAR-P", builtin_op::alpha_char_p},
-    {"ALPHANUMERICP", builtin_op::alphanumericp},
-    {"DIGIT-CHAR-P", builtin_op::digit_char_p},
-    {"CHAR=", builtin_op::char_eq},
-    {"CHAR/=", builtin_op::char_ne},
-    {"CHAR<", builtin_op::char_lt},
-    {"CHAR>", builtin_op::char_gt},
-    {"CHAR<=", builtin_op::char_le},
-    {"CHAR>=", builtin_op::char_ge},
-    {"CHAR-EQUAL", builtin_op::char_equal},
-    {"CHAR-NOT-EQUAL", builtin_op::char_not_equal},
-    {"CHAR-LESSP", builtin_op::char_lessp},
-    {"CHAR-GREATERP", builtin_op::char_greaterp},
-    {"CHAR-NOT-GREATERP", builtin_op::char_not_greaterp},
-    {"CHAR-NOT-LESSP", builtin_op::char_not_lessp},
-    {"CHAR", builtin_op::char_},
-    {"SCHAR", builtin_op::schar},
-    {"COPY-SEQ", builtin_op::copy_seq},
-    {"MAKE-STRING", builtin_op::make_string},
-    {"STRING=", builtin_op::string_eq},
-    {"STRING/=", builtin_op::string_ne},
-    {"STRING<", builtin_op::string_lt},
-    {"STRING>", builtin_op::string_gt},
-    {"STRING<=", builtin_op::string_le},
-    {"STRING>=", builtin_op::string_ge},
-    {"STRING-EQUAL", builtin_op::string_equal},
-    {"STRING-NOT-EQUAL", builtin_op::string_not_equal},
-    {"STRING-LESSP", builtin_op::string_lessp},
-    {"STRING-GREATERP", builtin_op::string_greaterp},
-    {"STRING-NOT-GREATERP", builtin_op::string_not_greaterp},
-    {"STRING-NOT-LESSP", builtin_op::string_not_lessp},
-    {"STRING-UPCASE", builtin_op::string_upcase},
-    {"STRING-DOWNCASE", builtin_op::string_downcase},
-    {"STRING-CAPITALIZE", builtin_op::string_capitalize},
-    {"NSTRING-UPCASE", builtin_op::nstring_upcase},
-    {"NSTRING-DOWNCASE", builtin_op::nstring_downcase},
-    {"NSTRING-CAPITALIZE", builtin_op::nstring_capitalize},
-    {"FILL", builtin_op::fill},
-    {"REPLACE", builtin_op::replace},
-    {"CONCATENATE", builtin_op::concatenate},
-    {"MAP", builtin_op::map_},
-    {"MAP-INTO", builtin_op::map_into},
-    {"STRING-TRIM", builtin_op::string_trim},
-    {"STRING-LEFT-TRIM", builtin_op::string_left_trim},
-    {"STRING-RIGHT-TRIM", builtin_op::string_right_trim},
-    {"MEMBER", builtin_op::member},
-    {"ASSOC", builtin_op::assoc},
-    {"RASSOC", builtin_op::rassoc},
-    {"MEMBER-IF", builtin_op::member_if},
-    {"MEMBER-IF-NOT", builtin_op::member_if_not},
-    {"ASSOC-IF", builtin_op::assoc_if},
-    {"ASSOC-IF-NOT", builtin_op::assoc_if_not},
-    {"RASSOC-IF", builtin_op::rassoc_if},
-    {"RASSOC-IF-NOT", builtin_op::rassoc_if_not},
-    {"MAPCAR", builtin_op::mapcar},
-    {"MAPC", builtin_op::mapc},
-    {"MAPCAN", builtin_op::mapcan},
-    {"MAPLIST", builtin_op::maplist},
-    {"MAPL", builtin_op::mapl},
-    {"MAPCON", builtin_op::mapcon},
-    {"SOME", builtin_op::some},
-    {"EVERY", builtin_op::every},
-    {"NOTANY", builtin_op::notany},
-    {"NOTEVERY", builtin_op::notevery},
-    {"REDUCE", builtin_op::reduce},
-    {"FIND", builtin_op::find},
-    {"FIND-IF", builtin_op::find_if},
-    {"FIND-IF-NOT", builtin_op::find_if_not},
-    {"POSITION", builtin_op::position},
-    {"POSITION-IF", builtin_op::position_if},
-    {"POSITION-IF-NOT", builtin_op::position_if_not},
-    {"COUNT", builtin_op::count},
-    {"COUNT-IF", builtin_op::count_if},
-    {"COUNT-IF-NOT", builtin_op::count_if_not},
-    {"REMOVE", builtin_op::remove},
-    {"REMOVE-IF", builtin_op::remove_if},
-    {"REMOVE-IF-NOT", builtin_op::remove_if_not},
-    {"DELETE", builtin_op::delete_},
-    {"DELETE-IF", builtin_op::delete_if},
-    {"DELETE-IF-NOT", builtin_op::delete_if_not},
-    {"SORT", builtin_op::sort},
-    {"STABLE-SORT", builtin_op::stable_sort},
-    {"UNION", builtin_op::union_},
-    {"INTERSECTION", builtin_op::intersection},
-    {"SET-DIFFERENCE", builtin_op::set_difference},
-    {"SUBSETP", builtin_op::subsetp},
-    {"ADJOIN", builtin_op::adjoin},
-    {"SUBST", builtin_op::subst},
-    {"SEARCH", builtin_op::search},
-    {"MISMATCH", builtin_op::mismatch},
-}};
+inline constexpr std::array<builtin_entry, 257> builtins = [] {
+    using enum builtin_family;
+    return std::array<builtin_entry, 257>{{
+        {"APPEND", builtin_op::append, {0, -1}, {}},
+        {"GENSYM", builtin_op::gensym, {0, 1}, {}},
+        {"FUNCALL", builtin_op::funcall, {1, -1}, {}},
+        {"APPLY", builtin_op::apply, {2, -1}, {}},
+        {"CAR", builtin_op::car, {1, 1}, {}},
+        {"CDR", builtin_op::cdr, {1, 1}, {}},
+        {"CONS", builtin_op::cons, {2, 2}, {}},
+        {"LIST", builtin_op::list, {0, -1}, {}},
+        {"NULL", builtin_op::null, {1, 1}, {}},
+        {"NOT", builtin_op::not_, {1, 1}, {}},
+        {"EQ", builtin_op::eq, {2, 2}, {}},
+        {"EQL", builtin_op::eql, {2, 2}, {}},
+        {"ATOM", builtin_op::atom, {1, 1}, {}},
+        {"CONSP", builtin_op::consp, {1, 1}, {}},
+        {"SYMBOLP", builtin_op::symbolp, {1, 1}, {}},
+        {"LENGTH", builtin_op::length, {1, 1}, {}},
+        {"+", builtin_op::add, {0, -1}, numeric},
+        {"-", builtin_op::subtract, {1, -1}, numeric},
+        {"*", builtin_op::multiply, {0, -1}, numeric},
+        {"=", builtin_op::numeric_equal, {1, -1}, numeric},
+        {"<", builtin_op::less, {1, -1}, numeric},
+        {">", builtin_op::greater, {1, -1}, numeric},
+        {"/=", builtin_op::not_equal, {1, -1}, numeric},
+        {"<=", builtin_op::less_equal, {1, -1}, numeric},
+        {">=", builtin_op::greater_equal, {1, -1}, numeric},
+        {"1+", builtin_op::one_plus, {1, 1}, numeric},
+        {"1-", builtin_op::one_minus, {1, 1}, numeric},
+        {"ABS", builtin_op::abs, {1, 1}, numeric},
+        {"MIN", builtin_op::min, {1, -1}, numeric},
+        {"MAX", builtin_op::max, {1, -1}, numeric},
+        {"ZEROP", builtin_op::zerop, {1, 1}, numeric},
+        {"PLUSP", builtin_op::plusp, {1, 1}, numeric},
+        {"MINUSP", builtin_op::minusp, {1, 1}, numeric},
+        {"EVENP", builtin_op::evenp, {1, 1}, numeric},
+        {"ODDP", builtin_op::oddp, {1, 1}, numeric},
+        {"NUMBERP", builtin_op::numberp, {1, 1}, numeric},
+        {"INTEGERP", builtin_op::integerp, {1, 1}, numeric},
+        {"RATIONALP", builtin_op::rationalp, {1, 1}, numeric},
+        {"NUMERATOR", builtin_op::numerator, {1, 1}, numeric},
+        {"DENOMINATOR", builtin_op::denominator, {1, 1}, numeric},
+        {"RATIONAL", builtin_op::rational, {1, 1}, numeric},
+        {"RATIONALIZE", builtin_op::rationalize, {1, 1}, numeric},
+        {"FLOATP", builtin_op::floatp, {1, 1}, numeric},
+        {"FLOAT", builtin_op::float_, {1, 2}, numeric},
+        {"FLOOR", builtin_op::floor, {1, 2}, numeric},
+        {"CEILING", builtin_op::ceiling, {1, 2}, numeric},
+        {"TRUNCATE", builtin_op::truncate, {1, 2}, numeric},
+        {"ROUND", builtin_op::round, {1, 2}, numeric},
+        {"MOD", builtin_op::mod, {2, 2}, numeric},
+        {"REM", builtin_op::rem, {2, 2}, numeric},
+        {"GCD", builtin_op::gcd, {0, -1}, numeric | integer_function},
+        {"LCM", builtin_op::lcm, {0, -1}, numeric | integer_function},
+        {"ISQRT", builtin_op::isqrt, {1, 1}, numeric | integer_function},
+        {"EXPT", builtin_op::expt, {2, 2}, numeric | integer_function},
+        {"SIGNUM", builtin_op::signum, {1, 1}, numeric | integer_function},
+        {"LOGAND", builtin_op::logand, {0, -1}, numeric | integer_function},
+        {"LOGIOR", builtin_op::logior, {0, -1}, numeric | integer_function},
+        {"LOGXOR", builtin_op::logxor, {0, -1}, numeric | integer_function},
+        {"LOGEQV", builtin_op::logeqv, {0, -1}, numeric | integer_function},
+        {"LOGNOT", builtin_op::lognot, {1, 1}, numeric | integer_function},
+        {"ASH", builtin_op::ash, {2, 2}, numeric | integer_function},
+        {"INTEGER-LENGTH",
+         builtin_op::integer_length,
+         {1, 1},
+         numeric | integer_function},
+        {"LOGCOUNT", builtin_op::logcount, {1, 1}, numeric | integer_function},
+        {"LOGBITP", builtin_op::logbitp, {2, 2}, numeric | integer_function},
+        {"FFLOOR", builtin_op::ffloor, {1, 2}, numeric | float_function},
+        {"FCEILING", builtin_op::fceiling, {1, 2}, numeric | float_function},
+        {"FTRUNCATE", builtin_op::ftruncate, {1, 2}, numeric | float_function},
+        {"FROUND", builtin_op::fround, {1, 2}, numeric | float_function},
+        {"SQRT", builtin_op::sqrt, {1, 1}, numeric | float_function},
+        {"EXP", builtin_op::exp, {1, 1}, numeric | float_function},
+        {"LOG", builtin_op::log, {1, 2}, numeric | float_function},
+        {"SIN", builtin_op::sin, {1, 1}, numeric | float_function},
+        {"COS", builtin_op::cos, {1, 1}, numeric | float_function},
+        {"TAN", builtin_op::tan, {1, 1}, numeric | float_function},
+        {"ASIN", builtin_op::asin, {1, 1}, numeric | float_function},
+        {"ACOS", builtin_op::acos, {1, 1}, numeric | float_function},
+        {"ATAN", builtin_op::atan, {1, 2}, numeric | float_function},
+        {"SINH", builtin_op::sinh, {1, 1}, numeric | float_function},
+        {"COSH", builtin_op::cosh, {1, 1}, numeric | float_function},
+        {"TANH", builtin_op::tanh, {1, 1}, numeric | float_function},
+        {"DECODE-FLOAT",
+         builtin_op::decode_float,
+         {1, 1},
+         numeric | float_function},
+        {"INTEGER-DECODE-FLOAT",
+         builtin_op::integer_decode_float,
+         {1, 1},
+         numeric | float_function},
+        {"SCALE-FLOAT",
+         builtin_op::scale_float,
+         {2, 2},
+         numeric | float_function},
+        {"FLOAT-SIGN",
+         builtin_op::float_sign,
+         {1, 2},
+         numeric | float_function},
+        {"FLOAT-DIGITS",
+         builtin_op::float_digits,
+         {1, 1},
+         numeric | float_function},
+        {"FLOAT-PRECISION",
+         builtin_op::float_precision,
+         {1, 1},
+         numeric | float_function},
+        {"FLOAT-RADIX",
+         builtin_op::float_radix,
+         {1, 1},
+         numeric | float_function},
+        {"/", builtin_op::divide, {1, -1}, numeric},
+        {"VALUES", builtin_op::values, {0, -1}, {}},
+        {"VALUES-LIST", builtin_op::values_list, {1, 1}, {}},
+        {"SIGNAL", builtin_op::signal, {1, -1}, {}},
+        {"ERROR", builtin_op::error, {1, -1}, {}},
+        {"WARN", builtin_op::warn, {1, -1}, {}},
+        {"%HANDLER-BIND", builtin_op::handler_bind, {2, 2}, {}},
+        {"MAKE-CONDITION", builtin_op::make_condition, {1, -1}, {}},
+        {"TYPEP", builtin_op::typep, {2, 3}, {}},
+        {"TYPE-OF", builtin_op::type_of, {1, 1}, {}},
+        {"COERCE", builtin_op::coerce, {2, 2}, {}},
+        {"SIMPLE-CONDITION-FORMAT-CONTROL",
+         builtin_op::format_control,
+         {1, 1},
+         {}},
+        {"SIMPLE-CONDITION-FORMAT-ARGUMENTS",
+         builtin_op::format_arguments,
+         {1, 1},
+         {}},
+        {"TYPE-ERROR-DATUM", builtin_op::datum, {1, 1}, {}},
+        {"TYPE-ERROR-EXPECTED-TYPE", builtin_op::expected_type, {1, 1}, {}},
+        {"CELL-ERROR-NAME", builtin_op::name, {1, 1}, {}},
+        {"ARITHMETIC-ERROR-OPERATION", builtin_op::operation, {1, 1}, {}},
+        {"ARITHMETIC-ERROR-OPERANDS", builtin_op::operands, {1, 1}, {}},
+        {"%RESTART-BIND", builtin_op::restart_bind, {2, 2}, {}},
+        {"COMPUTE-RESTARTS", builtin_op::compute_restarts, {0, 1}, {}},
+        {"FIND-RESTART", builtin_op::find_restart, {1, 2}, {}},
+        {"INVOKE-RESTART", builtin_op::invoke_restart, {1, -1}, {}},
+        {"RESTART-NAME", builtin_op::restart_name, {1, 1}, {}},
+        {"ABORT", builtin_op::abort, {0, 1}, {}},
+        {"CONTINUE", builtin_op::continue_, {0, 1}, {}},
+        {"MUFFLE-WARNING", builtin_op::muffle_warning, {0, 1}, {}},
+        {"STORE-VALUE", builtin_op::store_value, {1, 2}, {}},
+        {"USE-VALUE", builtin_op::use_value, {1, 2}, {}},
+        {"CERROR", builtin_op::cerror, {2, -1}, {}},
+        {"EQUAL", builtin_op::equal, {2, 2}, {}},
+        {"EQUALP", builtin_op::equalp, {2, 2}, {}},
+        {"FIRST", builtin_op::first, {1, 1}, {}},
+        {"SECOND", builtin_op::second, {1, 1}, {}},
+        {"THIRD", builtin_op::third, {1, 1}, {}},
+        {"FOURTH", builtin_op::fourth, {1, 1}, {}},
+        {"FIFTH", builtin_op::fifth, {1, 1}, {}},
+        {"SIXTH", builtin_op::sixth, {1, 1}, {}},
+        {"SEVENTH", builtin_op::seventh, {1, 1}, {}},
+        {"EIGHTH", builtin_op::eighth, {1, 1}, {}},
+        {"NINTH", builtin_op::ninth, {1, 1}, {}},
+        {"TENTH", builtin_op::tenth, {1, 1}, {}},
+        {"REST", builtin_op::rest, {1, 1}, {}},
+        {"NTH", builtin_op::nth, {2, 2}, {}},
+        {"NTHCDR", builtin_op::nthcdr, {2, 2}, {}},
+        {"LAST", builtin_op::last, {1, 2}, {}},
+        {"LIST*", builtin_op::list_star, {1, -1}, {}},
+        {"COPY-LIST", builtin_op::copy_list, {1, 1}, {}},
+        {"REVERSE", builtin_op::reverse, {1, 1}, {}},
+        {"NCONC", builtin_op::nconc, {0, -1}, {}},
+        {"NREVERSE", builtin_op::nreverse, {1, 1}, {}},
+        {"RPLACA", builtin_op::rplaca, {2, 2}, {}},
+        {"RPLACD", builtin_op::rplacd, {2, 2}, {}},
+        {"SUBSEQ", builtin_op::subseq, {2, 3}, {}},
+        {"ELT", builtin_op::elt, {2, 2}, {}},
+        {"VECTOR", builtin_op::vector_, {0, -1}, {}},
+        {"VECTORP", builtin_op::vectorp, {1, 1}, {}},
+        {"SIMPLE-VECTOR-P", builtin_op::simple_vector_p, {1, 1}, {}},
+        {"SVREF", builtin_op::svref, {2, 2}, {}},
+        {"AREF", builtin_op::aref, {2, 2}, {}},
+        {"MAKE-ARRAY", builtin_op::make_array, {1, -1}, {}},
+        {"%SET-ELT", builtin_op::set_elt, {3, 3}, {}},
+        {"%SET-SVREF", builtin_op::set_svref, {3, 3}, {}},
+        {"%SET-AREF", builtin_op::set_aref, {3, 3}, {}},
+        {"%SET-CHAR", builtin_op::set_char, {3, 3}, {}},
+        {"PRIN1-TO-STRING", builtin_op::prin1_to_string, {1, 1}, {}},
+        {"PRINC-TO-STRING", builtin_op::princ_to_string, {1, 1}, {}},
+        {"WRITE-TO-STRING", builtin_op::write_to_string, {1, -1}, {}},
+        {"FORMAT", builtin_op::format_, {2, -1}, {}},
+        {"COPY-TREE", builtin_op::copy_tree, {1, 1}, {}},
+        {"ACONS", builtin_op::acons, {3, 3}, {}},
+        {"PAIRLIS", builtin_op::pairlis, {2, 3}, {}},
+        {"CHARACTERP", builtin_op::characterp, {1, 1}, text_operation},
+        {"STRINGP", builtin_op::stringp, {1, 1}, text_operation},
+        {"STRING", builtin_op::string, {1, 1}, {}},
+        {"CHAR-CODE", builtin_op::char_code, {1, 1}, text_operation},
+        {"CODE-CHAR", builtin_op::code_char, {1, 1}, text_operation},
+        {"CHAR-UPCASE", builtin_op::char_upcase, {1, 1}, text_operation},
+        {"CHAR-DOWNCASE", builtin_op::char_downcase, {1, 1}, text_operation},
+        {"UPPER-CASE-P", builtin_op::upper_case_p, {1, 1}, text_operation},
+        {"LOWER-CASE-P", builtin_op::lower_case_p, {1, 1}, text_operation},
+        {"ALPHA-CHAR-P", builtin_op::alpha_char_p, {1, 1}, text_operation},
+        {"ALPHANUMERICP", builtin_op::alphanumericp, {1, 1}, text_operation},
+        {"DIGIT-CHAR-P", builtin_op::digit_char_p, {1, 2}, text_operation},
+        {"CHAR=", builtin_op::char_eq, {1, -1}, text_operation},
+        {"CHAR/=", builtin_op::char_ne, {1, -1}, text_operation},
+        {"CHAR<", builtin_op::char_lt, {1, -1}, text_operation},
+        {"CHAR>", builtin_op::char_gt, {1, -1}, text_operation},
+        {"CHAR<=", builtin_op::char_le, {1, -1}, text_operation},
+        {"CHAR>=", builtin_op::char_ge, {1, -1}, text_operation},
+        {"CHAR-EQUAL", builtin_op::char_equal, {1, -1}, text_operation},
+        {"CHAR-NOT-EQUAL", builtin_op::char_not_equal, {1, -1}, text_operation},
+        {"CHAR-LESSP", builtin_op::char_lessp, {1, -1}, text_operation},
+        {"CHAR-GREATERP", builtin_op::char_greaterp, {1, -1}, text_operation},
+        {"CHAR-NOT-GREATERP",
+         builtin_op::char_not_greaterp,
+         {1, -1},
+         text_operation},
+        {"CHAR-NOT-LESSP", builtin_op::char_not_lessp, {1, -1}, text_operation},
+        {"CHAR", builtin_op::char_, {2, 2}, text_operation},
+        {"SCHAR", builtin_op::schar, {2, 2}, text_operation},
+        {"COPY-SEQ", builtin_op::copy_seq, {1, 1}, text_operation},
+        {"MAKE-STRING", builtin_op::make_string, {1, -1}, {}},
+        {"STRING=", builtin_op::string_eq, {2, -1}, {}},
+        {"STRING/=", builtin_op::string_ne, {2, -1}, {}},
+        {"STRING<", builtin_op::string_lt, {2, -1}, {}},
+        {"STRING>", builtin_op::string_gt, {2, -1}, {}},
+        {"STRING<=", builtin_op::string_le, {2, -1}, {}},
+        {"STRING>=", builtin_op::string_ge, {2, -1}, {}},
+        {"STRING-EQUAL", builtin_op::string_equal, {2, -1}, {}},
+        {"STRING-NOT-EQUAL", builtin_op::string_not_equal, {2, -1}, {}},
+        {"STRING-LESSP", builtin_op::string_lessp, {2, -1}, {}},
+        {"STRING-GREATERP", builtin_op::string_greaterp, {2, -1}, {}},
+        {"STRING-NOT-GREATERP", builtin_op::string_not_greaterp, {2, -1}, {}},
+        {"STRING-NOT-LESSP", builtin_op::string_not_lessp, {2, -1}, {}},
+        {"STRING-UPCASE", builtin_op::string_upcase, {1, -1}, {}},
+        {"STRING-DOWNCASE", builtin_op::string_downcase, {1, -1}, {}},
+        {"STRING-CAPITALIZE", builtin_op::string_capitalize, {1, -1}, {}},
+        {"NSTRING-UPCASE",
+         builtin_op::nstring_upcase,
+         {1, -1},
+         converts_in_place},
+        {"NSTRING-DOWNCASE",
+         builtin_op::nstring_downcase,
+         {1, -1},
+         converts_in_place},
+        {"NSTRING-CAPITALIZE",
+         builtin_op::nstring_capitalize,
+         {1, -1},
+         converts_in_place},
+        {"FILL", builtin_op::fill, {2, -1}, {}},
+        {"REPLACE", builtin_op::replace, {2, -1}, {}},
+        {"CONCATENATE", builtin_op::concatenate, {1, -1}, {}},
+        {"MAP", builtin_op::map_, {3, -1}, {}},
+        {"MAP-INTO", builtin_op::map_into, {2, -1}, {}},
+        {"STRING-TRIM", builtin_op::string_trim, {2, 2}, {}},
+        {"STRING-LEFT-TRIM", builtin_op::string_left_trim, {2, 2}, {}},
+        {"STRING-RIGHT-TRIM", builtin_op::string_right_trim, {2, 2}, {}},
+        {"MEMBER", builtin_op::member, {2, -1}, walks_list},
+        {"ASSOC", builtin_op::assoc, {2, -1}, walks_list},
+        {"RASSOC", builtin_op::rassoc, {2, -1}, walks_list},
+        {"MEMBER-IF", builtin_op::member_if, {2, -1}, walks_list},
+        {"MEMBER-IF-NOT", builtin_op::member_if_not, {2, -1}, walks_list},
+        {"ASSOC-IF", builtin_op::assoc_if, {2, -1}, walks_list},
+        {"ASSOC-IF-NOT", builtin_op::assoc_if_not, {2, -1}, walks_list},
+        {"RASSOC-IF", builtin_op::rassoc_if, {2, -1}, walks_list},
+        {"RASSOC-IF-NOT", builtin_op::rassoc_if_not, {2, -1}, walks_list},
+        {"MAPCAR", builtin_op::mapcar, {2, -1}, walks_list | maps_lists},
+        {"MAPC", builtin_op::mapc, {2, -1}, walks_list | maps_lists},
+        {"MAPCAN", builtin_op::mapcan, {2, -1}, walks_list | maps_lists},
+        {"MAPLIST", builtin_op::maplist, {2, -1}, walks_list | maps_lists},
+        {"MAPL", builtin_op::mapl, {2, -1}, walks_list | maps_lists},
+        {"MAPCON", builtin_op::mapcon, {2, -1}, walks_list | maps_lists},
+        {"SOME",
+         builtin_op::some,
+         {2, -1},
+         walks_list | maps_lists | takes_sequences},
+        {"EVERY",
+         builtin_op::every,
+         {2, -1},
+         walks_list | maps_lists | takes_sequences},
+        {"NOTANY",
+         builtin_op::notany,
+         {2, -1},
+         walks_list | maps_lists | takes_sequences},
+        {"NOTEVERY",
+         builtin_op::notevery,
+         {2, -1},
+         walks_list | maps_lists | takes_sequences},
+        {"REDUCE", builtin_op::reduce, {2, -1}, walks_list | takes_sequences},
+        {"FIND", builtin_op::find, {2, -1}, walks_list | takes_sequences},
+        {"FIND-IF", builtin_op::find_if, {2, -1}, walks_list | takes_sequences},
+        {"FIND-IF-NOT",
+         builtin_op::find_if_not,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"POSITION",
+         builtin_op::position,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"POSITION-IF",
+         builtin_op::position_if,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"POSITION-IF-NOT",
+         builtin_op::position_if_not,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"COUNT", builtin_op::count, {2, -1}, walks_list | takes_sequences},
+        {"COUNT-IF",
+         builtin_op::count_if,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"COUNT-IF-NOT",
+         builtin_op::count_if_not,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"REMOVE", builtin_op::remove, {2, -1}, walks_list | takes_sequences},
+        {"REMOVE-IF",
+         builtin_op::remove_if,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"REMOVE-IF-NOT",
+         builtin_op::remove_if_not,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"DELETE", builtin_op::delete_, {2, -1}, walks_list | takes_sequences},
+        {"DELETE-IF",
+         builtin_op::delete_if,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"DELETE-IF-NOT",
+         builtin_op::delete_if_not,
+         {2, -1},
+         walks_list | takes_sequences},
+        {"SORT", builtin_op::sort, {2, -1}, walks_list},
+        {"STABLE-SORT", builtin_op::stable_sort, {2, -1}, walks_list},
+        {"UNION", builtin_op::union_, {2, -1}, walks_list | compares_sets},
+        {"INTERSECTION",
+         builtin_op::intersection,
+         {2, -1},
+         walks_list | compares_sets},
+        {"SET-DIFFERENCE",
+         builtin_op::set_difference,
+         {2, -1},
+         walks_list | compares_sets},
+        {"SUBSETP", builtin_op::subsetp, {2, -1}, walks_list | compares_sets},
+        {"ADJOIN", builtin_op::adjoin, {2, -1}, walks_list | compares_sets},
+        {"SUBST", builtin_op::subst, {3, -1}, walks_list},
+        {"SEARCH", builtin_op::search, {2, -1}, walks_list | takes_sequences},
+        {"MISMATCH",
+         builtin_op::mismatch,
+         {2, -1},
+         walks_list | takes_sequences},
+    }};
+}();
+
+namespace detail {
+/// Where each operation's row is in @ref builtins, by the operation's
+/// number.
+[[nodiscard]] consteval auto rows_by_operation()
+    -> std::array<std::uint16_t, builtins.size()> {
+    std::array<std::uint16_t, builtins.size()> rows{};
+    // substrate generic algorithm: scatter, each row writes its own index
+    // at its operation's number.
+    std::ranges::for_each(std::views::iota(std::size_t{0}, builtins.size()),
+                          [&rows](std::size_t row) {
+                              rows[static_cast<std::size_t>(builtins[row].op)] =
+                                  static_cast<std::uint16_t>(row);
+                          });
+    return rows;
+}
+
+inline constexpr auto builtin_rows = rows_by_operation();
+
+// Every number from zero up to the number of rows is the operation of
+// exactly one row, so the rows and those operations pair off.
+static_assert(std::ranges::all_of(
+    std::views::iota(std::size_t{0}, builtins.size()), [](std::size_t op) {
+        return static_cast<std::size_t>(builtins[builtin_rows[op]].op) == op;
+    }));
+} // namespace detail
+
+/// Returns the row of @p op.
+/// @pre @p op has a row in @ref builtins
+[[nodiscard]] constexpr auto row_of(builtin_op op) -> builtin_entry const &;
+
+constexpr auto row_of(builtin_op op) -> builtin_entry const & {
+    assert(static_cast<std::size_t>(op) < builtins.size());
+    return builtins[detail::builtin_rows[static_cast<std::size_t>(op)]];
+}
+
+constexpr auto arity_of(builtin_op op) -> builtin_arity {
+    return row_of(op).arity;
+}
+
+constexpr auto walks_list(builtin_op op) -> bool {
+    return row_of(op).families.has(builtin_family::walks_list);
+}
+
+constexpr auto maps_lists(builtin_op op) -> bool {
+    return row_of(op).families.has(builtin_family::maps_lists);
+}
+
+constexpr auto compares_sets(builtin_op op) -> bool {
+    return row_of(op).families.has(builtin_family::compares_sets);
+}
+
+constexpr auto is_numeric(builtin_op op) -> bool {
+    return row_of(op).families.has(builtin_family::numeric);
+}
+
+constexpr auto is_integer_function(builtin_op op) -> bool {
+    return row_of(op).families.has(builtin_family::integer_function);
+}
+
+constexpr auto is_float_function(builtin_op op) -> bool {
+    return row_of(op).families.has(builtin_family::float_function);
+}
+
+constexpr auto converts_in_place(builtin_op op) -> bool {
+    return row_of(op).families.has(builtin_family::converts_in_place);
+}
+
+constexpr auto takes_sequences(builtin_op op) -> bool {
+    return row_of(op).families.has(builtin_family::takes_sequences);
+}
 
 /// The characters every builtin's name takes in a symbol table's pool.
 inline constexpr int builtin_name_chars = std::ranges::fold_left(
@@ -3523,9 +3617,7 @@ template <class Heap, class Args>
 /// Returns true if @p op is one of the operations
 /// @ref apply_text_operation runs.
 [[nodiscard]] constexpr auto handles_text(builtin_op op) -> bool {
-    return static_cast<int>(op) >= static_cast<int>(builtin_op::characterp) &&
-           static_cast<int>(op) <= static_cast<int>(builtin_op::copy_seq) &&
-           !reads_names(op);
+    return row_of(op).families.has(builtin_family::text_operation);
 }
 // b7287297-13b5-4a8b-890e-4662aed306aa end
 

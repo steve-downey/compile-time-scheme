@@ -1,6 +1,6 @@
 # BL-0021: what the algorithms-check plugin finds in the live tree
 
-- **Status:** open — the checks have a local target, `make algorithm-checks`, and no gate; the markers, the loops and the table are still to do; the owner's direction, 2026-12-31
+- **Status:** open — the checks have a local target, `make algorithm-checks`, and no gate; a builtin's row states its arity and families; the markers, the loops, the rest of the table and the single dispatch are still to do; the owner's direction, 2026-12-31
 - **Date:** 2026-12-30
 - **Origin:** a survey asked for on 2026-12-30 alongside the language spine, which included running the clang-tidy plugin from the `algorithms-check` repository over this tree to look for places a contemporary library tool would serve.
 - **Frozen-tree impact:** none.
@@ -20,6 +20,13 @@ Each becomes a named algorithm or gets a marker that says why it is not one.
 Most of the switches are over `builtin_op`, and between them they restate what one row for each builtin could say once: its name, its arity, its family and the type its arguments must have.
 With those in rows, one switch is left to select what a builtin does, and it can go without a `default:`, so that the compiler reports a builtin that has no case.
 
+The table is started.
+A row of `builtins` states its builtin's arity and the families it is in, and a row cannot be built without them.
+`arity_of` and the nine predicates that read a family from where the operation stands in the enumeration now read the row, which `row_of` finds from the operation without a search.
+Still to go into rows are the arity message, the type the arguments must have, the ends a trim removes and where a store goes.
+The functions that map a run of operations onto another enumeration by offset still depend on the order: `rounding_of`, `float_rounding_of`, `char_order_of`, `string_order_of`, `case_conversion_of` and `slot_read_by`.
+The layers of dispatch are untouched, and each is still a switch with a `default:`.
+
 The checks themselves are set up: `.clang-tidy` names them, and `make algorithm-checks` runs them over every header under `src/smd` where `ALGORITHMS_CHECK_PLUGIN` names the plugin, and does nothing where it is not set.
 They are not in pre-commit or in CI.
 
@@ -27,7 +34,8 @@ They are not in pre-commit or in CI.
 
 The run was a survey.
 The plugin is built against one LLVM on one machine, and this repository does not build it.
-The builtin table would move `builtin.hpp` under the language spine's open pull requests, so it waits until that stack has landed.
+The first part of the builtin table was written while the language spine's pull requests were open, at the owner's direction.
+It changes every row of `builtins`, so a spine branch that adds a builtin meets it in a merge; a row in the old two-field form does not compile against the new row type, so a bad merge is the compiler's to catch.
 
 ## Evidence
 
@@ -59,6 +67,9 @@ The census counts 13 uses of `std::views::iota`, 5 of `for_each` and one neighbo
 On `main` at `b57200c` with pull requests #122 to #125 merged in, `make algorithm-checks` reads 95 headers and reports 25 loops and 48 switches.
 Clang also rejects one initializer there that GCC accepts, `log2_of_e` in `eval/builtin.hpp`, which calls `std::exp` in a constant expression.
 The target prints such an error and counts it, and goes on to report what clang could read.
+
+With arity and families in the rows it reports 47 switches.
+The four-form factorial program of [BL-0016](BL-0016-standard-name-lookup.md) costs 8,888,320 constant-evaluation operations with the switch and with the rows, to the half of one percent the bisection resolves, so reading a row is neither cheaper nor dearer there.
 
 **Loops whose marker has no kind, 9.**
 `kit/foundation/static_vector_instances.hpp` (4), `cl/foundation/topo_fold.hpp` (2), and one each in `kit/foundation/static_vector.hpp`, `kit/foundation/fold_left_short.hpp` and `kit/foundation/trampoline.hpp`.
@@ -103,7 +114,7 @@ The measurements are in [BL-0016](BL-0016-standard-name-lookup.md).
 - Does the plugin's list of kinds (`implements`, `scatter`, `effect walk`, `tree walk`, `cursor scan`, `awaiting rewrite`) fit the nine marked loops, or does this tree set its own with the `Kinds` option?
 - Which switches are honest eliminators that want the `// enumeration eliminator:` marker, and which want a table? The machine's switches over a frame's stage are likely the first kind.
 - Does one switch with no `default:` replace the layers, or does each family keep its own over an enumeration of its own?
-- Does reading a row cost fewer operations in constant evaluation than the switch it replaces? That has not been measured.
+- An enumerator added at the end of `builtin_op` with no row is not reported: the check pairs the rows with the operations numbered below the number of rows. Such a builtin has no name and cannot be called. Does the enumeration want a count, or does this wait for reflection?
 - Does the builtin table carry the fixed symbol ids of [BL-0016](BL-0016-standard-name-lookup.md) as well?
 - Should the test files be held to the same gates?
 
@@ -116,5 +127,5 @@ The builtin table is the large piece: it rewrites the top of `builtin.hpp` and t
 ## Decision criteria
 
 Finish the markers whenever those files are next open, since it is true on its own.
-Schedule the table with [BL-0016](BL-0016-standard-name-lookup.md)'s fixed ids once the spine's stack has landed, because the two want the same rows.
+The rest of the table and [BL-0016](BL-0016-standard-name-lookup.md)'s fixed ids want the same rows, and come next.
 The checks stay a local `make` target, and a gate is reconsidered only if the plugin can be had on the CI runner.
