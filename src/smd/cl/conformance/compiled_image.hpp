@@ -6,6 +6,7 @@
 #include <smd/cl/conformance/driver.hpp>
 #include <smd/cl/conformance/image.hpp>
 #include <smd/cl/eval/machine.hpp>
+#include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/value.hpp>
 
 #include <span>
@@ -39,6 +40,16 @@ using growing_report = basic_program_report<eval::growing(default_limits)>;
                                 std::string_view name,
                                 std::span<eval::value const> args)
     -> growing_report;
+
+/// Calls the function named @p name in @p image on @p args, in the image
+/// itself, as @ref call_function_in_place does, in code compiled once.
+///
+/// This is the call for a program that runs for a while: it does not copy
+/// the heap, so it costs what the call does however much the image holds.
+[[nodiscard]] auto run_function_in_place(growing_report &image,
+                                         std::string_view name,
+                                         std::span<eval::value const> args)
+    -> eval::outcome;
 
 } // namespace smd::cl::conformance
 

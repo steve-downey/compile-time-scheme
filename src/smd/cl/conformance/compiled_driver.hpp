@@ -5,6 +5,7 @@
 
 #include <smd/cl/conformance/driver.hpp>
 #include <smd/cl/conformance/image.hpp>
+#include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/value.hpp>
 
 #include <span>
@@ -44,6 +45,13 @@ namespace smd::cl::conformance {
                                 std::string_view name,
                                 std::span<eval::value const> args)
     -> program_report;
+
+/// Calls the function named @p name in @p image on @p args, in the image
+/// itself, as @ref call_function_in_place does, in code compiled once.
+[[nodiscard]] auto run_function_in_place(program_report &image,
+                                         std::string_view name,
+                                         std::span<eval::value const> args)
+    -> eval::outcome;
 
 /// @ref evaluate_program at its default capacities in a constant
 /// evaluation, and @ref run_program at run time.

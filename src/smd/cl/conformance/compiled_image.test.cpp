@@ -6,17 +6,21 @@
 
 #include <smd/cl/conformance/compiled_driver.hpp>
 #include <smd/cl/conformance/driver.hpp>
+#include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/value.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
+#include <ranges>
 #include <string_view>
 
 using smd::cl::conformance::evaluate_program;
 using smd::cl::conformance::grow;
 using smd::cl::conformance::program_report;
 using smd::cl::conformance::run_function;
+using smd::cl::conformance::run_function_in_place;
 using smd::cl::eval::value;
 using smd::cl::eval::value_fixnum;
 
@@ -27,7 +31,9 @@ namespace {
 // the elaborator.
 constexpr program_report image = evaluate_program(
     "(defun fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) "
-    "(defun depth (n) (if (= n 0) 0 (+ 1 (depth (- n 1)))))");
+    "(defun depth (n) (if (= n 0) 0 (+ 1 (depth (- n 1))))) "
+    "(defvar *sum* 0) "
+    "(defun add (n) (setq *sum* (+ *sum* n)))");
 
 constexpr auto fixnum(int n) -> value { return value{value_fixnum{n}}; }
 
@@ -71,4 +77,26 @@ TEST_CASE("CompiledImageTest - AGrownImageIsCalledAgain") {
     auto const second = run_function(first, "FIB", std::array{fixnum(16)});
     REQUIRE(second.how.is_value());
     CHECK(second.how.as_value() == fixnum(987));
+}
+
+// FIB leaves what it allocated in the image, and the calls that follow are
+// made in place into an image that holds all of it. What is checked is
+// that each one goes on from the last.
+TEST_CASE("CompiledImageTest - ManyCallsInPlaceIntoAnImageThatHoldsALot") {
+    auto grown = grow(image);
+    auto const first =
+        run_function_in_place(grown, "FIB", std::array{fixnum(20)});
+    REQUIRE(first.is_value());
+    CHECK(first.as_value() == fixnum(6765));
+
+    auto const all_added = std::ranges::fold_left(
+        std::views::iota(1, 1001), true, [&grown](bool added, int n) {
+            return added &&
+                   run_function_in_place(grown, "ADD", std::array{fixnum(n)})
+                       .is_value();
+        });
+    CHECK(all_added);
+    auto const sum = run_function_in_place(grown, "ADD", std::array{fixnum(0)});
+    REQUIRE(sum.is_value());
+    CHECK(sum.as_value() == fixnum(500500));
 }

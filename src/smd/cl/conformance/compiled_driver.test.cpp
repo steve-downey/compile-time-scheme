@@ -5,6 +5,7 @@
 #include <smd/cl/conformance/compiled_driver.hpp> // test 2nd include OK
 
 #include <smd/cl/conformance/driver.hpp>
+#include <smd/cl/eval/outcome.hpp>
 #include <smd/cl/eval/value.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -16,6 +17,7 @@ using smd::cl::conformance::evaluate_or_run_program;
 using smd::cl::conformance::evaluate_program;
 using smd::cl::conformance::program_report;
 using smd::cl::conformance::run_function;
+using smd::cl::conformance::run_function_in_place;
 using smd::cl::conformance::run_program;
 using smd::cl::eval::value;
 using smd::cl::eval::value_fixnum;
@@ -59,8 +61,9 @@ constexpr value two = evaluate_program(three_forms).how.as_value();
 
 // A program the compiler read, expanded, elaborated and ran, kept whole.
 // Nothing of it is compiled again in the executable but the image itself.
-constexpr program_report fibonacci = evaluate_program(
-    "(defun fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))");
+constexpr std::string_view fibonacci_source =
+    "(defun fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))";
+constexpr program_report fibonacci = evaluate_program(fibonacci_source);
 
 } // namespace
 
@@ -98,6 +101,26 @@ TEST_CASE("CompiledDriverTest - AnImageBuiltByTheCompilerRunsHere") {
 
     std::array<value, 0> const none{};
     CHECK(run_function(fibonacci, "NO-SUCH-FUNCTION", none).how.is_error());
+}
+
+// A call in the image itself. The image is built here, at run time, and
+// it can still be called after a call that could not be made and after a
+// call that failed in the machine.
+TEST_CASE("CompiledDriverTest - AnImageIsCalledInPlace") {
+    auto image = run_program(fibonacci_source);
+    REQUIRE(image.how.is_value());
+    std::array const seven{value{value_fixnum{7}}};
+    auto const called = run_function_in_place(image, "FIB", seven);
+    REQUIRE(called.is_value());
+    CHECK(called.as_value() == value{value_fixnum{13}});
+
+    std::array<value, 0> const none{};
+    CHECK(run_function_in_place(image, "NO-SUCH-FUNCTION", none).is_error());
+    // FIB wants an argument, and the machine is what finds that out.
+    CHECK(run_function_in_place(image, "FIB", none).is_error());
+    auto const again = run_function_in_place(image, "FIB", seven);
+    REQUIRE(again.is_value());
+    CHECK(again.as_value() == value{value_fixnum{13}});
 }
 
 TEST_CASE("CompiledDriverTest - ProgramsDoNotShareATable") {
