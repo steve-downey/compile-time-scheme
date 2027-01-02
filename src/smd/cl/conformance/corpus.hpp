@@ -132,12 +132,18 @@ struct corpus_case {
                    .value == e.value;
 }
 
+/// Returns true if @p report, which running @p c's source gave, meets
+/// @p c's expectation.
+[[nodiscard]] constexpr auto satisfies(corpus_case const &c,
+                                       program_report const &report) -> bool {
+    return std::visit([&report](auto const &e) { return matches(report, e); },
+                      c.expect);
+}
+
 /// Runs @p c's source through @ref evaluate_program and checks it against
 /// @p c's expectation.
 [[nodiscard]] constexpr auto satisfies(corpus_case const &c) -> bool {
-    auto const report = evaluate_program(c.source);
-    return std::visit([&report](auto const &e) { return matches(report, e); },
-                      c.expect);
+    return satisfies(c, evaluate_program(c.source));
 }
 
 // 6bafb7e1-11a8-48bd-b0b2-341a546df04d

@@ -23,6 +23,25 @@ target_link_libraries(
         cl.symbol
 )
 
+# The driver at its default capacities, compiled once; see
+# compiled_driver.hpp. It is built only for a target that links it.
+add_library(cl.conformance.compiled STATIC EXCLUDE_FROM_ALL)
+target_sources(
+    cl.conformance.compiled
+    PRIVATE compiled_driver.cpp
+    PUBLIC
+        FILE_SET cl_conformance_compiled_headers
+            TYPE HEADERS
+            BASE_DIRS ${PROJECT_SOURCE_DIR}/src
+            FILES compiled_driver.hpp
+)
+target_link_libraries(cl.conformance.compiled PUBLIC cl.conformance)
+# It compiles the whole pipeline for run time; see ../CMakeLists.txt.
+set_property(
+    TARGET cl.conformance.compiled
+    PROPERTY JOB_POOL_COMPILE cl_constexpr_heavy
+)
+
 if(SCHEMEPOC_ENABLE_TESTING)
     find_package(Catch2 REQUIRED)
 
@@ -30,6 +49,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     target_sources(
         cl_conformance_test
         PRIVATE
+            compiled_driver.test.cpp
             corpus.test.cpp
             driver.test.cpp
             driver_keyword_lists.test.cpp
@@ -40,7 +60,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
     )
     target_link_libraries(
         cl_conformance_test
-        PRIVATE cl.conformance Catch2::Catch2WithMain
+        PRIVATE cl.conformance cl.conformance.compiled Catch2::Catch2WithMain
     )
 
     # The heaviest compile of all; see ../CMakeLists.txt.

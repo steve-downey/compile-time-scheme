@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <smd/cl/conformance/compiled_driver.hpp>
 #include <smd/cl/foundation/trampoline.hpp>
 #include <smd/cl/macroexpand/expand.hpp>
 #include <smd/cl/reader/read.hpp>
@@ -21,8 +22,19 @@
 #include <variant>
 
 using smd::cl::conformance::ansi_test_adapted;
-using smd::cl::conformance::satisfies;
 using smd::cl::conformance::spec_derived;
+
+namespace {
+// Every case is checked by the compiler in corpus_slice.test.cpp. Here each
+// one runs in the driver that compiled_driver.cpp compiles once, so this
+// unit compiles neither the elaborator nor the machine. It still compiles
+// the reader and the expander, for the check below that expansion leaves a
+// macro-free form unchanged.
+auto runs_as_expected(smd::cl::conformance::corpus_case const &c) -> bool {
+    return smd::cl::conformance::satisfies(
+        c, smd::cl::conformance::run_program(c.source));
+}
+} // namespace
 
 TEST_CASE("CorpusTest - HeaderIsIdempotent") { REQUIRE(true); }
 
@@ -30,7 +42,7 @@ TEST_CASE("CorpusTest - AnsiTestAdapted") {
     for (auto const &c : ansi_test_adapted) {
         INFO(c.name);
         INFO(c.origin);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     }
 }
 
@@ -38,7 +50,7 @@ TEST_CASE("CorpusTest - SpecDerived") {
     for (auto const &c : spec_derived) {
         INFO(c.name);
         INFO(c.origin);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     }
 }
 
@@ -47,7 +59,7 @@ TEST_CASE("CorpusTest - FunctionValues") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.origin);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -56,7 +68,7 @@ TEST_CASE("CorpusTest - OptionalAndRest") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -64,7 +76,7 @@ TEST_CASE("CorpusTest - KeywordAndAux") {
     std::ranges::for_each(smd::cl::conformance::keyword_aux, [](auto const &c) {
         INFO(c.name);
         INFO(c.source);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     });
 }
 
@@ -73,7 +85,7 @@ TEST_CASE("CorpusTest - LexicalBindings") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -82,7 +94,7 @@ TEST_CASE("CorpusTest - SpecialVariables") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -91,7 +103,7 @@ TEST_CASE("CorpusTest - HostConditionals") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -100,7 +112,7 @@ TEST_CASE("CorpusTest - BackquoteAndGensym") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -109,7 +121,7 @@ TEST_CASE("CorpusTest - MacroFunctions") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -118,7 +130,7 @@ TEST_CASE("CorpusTest - MacroIntegration") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -218,7 +230,7 @@ TEST_CASE("CorpusTest - NonlocalControl") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -227,7 +239,7 @@ TEST_CASE("CorpusTest - MultipleValues") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -235,7 +247,7 @@ TEST_CASE("CorpusTest - Conditions") {
     std::ranges::for_each(smd::cl::conformance::conditions, [](auto const &c) {
         INFO(c.name);
         INFO(c.source);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     });
 }
 
@@ -243,7 +255,7 @@ TEST_CASE("CorpusTest - Restarts") {
     std::ranges::for_each(smd::cl::conformance::restarts, [](auto const &c) {
         INFO(c.name);
         INFO(c.source);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     });
 }
 
@@ -252,7 +264,7 @@ TEST_CASE("CorpusTest - ListSequences") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -261,7 +273,7 @@ TEST_CASE("CorpusTest - ListLibrary") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -270,7 +282,7 @@ TEST_CASE("CorpusTest - CharactersAndStrings") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -279,7 +291,7 @@ TEST_CASE("CorpusTest - StringSequences") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -287,7 +299,7 @@ TEST_CASE("CorpusTest - Vectors") {
     std::ranges::for_each(smd::cl::conformance::vectors, [](auto const &c) {
         INFO(c.name);
         INFO(c.source);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     });
 }
 
@@ -295,7 +307,7 @@ TEST_CASE("CorpusTest - Places") {
     std::ranges::for_each(smd::cl::conformance::places, [](auto const &c) {
         INFO(c.name);
         INFO(c.source);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     });
 }
 
@@ -304,7 +316,7 @@ TEST_CASE("CorpusTest - PlaceMacros") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -313,7 +325,7 @@ TEST_CASE("CorpusTest - DestructiveSequences") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -322,7 +334,7 @@ TEST_CASE("CorpusTest - IntegerArithmetic") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -330,7 +342,7 @@ TEST_CASE("CorpusTest - Bignums") {
     std::ranges::for_each(smd::cl::conformance::bignums, [](auto const &c) {
         INFO(c.name);
         INFO(c.source);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     });
 }
 
@@ -338,7 +350,7 @@ TEST_CASE("CorpusTest - Ratios") {
     std::ranges::for_each(smd::cl::conformance::ratios, [](auto const &c) {
         INFO(c.name);
         INFO(c.source);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     });
 }
 
@@ -347,7 +359,7 @@ TEST_CASE("CorpusTest - IntegerFunctions") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -355,7 +367,7 @@ TEST_CASE("CorpusTest - Floats") {
     std::ranges::for_each(smd::cl::conformance::floats, [](auto const &c) {
         INFO(c.name);
         INFO(c.source);
-        CHECK(satisfies(c));
+        CHECK(runs_as_expected(c));
     });
 }
 
@@ -364,7 +376,7 @@ TEST_CASE("CorpusTest - ValuePrinter") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -373,7 +385,7 @@ TEST_CASE("CorpusTest - FloatFunctions") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
@@ -382,7 +394,7 @@ TEST_CASE("CorpusTest - MapAndCoerce") {
                           [](auto const &c) {
                               INFO(c.name);
                               INFO(c.source);
-                              CHECK(satisfies(c));
+                              CHECK(runs_as_expected(c));
                           });
 }
 
