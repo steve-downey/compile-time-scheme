@@ -95,6 +95,12 @@ template <class Predicate>
 [[nodiscard]] constexpr auto spell_supported(int count, Predicate supported)
     -> std::string;
 
+/// Whether an entry takes more than the compiler's default budget for one
+/// constant evaluation: the square root of a large integer, functions of a
+/// float that need many digits, and floats near the smallest, for which one
+/// literal is enough.
+[[nodiscard]] constexpr auto is_costly(std::string_view name) -> bool;
+
 /// How many entries are supported.
 [[nodiscard]] consteval auto count_supported() -> int;
 
@@ -146,6 +152,32 @@ constexpr auto smd::cps::spell_supported(int count, Predicate supported)
             }
         });
     return text;
+}
+
+constexpr auto smd::cps::is_costly(std::string_view name) -> bool {
+    constexpr std::array<std::string_view, 20> costly{
+        "isqrt.bignum",
+        "isqrt.bignum-below",
+        "minusp.tiny-double",
+        "float.narrow-underflow",
+        "sqrt.subnormal",
+        "exp.subnormal-double",
+        "exp.least-double",
+        "log.subnormal",
+        "sin.tiny",
+        "sin.subnormal",
+        "cos.subnormal",
+        "asin.subnormal",
+        "atan.underflow",
+        "atan.negative-underflow",
+        "atan.subnormal",
+        "sinh.subnormal",
+        "tanh.subnormal",
+        "scale-float.double-truncates",
+        "float-digits.subnormal",
+        "float-precision.subnormal",
+    };
+    return std::ranges::contains(costly, name);
 }
 
 template <class Word>

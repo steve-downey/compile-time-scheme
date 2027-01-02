@@ -260,6 +260,10 @@ With no serious term a compiled program is one sender around direct-style code, 
 That is what the ruling under [decisions](#decisions-the-exploration-assumes) calls a function body that is a sender, and its condition that the continuation of a serious term is a receiver holds vacuously, because there is no serious term.
 What senders add between terms has to be shown by calls, handlers and host senders, in [calls-and-frames](#calls-and-frames), [exits-and-handlers](#exits-and-handlers) and [host-senders](#host-senders).
 The stage also found that the check [linear-encoding](#linear-encoding) made for compiler data in the executable missed the steps of a compiled program's plan at `-O0`; the log of [operation-state-naming](#operation-state-naming) has the entry, and both encodings are corrected.
+2027-01-01: In [cps-conversion](#cps-conversion) the line between trivial and serious terms is a parameter of the conversion, and both settings agree with the machine on every supported corpus entry.
+Some terms can signal and are trivial in both settings: a constant that is made in the heap, which can be full, a variable with no value and a call of an undefined function.
+So trivial cannot mean that a term does not signal; it means that control does not come back into the middle of it.
+What a signal does ask is that the term not be moved past a serious one, and the conversion names such a term at the place the source has it, as [cps-form](#cps-form) describes.
 
 ### compile-errors
 
@@ -313,6 +317,8 @@ The adapter is a plan step made of scalars, from which the instruction builds th
 Strings, large integers and ratios are made in the heap each time the term runs, as the machine makes them.
 A symbol is an index into the table that the front end filled for that one program, and the names are not in the executable.
 So two programs compiled separately do not agree on a symbol other than the predefined ones, and a program cannot print one; a later stage that needs either has to give the runtime context a table of names.
+2027-01-01: In both encoders of [cps-conversion](#cps-conversion) a value lives in a slot of the frame and a receiver is completed with its address, and the reasons are in the log of [cps-form](#cps-form) and of [erasure](#erasure).
+The program as a whole still completes with an `eval::value` by value, because its frame can be gone when the value is read.
 
 ### lexical-environment
 
@@ -402,18 +408,36 @@ The ruling expected a small loss of efficiency from erasing below the function.
 Measured on a term that does no work, the loss is about 4 ns a term at `-O3`, and it takes with it everything the optimiser does across terms, which for the indexed chain meant removing the whole chain.
 So the erased receiver is not applied to every continuation: [cps-form](#cps-form) now asks the conversion to say which continuations need it.
 The chain figures are single runs on a loaded machine, and at five thousand terms `g++-17` and five of the `g++-16` cases were not run; [cost-at-scale](#cost-at-scale) measures the chain again on both compilers.
+2027-01-01: [cps-conversion](#cps-conversion) measured an erased receiver at every continuation with `cl::eval::value` and real builtins, as a chain of 512 calls of `1+`, each a serious term, on both compilers.
+Each serious term is a sender again, `builtin_call`, connected to an erased receiver whose type does not say where it leads, so every term of every program has the same operation state type.
+With the driver loop a term takes 696 ns against 608 at `-O0`, 952 against 679 at `-O3` with sanitizers, and 51 against 45 at `-O3` without, for erased against indexed on `g++-16`; `g++-17` gives 687 against 612, 968 against 688, and 55 against 46.
+With tail calls the difference is within what repeated runs vary by, except with sanitizers, where it is 836 against 668 ns.
+So at `-O3` erasing every continuation costs about 6 to 9 ns a term in the loop, 14 to 20 per cent, where a term that does no work seemed to cost several times as much erased.
+The work of applying a builtin is the rest: a program evaluated in direct style, with no continuation, takes 37 ns a term.
+The operation state grows by a constant, from 40 to 112 bytes, or 104 with tail calls: the environment, the one running term and what the loop needs.
+This chain calls one builtin in a row, which a processor predicts well, so it is not evidence about a program that branches.
+The cost is small enough that erasing below the function is a choice to make for other reasons, and the reasons against it are the compile-time cost and that nothing can be optimised across it.
+2027-01-01: Completing an erased receiver with an `eval::value` by value draws GCC's `-Wmaybe-musttail-local-addr` at `-O0` on both compilers, at both of the facade's tail calls and at the continuation's own `set_value`, and not at `-O3`.
+So the erased encoder completes with a pointer to the value, which is in the frame already; nothing then refers to a parameter, and none of the three warns.
+At `-O3` with sanitizers the same warning came back for other locals.
+Those of the error path and of the builtins' results were inlined into the function that makes the tail call, and the work is now done in functions that are not inlined.
+The last was the erased receiver itself, a temporary whose address GCC's own dump shows going only to the sanitizers' checks, so that one is false; it is silenced by a pragma around the one call in `erased_receiver.hpp`, and nowhere else.
+Whether the warning appears depends on what the compiler inlined, so a program that compiles without it is no evidence for the next one.
+[calls-and-frames](#calls-and-frames) should pass values through the frame in the same way, and should know that the pragma also hides a real escape of a by-value argument at that call.
 
 ### cps-form
 
 **Question.** What is the continuation-passing form, and is making it a separate implementation from encoding it as senders?
-**Status.** OPEN, raised by the ruling of 2026-12-31.
+**Status.** Answered for first-order code by [cps-conversion](#cps-conversion): names defined once and labelled continuations with parameters, converted to and encoded in separate passes, with values in frame slots.
+How a continuation that is held by a closure, a nonlocal exit or a host sender is marked is OPEN.
 The planners of [linear-encoding](#linear-encoding) and [first-order-core](#first-order-core) do two jobs at once: they decide which terms are serious and cut the program there, and they lay the result out as instructions over a frame.
 **Leaning.** Two passes.
 The first converts the direct-style core tree to a continuation-passing form held as constexpr data, and the second encodes that form as senders and receivers.
 The form is the one known to be equivalent to static single assignment: every serious result is bound once, a continuation is a labelled block with parameters, a jump is a call of a continuation, and the parameters of a join are what static single assignment writes as a phi.
 In that reading the form is the machine's whole description, and senders and receivers model it: a continuation is a receiver, passing its parameters is `set_value`, a serious application is a sender, and the free variables of a continuation are the frame.
 What can be checked about a program is checked on the direct-style tree before the conversion, so the conversion and the encoding need only preserve it.
-**Still open.** Whether values travel as continuation parameters or through frame slots, how the conversion marks a continuation that can be entered directly so that not every one is erased, and what the form costs to build during constant evaluation.
+**Still open.** How the conversion marks a continuation that is held and not called, and why laying the form out costs more than converting to it does.
+Whether the form is worth its cost is open as well, and only a program with calls can show it.
 **Log.**
 2026-12-31: That the conversion is a separate implementation from the encoding is ruled, under [decisions](#decisions-the-exploration-assumes); what stays open is the form.
 2026-12-31: After [erased-sender](#erased-sender), the form records for each continuation how it is entered, where before it was one choice for a whole program.
@@ -421,6 +445,86 @@ A continuation can be entered directly when every call of it is in the function 
 It is erased when a function returns to it, when a closure or a nonlocal exit captures it, and when a host sender completes to it.
 The subset of [first-order-core](#first-order-core) has no continuation that must be erased, so there the two encoders of [cps-conversion](#cps-conversion) bound the cost from below and above.
 [calls-and-frames](#calls-and-frames) is the first stage whose encoder follows the mark.
+2027-01-01: [cps-conversion](#cps-conversion) built the form, its two checkers, the conversion, an interpreter of the form that is not a sender, and two encoders.
+The form is this, and `cps_form.hpp` is its definition.
+A *name* is a number that stands for one value.
+A *continuation* is a labelled block: its parameters, which are names; the continuation it is defined in, which is its scope; the function body it belongs to; a mark for how it may be entered; a list of bindings; and one end.
+A binding defines a name as the value of a trivial term.
+An end is a *jump*, which calls a continuation with the value of a trivial term; a *branch*, which calls one of two continuations without arguments according to whether a trivial term is `nil`; or a *perform*, which applies an operator to trivial operands and calls a continuation with the result.
+Only a perform contains a serious term.
+One label, `return`, is the continuation that the body was given, so a serious term in tail position is performed straight into it.
+A *trivial term* is a constant, a name, a builtin applied to trivial terms, a conditional with trivial parts, a name bound to a trivial term inside another, or a term that signals.
+Terms are stored in postorder in one array, a node saying how many nodes its term has, so a term is a range of that array and its operands are found from the end.
+Execution begins at the first continuation, which has no parameters and no caller.
+For `(let ((x 4)) (+ (if (evenp x) (* x 10) (car x)) 1))`, with every builtin that can signal serious, the printed form is:
+
+```text
+k0():
+  perform (EVENP 4) k1
+k1(v0) direct:
+  if v0 k2 k3
+k2() direct:
+  perform (* 4 10) k4
+k3() direct:
+  perform (CAR 4) k4
+k4(v1) direct:
+  perform (+ v1 1) return
+```
+
+With the default of [trivial-terms](#trivial-terms) the same program is one continuation: `k0(): return (+ (if (EVENP 4) (* 4 10) (CAR 4)) 1)`.
+2027-01-01: What the form shares with static single assignment, and what the checker for the form, `check_cps.hpp`, does about each property.
+Single definition: a name is defined once in the whole program, as a parameter, by a binding or inside a term, and the checker rejects a second definition even where the first is out of scope.
+Dominance: a use of a name is dominated by its definition, and the checker enforces it by scope and computes no dominators.
+A continuation sees its own names and those of the scopes around it, and can be called only from inside the scope it is defined in, so control cannot reach it without passing through the continuation that defines its scope.
+That argument was also tested: for each supported corpus entry and both settings of `cut`, a dominator computation that ignores scopes found every use dominated.
+Scope is the stronger rule, so the checker rejects some forms that are correct as static single assignment, and the conversion makes none of those.
+Phi at joins: the parameter of a continuation that is called from more than one place is the phi, and the value each caller passes is the phi's operand for that edge.
+The checker enforces that every call passes as many values as there are parameters, which is what a phi with an operand for each edge means.
+It does not ask that a parameter be needed, so the form need not be minimal, and a parameter can have one caller, as the result of every perform has.
+Beyond static single assignment the checker enforces that a term in an operand position has no serious term in it, that every position in the form exists, and that a continuation which has to be erased is marked so.
+2027-01-01: The mark is computed, not decided by the conversion: a continuation is marked erased when a call of it comes from another function body than the one it belongs to, and direct otherwise.
+No program of this subset has a second body, so every mark the conversion makes is direct, and the rule was seen to fire only on a form built by hand.
+A mark that is erased without need is accepted, because that is slower and not wrong.
+What the rule does not cover is a continuation that is held and not called, by a closure, a nonlocal exit or a host sender, because the form has no term yet that holds one; [calls-and-frames](#calls-and-frames) and [exits-and-handlers](#exits-and-handlers) have to extend `required_entries` with the terms they add.
+2027-01-01: The leaning that trivial terms are never named is corrected in three cases.
+A term is named when a variable is bound to it, unless it is a constant that needs no heap or another name, and then the variable is that constant or that name.
+A term that has an effect or can signal is named when a serious term comes after it, because it must not move past that term: in `(list 1 "a" (car nil))` the string is made before `car` runs.
+A term evaluated only for its effect is named, and nothing uses the name.
+A read of a variable needs no such rule while there is no assignment, because the variable is a name and a name has one value: `(let ((x (1+ 1))) (+ x (1+ x)))` ends in `(+ v0 v1)`.
+An assigned variable has to become a cell, and a read of a cell is an effect like the string above, to be named where the source has it; that is reasoned and not built.
+2027-01-01: Nothing of the encoding had to go into the form: no place in a frame, no position of an instruction, and no sender.
+The form is never a template argument as a whole, so it did not have to be structural.
+Its parts are, because `define_static_array` stores it between the conversion and the layout, and that costs what it cost the plan: constants are kept as scalars instead of `eval::value`, and text and digits are ranges of a pool instead of strings.
+Inside one constant evaluation, and at runtime, the form is vectors, which is how the tests use it.
+It is a constant of its own so that `-fconstexpr-ops-limit` applies to the conversion and to the layout separately.
+2027-01-01: Whether values travel as parameters or through frame slots is answered by both, one on each side of the encoder.
+In the form a value arrives as the parameter of a continuation, and the continuations in its scope use it by name.
+In both encoders it lives in a slot of the frame: a continuation can use it after any number of others have run, and a receiver that carried its free names would grow with them, while a frame pointer does not.
+What a receiver is completed with is a pointer to that slot, and the block that performs a term leaves the result in the slot of the parameter, so that usually nothing is copied.
+A name whose scope has not ended can be dead, and the first layout gave each name in scope a slot of its own: a chain of 512 calls, where each continuation is in the scope of the one before, had a frame of 6168 bytes against the 40 of the single planner.
+Scope says which names may be used and liveness which are, and the frame is the live ones.
+So the layout computes the free names of each continuation and of those it can reach, and gives a slot to another name when its own is dead; the chain's frame is 40 bytes again.
+Those same sets are what a closure has to capture and what a call has to keep.
+2027-01-01: Where the layout puts a parameter matters as much as reusing places does.
+Its first version kept a parameter where the first call left the value, which saves a copy, and that is above whatever operands were being computed there.
+Every later place was then as high, and a sum of 1024 terms with a conditional at each join had a frame of 48 places against the single planner's 6.
+A parameter now goes directly above the names that are live, and a caller that left the value higher copies it down; the same program has 8 places, and balanced sums and chains have as many as the single planner's.
+The corpus and the random programs agreed with the machine before and after, so agreement says nothing about the width of a frame, and only measuring it against the other planner showed this.
+2027-01-01: What the form costs to build during constant evaluation is in the log of [compile-time-cost](#compile-time-cost).
+For a balanced sum of 1024 terms with every builtin that can signal serious the form is 90 KB, its layout 115 KB and the single planner's plan 131 KB; with the default of [trivial-terms](#trivial-terms) the form is 41 KB.
+
+2027-01-01: Review of [cps-conversion](#cps-conversion).
+Nothing it found refutes the approach, and the hard part is no better supported than it was.
+The subset has no call, so every mark the conversion makes is direct, and with the default of [trivial-terms](#trivial-terms) a program is one block that returns.
+What the two passes give so far is separation: tests of the conversion with no sender in them, a checker for each side, an interpreter that tells a fault of the conversion from a fault of the encoding, and two encoders from one form.
+They cost compile time: on the chain of 512 terms the form's indexed encoder ran as fast as the single planner's program, 45 against 47 ns a term at `-O3` on `g++-16`.
+At default limits the largest program through the two passes is about a quarter of the single planner's, and a compile of a tree of 1024 terms built by hand takes up to twice as long.
+The layout is the dearer pass and its cost was not taken apart.
+The new encoders chain by the driver loop and by tail calls and not by plain calls.
+In the slices of the corpus for the two encoders only the first 32 entries run in a `static_assert`, as the amendment of 2027-01-01 to the rules for every stage allows.
+Run again after the stage was handed back, on `g++-16` in `Debug` and in `Asan`: the three test executables of the package pass, and the one for the form has 19532 assertions in 83 test cases.
+The stage was written on the branch of [first-order-core](#first-order-core) and rebased onto that of [front-end-memory](#front-end-memory), which adds no C++, so its four legs were not built again.
+The single planner stays as the measure for the two passes, and [calls-and-frames](#calls-and-frames) builds on the form.
 
 ### stack-depth
 
@@ -458,6 +562,9 @@ That last step was reasoned and not built.
 A conditional reaches either successor by a `musttail` call, which the compiler accepts, so it should add no stack, but that was not measured.
 With the default cut there is one instruction, so nothing is chained and the stack does not depend on the chain choice.
 These are the bytes between the caller and the receiver's completion, so they leave out what a builtin uses while it runs.
+2027-01-01, [cps-conversion](#cps-conversion): a chain of 512 calls of `1+`, each with a continuation, runs in 464 bytes of stack at `-O0` with the driver loop and 368 with tail calls for the indexed encoding of the form, and 560 and 432 with an erased receiver at each, the same as a chain of 64.
+At `-O3` with sanitizers the most is 1248 bytes, and without them 240.
+The handshake that [erased-sender](#erased-sender) described for a completion inside `start` is what the erased encoder's loop uses, with the successor left in a local of the loop and not in the frame, because the block that completes the program may not touch the frame afterwards.
 
 ### control-channels
 
@@ -542,6 +649,25 @@ With the limit raised and the front end unchanged, a sum of 125 terms takes 9.4 
 With the front end changed as [front-end-cost](#front-end-cost) describes, memory grows by about 0.7 MB for each datum node, and a sum of 2500 terms, which is 4999 core nodes, reads and elaborates in 5.5 GB and 40 seconds.
 At default limits the changed front end stops at 190 terms, 47 conditionals, 64 bindings and 126 small forms, each by the count of operations, so a larger program needs the option.
 These sizes are for reading and elaborating alone: planning and instantiating a program of that size from source was not tried.
+2027-01-01: [cps-conversion](#cps-conversion) measured its two passes against the single planner, and the second pass is the dearer one.
+In `Debug` on `g++-16`, for a core tree of a balanced sum of 1024 terms built by hand, with every builtin that can signal serious, planning adds 1.9 seconds to building the tree, converting adds 2.7, and laying the form out adds 6.7 more.
+At 256 terms the three are 1.1, 1.3 and 1.7 seconds, so the layout grows about as fast as the program.
+The whole compile of the largest is 23.0 seconds and 1.3 GB with the planner, 29.8 seconds and 2.4 GB with the indexed encoder, and 32.0 seconds and 1.8 GB with the erased one; the objects are 29.4, 26.1 and 42.1 MB.
+The parts were separated by compiling the tree alone, then the tree with each pass added, so each figure is a difference of two compiles.
+At default limits the largest balanced sum from a tree built by hand that runs in a `static_assert` has about 375 terms through the two passes and about 1450 through the planner.
+What stops it is `-fconstexpr-ops-limit` in the layout; the conversion alone passes at 700 terms and exceeds the limit at 1400.
+With tail calls `-fconstexpr-depth` stops a sum at about 158 terms in the indexed encoding and 96 in the erased one.
+The layout computes the live names of every continuation as sets in vectors, which is suspect for its constant factor; that was not isolated.
+From source, at the sizes the front end can handle, the difference is small: 64 terms take 18.3 seconds through the planner, 21.3 indexed and 24.0 erased, and 3.2 GB in each case.
+About one second of that is the headers, which cost 0.7 to 1.1 seconds and 0.1 GB more than the planner's.
+Timings of the sums and chains by hand were taken at a load of 2 to 5, and those from source at a load near 10 in interleaved rounds, where repeated runs differed by as much as two times; peak memory, object size and limits do not depend on the load.
+At `-O3` a closed program is folded to its value, so its object says nothing about the encoding.
+A chain of 512 calls with an argument known only at runtime was compiled for that: 12.2 MB through the planner, 11.6 indexed and 15.2 erased.
+2027-01-01: Checking the 1002 supported corpus entries at runtime, with both encoders, three settings each, costs about half of what checking the planner in a `static_assert` for each entry did: 2157 against 4479 seconds of compiler time in `Debug` on `g++-16`, 4088 against 8811 in `Asan`, and a test executable of 0.4 against 0.6 GB and 0.6 against 1.2 GB.
+Those are sums over translation units that were built six at a time.
+2027-01-01: With a conditional at each join [cps-conversion](#cps-conversion) costs more against the planner than it does for a plain sum.
+For 1024 terms the whole compile takes 26 seconds and 1.5 GB through the planner, 53 seconds and 2.3 GB with the indexed encoder, and 49 seconds and 2.2 GB with the erased one, in rounds interleaved at a load near 8.
+In such rounds the tree alone took 7 seconds, the tree and the conversion 13, and the layout added 25, where the same step taken on its own at a load near 12 added 10; so the layout is the cost, and its size is known only within a factor of about two.
 
 ### front-end-cost
 
@@ -741,8 +867,17 @@ The receiver a function returns to is erased for that reason as well as for recu
 In a probe with `cl::eval::value` GCC warns at `-O0`, at each of the facade's two tail calls, that the address of the parameter may escape, so the stage either leaves the value in the frame or shows the warning to be false and silences it at those two calls.
 The stage says whether any value a compiled program passes is not trivially copyable, because the facade completes with such a value by a plain call and the stack is then not bounded.
 It builds what [erased-sender](#erased-sender) reasoned about and did not build: a `defun` called by a name that is looked up at the call, and a compiled program that fails through the facade's error channel.
+**Amended 2027-01-01, after [cps-conversion](#cps-conversion).** The frame of a body holds the names that are live and not the names in scope, and the layout's sets of live names are what a closure captures and what a call keeps for its continuation.
+The mark of a continuation has fired only on a form built by hand, so this stage extends `required_entries` to every term that holds a continuation and tests the mark on programs converted from source.
+The form allows a continuation several parameters and both encoders accept one, which a function of two arguments does not fit.
+A variable that is assigned becomes a cell, and a read of a cell is named where the source has it; the counter closure of the exit needs that, and [cps-conversion](#cps-conversion) reasoned about it without building it.
+A value is passed as a pointer into the frame, as both encoders of [cps-conversion](#cps-conversion) do.
+`erased_receiver.hpp` silences `-Wmaybe-musttail-local-addr` around one call, which would also hide a real escape of an argument passed by value there, so this stage either removes the pragma or constrains that call so that no argument by value can reach it.
+Agreement with the machine does not see how wide a frame is: the corpus passed while one layout used 48 places where the single planner used 6.
+So where the single planner and the two passes both compile a program, a test compares the widths of their frames.
 **Exit.** Recursive and mutually recursive functions and an escaping counter closure agree with the machine.
 A function called from two places is instantiated once.
+The conversion marks the continuation a function returns to as erased for a program from source, and the checker for the form rejects that program when the mark is removed.
 
 ### bounded-stack
 
@@ -759,6 +894,12 @@ The driver loop bounds the stack of a straight-line program but not of a recursi
 So the stage builds a loop outside all the frames, to which `start` and a completion hand back the frame to run next.
 It tries that loop for constant evaluation alone, with tail calls kept at runtime.
 The flag of the handshake is made safe for a callee that completes on another thread.
+**Amended 2027-01-01, after [cps-conversion](#cps-conversion).** Whether GCC accepts a tail call without warning depends on what it inlined into the function that makes the call.
+With sanitizers at `-O3` the warning came back for locals of the error path and of a builtin's result, and went away when that work moved into functions that are not inlined.
+So a program that builds cleanly is no evidence for the next one, and the stage does not count clean builds of its own tests as showing that tail calls hold at runtime.
+It states what the encoder must keep out of the function that makes a tail call, and checks that rule on the functions the encoder generates and not on chosen programs.
+If no such rule can be stated and checked, the loop outside the frames is the mechanism at runtime too, tail calls are left as an optimisation where the compiler accepts them, and the cost of the loop for each call is what the stage measures.
+With tail calls a program without any call stopped at 96 to 158 terms in a `static_assert`, so constant evaluation uses a loop whatever is chosen for runtime.
 **Exit.** One approach runs both in constant stack under both configurations, and its cost per call is measured.
 The same holds when each iteration performs a host sender that completes inline.
 The stage states whether the continuation of a serious term is a receiver at runtime in the approach it chooses.
@@ -792,6 +933,10 @@ If a change proposed by [front-end-memory](#front-end-memory) is on `main` by th
 With the limit raised and the front end as it stands, 125 terms take 9.4 GB, and about 140 would reach 12 GB at the measured growth.
 With the three changes that [front-end-cost](#front-end-cost) records, reading and elaborating a sum of 4096 terms, which is 8191 core nodes, takes 8.7 GB, so five thousand core nodes from source is within reach only if those changes are on `main`.
 What planning and instantiating add at that size from source was not tried, and this stage measures it.
+**Amended 2027-01-01, after [cps-conversion](#cps-conversion).** The two passes are measured beside the single planner at every size.
+At default limits a sum of about 375 terms is the largest that runs in a `static_assert` through the two passes, against about 1450 through the planner, and the layout is what stops it.
+This stage takes the layout apart, starting with its sets of live names, which are vectors that are copied and merged for each continuation, where [front-end-cost](#front-end-cost) measured a copied `std::vector` at 3.2 KB for each element.
+It says whether the cost is a constant factor that a different representation removes.
 **Exit.** A growth curve for each cost, and a statement of the largest program that stays inside the budget.
 
 ### Closing the exploration

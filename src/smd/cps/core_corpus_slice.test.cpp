@@ -23,10 +23,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <array>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 
 namespace {
@@ -36,6 +34,7 @@ using smd::cps::chain;
 using smd::cps::core_program;
 using smd::cps::corpus_program;
 using smd::cps::cut;
+using smd::cps::is_costly;
 using smd::cps::same_outcome;
 using smd::cps::supported_entries;
 
@@ -58,36 +57,6 @@ constexpr auto run_compiled() -> std::optional<smd::cl::eval::outcome> {
 template <int Entry>
 constexpr auto run_machine() -> smd::cl::eval::outcome {
     return evaluate_program(corpus_program<Entry>{}()).how;
-}
-
-/// Whether an entry takes more than the compiler's default budget for one
-/// constant evaluation: the square root of a large integer, functions of a
-/// float that need many digits, and floats near the smallest, for which one
-/// literal is enough.
-constexpr auto is_costly(std::string_view name) -> bool {
-    constexpr std::array<std::string_view, 20> costly{
-        "isqrt.bignum",
-        "isqrt.bignum-below",
-        "minusp.tiny-double",
-        "float.narrow-underflow",
-        "sqrt.subnormal",
-        "exp.subnormal-double",
-        "exp.least-double",
-        "log.subnormal",
-        "sin.tiny",
-        "sin.subnormal",
-        "cos.subnormal",
-        "asin.subnormal",
-        "atan.underflow",
-        "atan.negative-underflow",
-        "atan.subnormal",
-        "sinh.subnormal",
-        "tanh.subnormal",
-        "scale-float.double-truncates",
-        "float-digits.subnormal",
-        "float-precision.subnormal",
-    };
-    return std::ranges::contains(costly, name);
 }
 
 /// Whether this translation unit is the one that takes an entry.
