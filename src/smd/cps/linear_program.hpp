@@ -3,9 +3,11 @@
 #ifndef SRC_SMD_CPS_LINEAR_PROGRAM_HPP
 #define SRC_SMD_CPS_LINEAR_PROGRAM_HPP
 
+#include <smd/cps/chain.hpp>
 #include <smd/cps/instructions.hpp>
 #include <smd/cps/linear_plan.hpp>
 #include <smd/cps/operation.hpp>
+#include <smd/cps/program_tag.hpp>
 
 #include <beman/execution/execution.hpp>
 
@@ -25,13 +27,6 @@
 /// everything inside a program is named by the program and a number, so no
 /// name grows with the program.
 namespace smd::cps {
-
-/// How one instruction hands over to the next.
-enum class chain : unsigned char {
-    call,      ///< It calls the next. The stack is as deep as the program.
-    tail_call, ///< It calls the next with `[[gnu::musttail]]`.
-    loop       ///< It returns the next one's index to a loop.
-};
 
 /// The operator `!` as a plain computation that completes at once.
 struct perform_inline {};
@@ -281,8 +276,15 @@ smd::cps::linear_state<Program, Receiver>::evaluate() const noexcept -> int {
     // points at then go into the object file.
     template for (constexpr int block :
                   std::views::iota(0, plan.instructions[Index].block_count)) {
-        template for (constexpr trivial_step step :
-                      plan.instructions[Index].first_block[block].steps()) {
+        template for (constexpr int offset : std::views::iota(
+                          0, static_cast<int>(plan.instructions[Index]
+                                                  .first_block[block]
+                                                  .steps()
+                                                  .size()))) {
+            // Static, because without optimization a constant of class type
+            // that is not is stored, and the step is then data.
+            static constexpr trivial_step step =
+                plan.instructions[Index].first_block[block].steps()[offset];
             if constexpr (step.kind == trivial_kind::literal) {
                 scratch[step.place] = step.operand;
             } else if constexpr (step.kind == trivial_kind::variable) {
