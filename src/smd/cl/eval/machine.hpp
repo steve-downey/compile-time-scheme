@@ -2476,8 +2476,7 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::signal_arithmetic_error(
     // the builtins interned. The operands are a fresh list of the arguments;
     // with no room for it, the slot holds nil and the error is still
     // signaled.
-    auto const entry = std::ranges::find(builtins, op, &builtin_entry::op);
-    auto const named = symbols_.find(entry->name);
+    auto const named = symbols_.find(row_of(op).name);
     auto const operands = foundation::fold_left_short(
         args | std::views::reverse, nil_value(known_),
         [this](value tail, value const &head) {

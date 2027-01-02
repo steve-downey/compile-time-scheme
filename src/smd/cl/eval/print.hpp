@@ -398,9 +398,8 @@ struct print_step {
             state->text += "#<FUNCTION>";
             return;
         }
-        auto const named = std::ranges::find(builtins, *op, &builtin_entry::op);
         state->text += "#<FUNCTION ";
-        state->text += named->name;
+        state->text += row_of(*op).name;
         state->text += ">";
     }
     constexpr auto operator()(value_condition const &c) const -> void {
