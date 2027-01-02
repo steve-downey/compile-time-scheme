@@ -150,6 +150,11 @@ Integer literals and an enumeration reach the type through `reflect_constant`; s
 A transient `std::vector` works inside the parser during constant evaluation, while the tree itself is still the fixed-capacity `tagged_tree`.
 The program type is an empty class.
 An executable that only runs a compiled program contains no symbol from the parser, the tree or the generator at `-O0` or at `-O3` with sanitizers, and its source text is not in the stripped binary either.
+2026-12-31: [linear-encoding](#linear-encoding) tried the other candidate, templates indexed by position over a static plan.
+The type of a compiled program is `linear_program<Tag, Chain, Host>`, and no `std::meta::info` is spliced to make it.
+The only reflection facility it uses is `define_static_array`, which moves the steps from a transient `std::vector` into static storage; `template for` then expands them.
+`substitute`, `reflect_constant`, `extract` and `define_aggregate` were not needed for a language whose results are all `int`.
+The front end is now the part that meets a compiler limit: `-fconstexpr-ops-limit` applies to each constant expression, and parsing, placing and planning are three separate constexpr variables so that each has its own budget.
 
 ### instruction-set
 
@@ -157,30 +162,61 @@ An executable that only runs a compiled program contains no symbol from the pars
 **Status.** Partly answered: only hand-written types can have a constexpr twin.
 **Leaning.** Hand-written sender types as the instruction set, modelling `sender` so that Beman is used at the boundary for `sync_wait`, `when_all` and schedulers.
 **Still open.** How many distinct sender types the core needs, and whether `let_value` and `then` can be used anywhere inside a program without losing the twin.
+Whether one program can run by the driver loop during constant evaluation and by tail calls through its receivers at runtime.
 **Log.**
 2026-12-30: The three toy instructions run in a `static_assert` through member `connect` and `start`, and the same types run under `sync_wait`, `when_all`, `then` and `write_env`.
 The fallback to the customisation points is needed in practice, because the members of Beman's own receivers are private.
 Beman's `sender_in` cannot be used to check an instruction: at the vendored revision it holds for every sender in every environment, because its `is_constant` concept ignores its argument.
 Tests must name `completion_signatures_of_t`, or ask whether `sync_wait` accepts the sender.
+2026-12-31: In [linear-encoding](#linear-encoding) a program is one sender type and one operation state, and its instructions are not senders.
+The sender protocol is whole at the boundary of a program: `connect`, `start`, the completion signatures and the environment.
+Inside, an instruction is an index into a plan, and a value goes from one instruction to the next through a slot in the frame.
+A real sender can stand at any serious term: `just(v) | then(f)` is connected to a continuation receiver named by the program and an index, and its `set_value` resumes the program.
+With direct or tail calls that receiver is the continuation of every serious term; with the driver loop it exists only where a host sender does, and a term performed inline stores its value and returns the next index.
+2026-12-31, on review of [linear-encoding](#linear-encoding): the stage does not refute the idea, and it changes what "senders as the continuation-passing form" can mean.
+Giving every term its own sender type is what made names and objects grow with the square of the program, so the terms inside a program cannot each be a sender type that the next one is connected to.
+The receiver can be kept: with direct or tail calls every serious term completes through `set_value` on a receiver named by the program and an index, and that receiver is its continuation.
+The driver loop gives that up for terms performed inline, and it also leaves a table of the instructions' addresses in the executable, which the other two ways do not need.
+The loop is required only during constant evaluation, where `-fconstexpr-depth` counts a tail call.
+At runtime the tail calls run in constant stack at `-O0`, and at `-O3` with sanitizers they cost 2 to 4 ns for each term, where the loop costs 7 to 8 ns at five hundred terms and 33 to 79 ns at five thousand.
+So the candidate to try is one program that uses both, chosen by `if consteval`: the loop in a `static_assert` and tail calls through the receivers at runtime.
+[bounded-stack](#bounded-stack) tries it.
+Among the [decisions the exploration assumes](#decisions-the-exploration-assumes), the one on whether such a program still counts as compiled to senders records the reading this plan takes until a ruling is given.
 
 ### operation-state-naming
 
 **Question.** How are operation states and receivers named so that names and object size grow linearly with the program?
-**Status.** OPEN, raised by [reflected-sender-zero](#reflected-sender-zero).
+**Status.** Answered for a toy language by [linear-encoding](#linear-encoding): a program tag and an instruction index, over one flat frame.
 In the first encoding a child's operation state is `Child::state<Parent::state<Receiver>::lhs_receiver>`, so every state's type spells out its whole continuation and every sender beneath it.
 **Candidates.** States and receivers named by a short program tag and a node index, with the continuation found by index and the storage in one flat frame for the body; a function pointer for each node obtained with `extract`, which erases the type at every step; or erasure at chosen cut points only.
 **Leaning.** The program tag and node index.
 The calls stay direct, and one frame for a body is the shape [calls-and-recursion](#calls-and-recursion) needs for an activation frame in any case.
+**Log.**
+2026-12-31: The tag is an empty type whose call returns the source, either a declared struct or the closure type of a lambda, and the plan is recovered from it by a constexpr variable template.
+The source, the tree and the plan are in no symbol, the source text is not in the object, and a mangled instruction name averages about 160 characters whatever the size of the program.
+Each name still contains the outer receiver's type once.
+So a program connected to several receiver types is instantiated once for each, and a long receiver type is paid for at every instruction.
+[calls-and-frames](#calls-and-frames) should erase the return receiver for that reason as well as for recursion.
+The steps of a term must be read through the plan inside the expansion statement.
+When an instruction or a block was given a name there, GCC stored it, and the steps it points at appeared in the executable as template parameter objects; the `nm` check caught it.
 
 ### trivial-terms
 
 **Question.** Which terms get a continuation?
-**Status.** OPEN, raised by [reflected-sender-zero](#reflected-sender-zero).
+**Status.** Answered for a toy language by [linear-encoding](#linear-encoding): only serious terms are instructions.
+How a trivial term signals is still open.
 The first encoding made every node an instruction, so a constant arithmetic expression of 1023 nodes was a chain of 1023 completions.
 A continuation-passing compiler ordinarily separates serious terms, which may call a function, exit or suspend, from trivial ones, which only compute a value.
 **Candidates.** Every node is an instruction, or only serious terms are, and a maximal trivial subterm is evaluated in direct style inside the one instruction that needs its value.
 **Leaning.** Only serious terms.
 **Still open.** A Common Lisp primitive can signal a condition, so few terms are trivial in the strict sense, and the direct-style path needs a way to leave for the signalling path.
+**Log.**
+2026-12-31: A maximal trivial subterm is evaluated by the instruction that uses its value, as steps on a small scratch array expanded by `template for`.
+A program with no serious term is one instruction, whatever its size.
+Evaluating a subterm by one function for each node was tried and dropped: a left-nested term of a thousand leaves met `-fconstexpr-depth`, and with `-O3 -g` the inlined calls made GCC's variable tracking take minutes at 4095 nodes.
+This order of evaluation is safe only because the toy has no assignment.
+In `(+ x (! e))` the read of `x` happens in the instruction after `!`, and in Common Lisp it must happen before it.
+So a read of a variable that a serious term could assign is not trivial, or its value has to be saved in the frame before that term runs.
 
 ### compile-errors
 
@@ -194,6 +230,9 @@ The message can be built during constant evaluation and carries the line and col
 The caret points at the C++ splice and not into the string, and one follow-on error about the failed splice comes after it.
 The same exception can be caught by another consteval function, so a mode that turns the error into a sender remains possible.
 A free variable that nothing supplies is a different case: it is a constraint failure in `sync_wait`, and its diagnostic is about two hundred lines that name the query `get_x` only near the end.
+2026-12-31: In [linear-encoding](#linear-encoding) the parse is the initialiser of a constexpr variable template, and the diagnostic still carries the line and column.
+An exception there cannot be caught by another consteval function, so a mode that turns the error into a sender would have to store the parser's result and not its value.
+This was reasoned from where the parse now happens and was not tested.
 
 ### value-representation
 
@@ -208,6 +247,7 @@ The toy's free variable is an environment query, read by an instruction at any d
 The query must declare itself a forwarding query, or Beman's algorithms remove it between the program and the outer receiver.
 A program with a free variable is a dependent sender, so leaving the variable unsupplied is rejected at compile time.
 Every receiver in the program forwards the query by one call to the receiver outside it, so a lookup costs calls in proportion to nesting depth at `-O0`.
+2026-12-31: In [linear-encoding](#linear-encoding) an instruction reads the environment of the program's outer receiver directly from the frame, and a continuation receiver answers `get_env` with that same environment, so a lookup is one step at any depth.
 
 ### lexical-environment
 
@@ -228,12 +268,21 @@ The function slot of a `defun` name is resolved at call time, so a named call is
 
 **Question.** Does a loop or a tail call run in bounded C++ stack at `-O0`?
 **Status.** OPEN, and the gate for the whole idea.
+The straight-line half is answered for terms the program performs itself by [linear-encoding](#linear-encoding), and is open for host senders that complete inline.
 **Candidates.** `[[gnu::musttail]]` on every completion, or a trampoline that bounces at call boundaries, which in sender terms is a scheduler.
 **Still open.** Whether `musttail` survives real receivers with destructors and differing signatures, what the trampoline costs per call, and how the constexpr twin behaves against `-fconstexpr-depth` and `-fconstexpr-ops-limit`.
 **Log.**
 2026-12-31: [reflected-sender-zero](#reflected-sender-zero) showed that the question is wider than loops and tail calls.
 A straight-line program is already a chain of calls as long as the program, and the constexpr twin meets `-fconstexpr-depth` at 167 nodes.
 [linear-encoding](#linear-encoding) takes the straight-line half, and [bounded-stack](#bounded-stack) keeps loops and calls.
+2026-12-31: A driver loop runs five thousand serious terms in a `static_assert` at default compiler limits and in 416 bytes of stack at `-O0`.
+Its largest `static_assert` is between 6200 and 6300 terms, where `-fconstexpr-ops-limit` stops it.
+`[[gnu::musttail]]` calls run in 400 bytes of stack at `-O0`, and direct calls take about 96 bytes for each term, 480 KB at five thousand.
+Neither goes beyond 250 serious terms in a `static_assert`, because `-fconstexpr-depth` counts a call marked `musttail` like any other.
+At `-O3` with sanitizers all three run in 960 bytes, but for direct calls that is the optimiser's choice.
+`musttail` holds with receivers of one pointer passed by value through an explicit object parameter; an address of a local that might reach the call draws a warning, and receivers with destructors were not tried.
+A host sender that completes inside `start` takes about 1.1 KB of stack for each term in all three ways, so the loop does not bound that case.
+It needs a handshake that lets `set_value` return to the driver when `start` has not returned yet, and [host-senders](#host-senders) or [bounded-stack](#bounded-stack) should take it.
 
 ### control-channels
 
@@ -252,7 +301,8 @@ An exit that crosses a function boundary needs `set_stopped` with the target and
 ### compile-time-cost
 
 **Question.** What does compiling a program this way cost in time, memory, symbol length and object size?
-**Status.** OPEN.
+**Status.** OPEN for the real core tree.
+For a toy language the encoding of [linear-encoding](#linear-encoding) grows no faster than the program up to 4095 nodes, and its front end does.
 The operation state's type names its whole continuation, so nesting may grow faster than program size.
 The budget is set from a baseline measured before the first stage.
 **Log.**
@@ -267,6 +317,18 @@ Object size is quadratic in program size, because every operation state's type n
 Without debug information the 1023-node object is still 40 MB, and nearly all of it is symbol and section names.
 At that growth the five-thousand-node program that [cost-at-scale](#cost-at-scale) asks for would need an object of roughly 19 GB in `Debug`, so nesting the continuation in the type does not scale and a later stage has to shorten the names or cut the chain.
 The same chain is runtime stack: a straight-line program of 1023 nodes ran in 160 KB of stack at `-O0` where one of 63 nodes ran in 32 KB, so [stack-depth](#stack-depth) concerns program length as well as loops.
+2026-12-31: With the encoding of [linear-encoding](#linear-encoding), 1023 nodes with every operator wrapped in the serious operator compile in under five seconds to a 2.2 MB object in `Debug` on `g++-16`, where the first encoding took about 30 seconds and 796 MB.
+Node counts here leave out the serious operators themselves, 2047 of them in the largest program.
+4095 such nodes take 19 seconds, 1.7 GB of compiler memory and 5.8 MB in `Debug`, and 41 seconds, 1.6 GB and 21 MB in `Asan`; `g++-17` is close to that in each figure.
+From 1023 to 4095 nodes, four times the program, wall time grew between 2.1 and 4.1 times, memory between 1.9 and 3.0 times, and object size by at most 3.9 times.
+Those ratios include a fixed cost of about 1.4 seconds and 320 MB for the headers.
+Without it the serious family's time grew about 5.4 times in `Debug`, and the growth is in the front end: parsing alone goes from 2.5 to 8.7 seconds between 2047 and 4095 nodes, while the time after planning grew about 4.3 times between 1023 and 4095.
+The cause inside the parser was not isolated.
+Every constant evaluation that walks a large object is suspect, because GCC takes time in proportion to the whole array to read one element of a constexpr array through a pointer.
+`g++-16` does that for ordinary reads and `g++-17` does it in `template for`, which made a single expansion over all the steps quadratic on `g++-17`; storing the steps in blocks of at most 64 removed it.
+[first-order-core](#first-order-core) should measure the real reader and elaborator separately from the encoding.
+A closed arithmetic program is folded to its value by the compiler even at `-O0`, so its object size says nothing; a third family, with the free variable at every other leaf, was added for that reason.
+At `-O3 -g` GCC's variable tracking is the cost to watch: an inlined call for each step made it grow much faster than the program.
 
 ### program-interface
 
@@ -325,22 +387,38 @@ A straight-line program of about five thousand serious terms runs in a `static_a
 
 ### first-order-core
 
-**Answers.** [instruction-set](#instruction-set), [value-representation](#value-representation), [compile-errors](#compile-errors), and the first numbers for [compile-time-cost](#compile-time-cost).
+**Answers.** [instruction-set](#instruction-set), [value-representation](#value-representation), [compile-errors](#compile-errors), the part of [trivial-terms](#trivial-terms) still open, and the first numbers for [compile-time-cost](#compile-time-cost).
 **Build.** A generator from `core_tree` for literals, variables, `if`, `progn`, immediately applied lambdas, and calls to a handful of pure builtins, carrying `eval::value`.
-Write the same subset once with Beman's `let_value` and `then` for comparison.
+It starts from the encoding of [linear-encoding](#linear-encoding): a program tag, an instruction index and one frame.
+Write the same subset once with Beman's `let_value` and `then` for comparison, on small programs only, because that form nests the continuation in the type.
+**Amended 2026-12-31, after [linear-encoding](#linear-encoding).** The plan of the toy is a straight line, and `if` is the first term that makes it branch: an instruction needs more than one successor, in all three ways of chaining.
+A pure builtin can still signal, as `(+ 1 'a)` does, so the stage has to say how a term evaluated in direct style leaves for the error channel.
+A variable is read where the source reads it, or its value is saved in the frame before a serious term runs, so that the encoding is right once assignment arrives.
+The reader and the elaborator are measured apart from the encoding, because the toy's front end was the part that grew faster than the program.
 **Exit.** The supported corpus entries agree with the machine, and the comparison gives operation-state sizes, instantiation counts and compile times for both instruction sets.
+A type error in a builtin completes on the error channel in a `static_assert` and at runtime.
+The metrics give the cost of the front end and of the encoding separately.
 
 ### calls-and-frames
 
 **Answers.** [calls-and-recursion](#calls-and-recursion), [lexical-environment](#lexical-environment).
 **Build.** `defun`, recursion, closures and `funcall`, with one of the indirections chosen after trying at least the erased frame and the `extract` entry pointer.
+**Amended 2026-12-31, after [linear-encoding](#linear-encoding).** Every name inside a program contains the type of the receiver the program was connected to, so a body is instantiated again for each caller.
+The receiver a function returns to is erased for that reason as well as for recursion.
 **Exit.** Recursive and mutually recursive functions and an escaping counter closure agree with the machine.
+A function called from two places is instantiated once.
 
 ### bounded-stack
 
 **Answers.** [stack-depth](#stack-depth).
 **Build.** A loop and a tail-recursive function run for ten million iterations under `Debug` and `Asan`, with `musttail` and with a trampoline.
+**Amended 2026-12-31, after [linear-encoding](#linear-encoding).** A host sender that completes inside `start` grew the stack by about 1.1 KB for each term in every way of chaining, so the loop body also contains one.
+It needs a handshake that lets `set_value` return to whatever started the sender when `start` has not returned yet.
+The driver loop during constant evaluation and tail calls at runtime are tried as one program, as [instruction-set](#instruction-set) proposes.
+`musttail` is tried with receivers that carry `eval::value` and with frames that have destructors, which the toy did not have.
 **Exit.** One approach runs both in constant stack under both configurations, and its cost per call is measured.
+The same holds when each iteration performs a host sender that completes inline.
+The stage states whether the continuation of a serious term is a receiver at runtime in the approach it chooses.
 **This is the gate.** If neither approach holds, the idea stops here or narrows to programs without unbounded loops, and that is the finding.
 
 ### exits-and-handlers
@@ -450,10 +528,20 @@ The public spelling of a compiled program, host-sender primitives, an example, t
 ## Decisions the exploration assumes
 
 The exploration was started without a ruling on the first two, so they stay assumptions until one is given.
+So does the one on terms that are not sender types, which arose from [linear-encoding](#linear-encoding).
 
 1. Whether the compiled backend sits beside the machine or is meant to replace it.
    The plan assumes beside, because macro expansion needs the machine in any case.
-2. Whether the exploration uses the real core tree from its second stage.
+2. Whether the exploration uses the real core tree from [first-order-core](#first-order-core) on.
    The plan assumes it does.
 3. Whether the exploration is one feature branch closed by a single merge.
    Decided by the user on 2026-12-30: it is, with each stage a stacked pull request into the branch.
+4. Whether a program still counts as compiled to senders when the terms inside it are not sender types.
+   Raised on 2026-12-31 by [linear-encoding](#linear-encoding); the reasoning is in the log of [instruction-set](#instruction-set).
+   The plan assumes it does while the following hold.
+   Nothing of the tree or the plan reaches the executable as data.
+   A program is a sender at its boundary and at every term where a host sender stands.
+   At runtime the continuation of a serious term is a receiver completed through `set_value`.
+   The driver loop at runtime fails the first and the last of these, because of its table of instruction addresses and because a term performed inline has no receiver; the candidate in [instruction-set](#instruction-set) does not use the loop at runtime.
+   That the runtime continuation is a receiver is not yet shown together with a `static_assert` of a long program, and [bounded-stack](#bounded-stack) is where it is tried.
+   If the ruling is that every term must be a sender type, the exploration narrows to programs small enough for the first encoding, or stops.

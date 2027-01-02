@@ -3,12 +3,13 @@
 
 # Usage:
 #   cmake -DNM=<nm> -DBINARY=<file> -DSYMBOLS=<scratch file>
-#         [-DEXPECT_COMPILER_SYMBOLS=ON] -P check_no_compiler_symbols.cmake
+#         [-DSOURCE_TEXT=<text>] [-DEXPECT_COMPILER_SYMBOLS=ON]
+#         -P check_no_compiler_symbols.cmake
 #
 # Fails if BINARY contains a symbol from the expression tree, its parser or the
-# generator. With EXPECT_COMPILER_SYMBOLS it fails if BINARY contains none,
-# which shows on a binary that does parse at runtime that the pattern below
-# recognises what it is looking for.
+# generators, or anywhere contains SOURCE_TEXT. With EXPECT_COMPILER_SYMBOLS it
+# fails if either is missing, which shows on a binary that does parse at
+# runtime that the pattern below recognises what it is looking for.
 
 execute_process(
     COMMAND "${NM}" -C "${BINARY}"
@@ -32,13 +33,26 @@ file(
     STRINGS "${SYMBOLS}"
     found
     REGEX
-        "smd::(cl|kit)::|std::meta::|smd::cps::(parse_expression|expression|literal_term|variable_term|compile_|detail::(to_decimal|parse_machine|open_form|as_|position_of|generate))"
+        "smd::(cl|kit)::|std::meta::|smd::cps::(parse_|count_nodes|expression|operand_count|literal_term|variable_term|perform_form|compile_|linear_plan|make_linear_plan|linear_instruction|trivial_|detail::(to_decimal|parse_|open_form|as_|is_|position_of|generate|find_demands|demand|place|plan_|tree_of|owned_step))"
 )
 list(LENGTH found count)
+
+set(has_text FALSE)
+if(DEFINED SOURCE_TEXT)
+    file(READ "${BINARY}" bytes HEX)
+    string(HEX "${SOURCE_TEXT}" text)
+    string(FIND "${bytes}" "${text}" at)
+    if(NOT at EQUAL -1)
+        set(has_text TRUE)
+    endif()
+endif()
 
 if(EXPECT_COMPILER_SYMBOLS)
     if(count EQUAL 0)
         message(FATAL_ERROR "expected compiler symbols in ${BINARY}")
+    endif()
+    if(DEFINED SOURCE_TEXT AND NOT has_text)
+        message(FATAL_ERROR "expected '${SOURCE_TEXT}' in ${BINARY}")
     endif()
     message(STATUS "${count} compiler symbols, as expected")
     return()
@@ -47,5 +61,8 @@ endif()
 if(NOT count EQUAL 0)
     list(JOIN found "\n" lines)
     message(FATAL_ERROR "compiler symbols in ${BINARY}:\n${lines}")
+endif()
+if(has_text)
+    message(FATAL_ERROR "source text '${SOURCE_TEXT}' in ${BINARY}")
 endif()
 message(STATUS "no compiler symbols")
