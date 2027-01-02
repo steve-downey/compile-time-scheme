@@ -304,6 +304,7 @@ The rule is therefore one lane at a time in `eval/machine.hpp`.
    Its storage step changes `eval/heap.hpp` and the machine's use of it, so that step takes a slot of its own in the integration order.
    In `eval/machine.hpp` it adds a field to `limits` and chooses the heap and the frame stack by it; no step of the machine changes.
    Its call in place, `conformance::call_function_in_place`, changes none of the four.
+   A growing machine's first block of frames is then made small, which is one constant and one function in `eval/machine.hpp`.
    `docs/backlog/BL-0019-lisp-images-at-run-time.md` holds what was measured and what is undecided.
 
 **File ownership.**

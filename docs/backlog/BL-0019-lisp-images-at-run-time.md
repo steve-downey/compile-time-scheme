@@ -48,6 +48,7 @@ A fixed heap is arrays, and is copied each way.
 An argument that needs storage is made in the image's heap before the call, with the heap's own `make_string` and `cons`, and a result that has storage is read from it afterwards with `string` and `list`.
 The call leaves the image's own completion alone, so an image can still be called after a call into it failed: what the failed call assigned is still assigned, and a special variable it had bound is as it was before.
 `run_function_in_place` is that call compiled once, for a fixed image in `compiled_driver.hpp` and a grown one in `compiled_image.hpp`.
+A machine whose continuation grows allocates sixteen frames first, and not the 1,024 a `segmented_vector` allocates by default, because a machine is made for each call and a block is cleared when it is allocated.
 
 The files are `src/smd/cl/conformance/driver.hpp` for resume, `src/smd/cl/conformance/image.hpp`, the compiled driver and `compiled_image.hpp` for running later, and `src/smd/cl/eval/heap.hpp` and `src/smd/kit/foundation/segmented_vector.hpp` for the storage.
 Linking is new.
@@ -132,8 +133,21 @@ On the stack's branch at `-O2`, a grown image that had run `(fib n)` was then ca
 These are single runs on a loaded machine.
 `call_function` is as this step leaves it, with one copy of the image for each call; as it was, with three copies of the heap, it was not timed.
 A call in a copy costs more the more the image holds, and a call in place does not.
-What a call in place still costs is not the addition: under callgrind, 71% of the instructions of two thousand such calls are in `memset`.
-Each call makes a machine, and that was not looked into further.
+What a call in place cost in that table was not the addition.
+Under callgrind, `memset` was 71% of the instructions of two thousand such calls, and 69% were in 2,050,048 calls of it from one function.
+That is 1,024 for each of the 2,002 calls the profile made, which are the two thousand, the one that ran `(fib 15)` before them and one that read the sum after: the first block of the continuation of a machine that is made for each call, cleared a frame at a time.
+
+**With a first block of sixteen frames.**
+The same image and the same calls, with the two builds run one after the other:
+
+| Calls after `(fib 20)` | First block of 1,024 frames | First block of 16 frames |
+| --- | --- | --- |
+| A thousand, in place | 80 ms | 4.6 ms |
+| 200,000, in place | 8.6 s | 0.68 s |
+
+At 200,000 calls that is about 43 µs a call before and 3.4 µs after.
+`(fib 27)` alone, which is many calls inside one machine, took 0.72 s before and 0.74 s after.
+These too are single runs on a loaded machine.
 
 ## Open questions
 
@@ -146,7 +160,7 @@ Each call makes a machine, and that was not looked into further.
 - When the run-time machine comes to reclaim environments, how does it, given that a closure may hold one? Until it does, a long-running program holds everything it ever bound.
 - Does resuming have to copy the whole image? A copy is cheap in operations (zero-initialising the core tree costs 65,024), and it is half a megabyte at run time.
 - A call in place moves a growing heap and copies a fixed one, twice, because moving a `static_vector` is copying it. Should the machine borrow the image's heap and not own one?
-- A call in place makes a machine for itself. Is that what a small call costs, and should a program that makes many calls keep one machine between them?
+- A call in place still makes a machine for itself and allocates its first frames. At 3 to 5 µs a call, is there a program that wants one machine kept between calls?
 - A call that fails in place leaves what it had allocated and assigned. Is that what a caller wants, or does it want the image as it was before the call, which costs the copy `call_function` makes?
 - Is linking wanted at all, or is a chain of images, each resumed from the last, enough?
 - Does the sender backend (`src/smd/cl/sender/`) run an image, or only a machine it was handed?
