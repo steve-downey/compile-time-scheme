@@ -182,6 +182,9 @@ At runtime the tail calls run in constant stack at `-O0`, and at `-O3` with sani
 So the candidate to try is one program that uses both, chosen by `if consteval`: the loop in a `static_assert` and tail calls through the receivers at runtime.
 [bounded-stack](#bounded-stack) tries it.
 Among the [decisions the exploration assumes](#decisions-the-exploration-assumes), the one on whether such a program still counts as compiled to senders records the reading this plan takes until a ruling is given.
+2026-12-31: `let_value` cannot be used inside a program whose completions have no `exception_ptr`.
+At the vendored revision it names `set_error` with an `exception_ptr` on its receiver even when nothing it calls can throw, so it does not compile with an erased receiver, and [erased-sender](#erased-sender) wrote a small sender in its place.
+`just`, `then`, `schedule` and `when_all` had no such trouble.
 
 ### operation-state-naming
 
@@ -263,6 +266,99 @@ A closure can outlive the operation state that bound its variables, so the secon
 A recursive function's operation state contains itself if it is nested inline, so every call needs an indirection.
 **Candidates.** A type-erased activation frame allocated per call and a type-erased return receiver; a closed-world dispatch that switches over the program's finite set of lambdas; an entry function pointer per lambda obtained with `extract`.
 The function slot of a `defun` name is resolved at call time, so a named call is dynamic unless the compiler proves the name is never redefined.
+**Log.**
+2026-12-31: The indirection is taken out of [calls-and-frames](#calls-and-frames) and built first, by [erased-sender](#erased-sender), under the question [erasure](#erasure).
+2026-12-31: [erased-sender](#erased-sender) gives the indirection.
+A recursive function and Hofstadter's two mutually recursive sequences, written by hand as senders with frames of their own, call through the erased sender and agree in a `static_assert` and at runtime.
+A program of the indexed encoding needed no change, either to be called through the facade or to call a function through it, the second as a host sender.
+Called from two function bodies it is instantiated once, and without the facade twice; the build counts both.
+A body still names the callee where it makes the call.
+A `defun` name looked up at call time would hold the function that connects a call and pass it the evaluated arguments, which is what an erased sender already consists of; that was not built.
+
+### erasure
+
+**Question.** Where are senders and receivers type-erased, and what does the erased form cost?
+**Status.** Answered for the function boundary, with `int` as the value, by [erased-sender](#erased-sender): a facade of two words on each side, with the callee's frame in an arena or from `new`.
+How fine the erasure should be is still open, and [cps-conversion](#cps-conversion) tries both.
+Raised by the ruling of 2026-12-31 recorded under [decisions](#decisions-the-exploration-assumes).
+A function body is a sender, and the receiver it completes is erased, so that a body does not name its caller and a recursive function does not contain itself.
+Erasure below the function, at each continuation, is what would let every serious term be a sender type again, at the cost of an indirect call where the indexed encoding has a direct one.
+**Candidates.** `task` from the vendored Beman library; a general erased sender with a table of completion functions and small-buffer storage; a facade written for this project.
+**Leaning.** A facade written for this project, with `task` as the baseline to measure against.
+`task` is general on purpose: its frame is a coroutine's, allocated for each call, its environment and scheduler are erased, and it keeps a task on the scheduler it started on.
+A coroutine cannot run during constant evaluation either, so a program built from `task` has no `static_assert` twin.
+More is known about the senders erased inside a compiled program than a general facade can assume.
+Their completions are a closed set: one value shape, one error shape, and whatever [control-channels](#control-channels) settles on for an exit.
+Their environment is the program's own and its type is known, so no query is erased.
+Each is started once and nothing inside a program moves to another scheduler unless a host sender does it.
+The size of a function's frame is a constant, so the caller can say where it goes.
+**Still open.** Where the callee's frame lives, what an erased receiver is beyond a frame pointer and a function pointer, how much of this survives constant evaluation, and how fine the erasure should be.
+**Log.**
+2026-12-31: [erased-sender](#erased-sender) built the facade in `erased_receiver.hpp`, `erased_sender.hpp` and `frame_arena.hpp`.
+An erased receiver is a pointer to a frame and a pointer to code, 16 bytes.
+The environment is stored at the start of the frame it points to, so the receiver has the same size for every environment, and a lookup is one step at any depth of calls.
+When there is an error channel the second pointer is to a constant table of two functions; without one it is the function itself.
+Another channel for [control-channels](#control-channels) would be one more entry in that table, and the receiver would not grow.
+An erased sender is also 16 bytes: a pointer to the sender that holds the arguments and a pointer to the function that connects it.
+It refers to that sender and does not own it, so a call has one allocation at most, and an erased sender cannot outlive the arguments it was made from.
+Connecting it to an erased receiver gives an owning pointer to the callee's frame, 8 bytes; connecting it to any other receiver gives an operation that holds that receiver in a frame of its own.
+2026-12-31: Two places for the callee's frame were built, `new` for each call and a last-in-first-out arena that the environment offers, and one was rejected.
+Storage inside the caller's frame cannot hold the callee of a recursive function, because the frame would contain itself; that was reasoned and not built.
+The arena asks that calls end in the opposite order to their beginning, so two programs that run at once need an arena each, and it hides a use of a finished frame from the address sanitizer.
+A frame that does not fit in the arena comes from `new`.
+2026-12-31: The facade runs in a `static_assert`, with two differences under `if consteval`.
+The frame always comes from `new`, because an object cannot be made in bytes of another type there.
+An operation with a receiver from outside the program connects its callee in `start` and not in `connect`, because GCC loses the address of an object that is still being returned once it is stored in an allocated frame.
+The cast from `void *` back to the sender needed nothing special.
+2026-12-31: Measured for a call of a recursive function on `g++-16`, with `g++-17` close to it, best of three on a machine with a load near nine.
+At `-O3` without sanitizers a call takes 19 ns with `new` and 4.2 ns with the arena, where `task` takes 40 ns with an inline scheduler and 49 ns with its default environment, and an ordinary C++ call 1.2 ns.
+At `-O0` the figures are 212, 218, 492 and 589 ns, and 2.7 ns for the C++ call; at `-O3` with sanitizers they are 213, 87, 1130 and 1469 ns.
+A frame is 48 bytes, or 64 in an arena, where a `task` allocates 152 bytes with an inline scheduler and 352 bytes with its default environment.
+2026-12-31: Erasing at every continuation was measured on a straight line of terms that do no work, so these figures are for the hand-over alone.
+Every term is a sender again, and all of them share one operation state type, because the receiver does not say where it leads.
+At five hundred terms with tail calls a term takes about 4 ns at `-O3`, where the optimiser removed the indexed chain altogether; about 45 ns with sanitizers, where the indexed one takes 1.9 ns; and 31 to 64 ns at `-O0`, where it takes 7.7 ns.
+At five thousand terms it is 320 ns against 4.4 ns with sanitizers, and 133 ns against 24 ns at `-O0`.
+Those are single runs of each and vary with the load.
+With the driver loop the two are closer: 4.6 ns against 2.1 ns at `-O3` on `g++-16` at five hundred terms, and 4.5 ns against 6.7 ns on `g++-17`.
+The loss that matters is the optimiser's: an indexed continuation can be inlined, and nothing can be moved across an erased one.
+So erasure belongs at the function boundary and at a term that is really dynamic, and the indexed encoding stays the better one inside a body.
+2026-12-31: With tail calls the address of a local in the function that leaves is a hazard, and an erased sender is made from the address of its arguments.
+Once inlining puts the two in one function `g++` warns of it, so the call is opened by a function that is never inlined.
+With `cl::eval::value`, which is 12 bytes and trivially copyable, five million erased tail completions ran at `-O0` in bounded stack, and GCC warned at each of the facade's two tail calls that the parameter's address might escape.
+[calls-and-frames](#calls-and-frames) will meet that warning and has to silence it there or leave the value in the frame.
+2026-12-31: The facts about a program's senders that the facade relies on, with what each saves.
+The savings against `task` were measured together and not one at a time, so how they divide is reasoned from the code.
+The completions are a closed set, so an erased receiver is two words, and a program with no error needs no table and no error path.
+The type of the environment is known, so a query is a member access through the frame and not an erased call.
+A sender is connected once, so it is moved from, and the erased sender refers to it and needs no allocation, copy or destruction of its own.
+A function's frame has a size known where it is made, so it can come from the arena with one comparison and one addition; that is the difference between 19 and 4.2 ns for a call at `-O3`.
+Nothing inside changes scheduler, so a call stores no scheduler and does not reschedule when it completes, which `task` has to provide for.
+That most completions happen inside `start` was needed only by the chain with the handshake, and calls do not rely on it.
+2026-12-31: Review of [erased-sender](#erased-sender).
+Nothing the stage found refutes the approach, and the facade is kept as built for the function boundary.
+The ruling expected a small loss of efficiency from erasing below the function.
+Measured on a term that does no work, the loss is about 4 ns a term at `-O3`, and it takes with it everything the optimiser does across terms, which for the indexed chain meant removing the whole chain.
+So the erased receiver is not applied to every continuation: [cps-form](#cps-form) now asks the conversion to say which continuations need it.
+The chain figures are single runs on a loaded machine, and at five thousand terms `g++-17` and three of the `g++-16` cases were not run; [cost-at-scale](#cost-at-scale) measures the chain again on both compilers.
+
+### cps-form
+
+**Question.** What is the continuation-passing form, and is making it a separate implementation from encoding it as senders?
+**Status.** OPEN, raised by the ruling of 2026-12-31.
+The planners of [linear-encoding](#linear-encoding) and [first-order-core](#first-order-core) do two jobs at once: they decide which terms are serious and cut the program there, and they lay the result out as instructions over a frame.
+**Leaning.** Two passes.
+The first converts the direct-style core tree to a continuation-passing form held as constexpr data, and the second encodes that form as senders and receivers.
+The form is the one known to be equivalent to static single assignment: every serious result is bound once, a continuation is a labelled block with parameters, a jump is a call of a continuation, and the parameters of a join are what static single assignment writes as a phi.
+In that reading the form is the machine's whole description, and senders and receivers model it: a continuation is a receiver, passing its parameters is `set_value`, a serious application is a sender, and the free variables of a continuation are the frame.
+What can be checked about a program is checked on the direct-style tree before the conversion, so the conversion and the encoding need only preserve it.
+**Still open.** Whether values travel as continuation parameters or through frame slots, how the conversion marks a continuation that can be entered directly so that not every one is erased, and what the form costs to build during constant evaluation.
+**Log.**
+2026-12-31: That the conversion is a separate implementation from the encoding is ruled, under [decisions](#decisions-the-exploration-assumes); what stays open is the form.
+2026-12-31: After [erased-sender](#erased-sender), the form records for each continuation how it is entered, where before it was one choice for a whole program.
+A continuation can be entered directly when every call of it is in the function body that defines it and it does not outlive that body's frame.
+It is erased when a function returns to it, when a closure or a nonlocal exit captures it, and when a host sender completes to it.
+The subset of [first-order-core](#first-order-core) has no continuation that must be erased, so there the two encoders of [cps-conversion](#cps-conversion) bound the cost from below and above.
+[calls-and-frames](#calls-and-frames) is the first stage whose encoder follows the mark.
 
 ### stack-depth
 
@@ -283,6 +379,19 @@ At `-O3` with sanitizers all three run in 960 bytes, but for direct calls that i
 `musttail` holds with receivers of one pointer passed by value through an explicit object parameter; an address of a local that might reach the call draws a warning, and receivers with destructors were not tried.
 A host sender that completes inside `start` takes about 1.1 KB of stack for each term in all three ways, so the loop does not bound that case.
 It needs a handshake that lets `set_value` return to the driver when `start` has not returned yet, and [host-senders](#host-senders) or [bounded-stack](#bounded-stack) should take it.
+2026-12-31: [erased-sender](#erased-sender) found that in continuation-passing form nothing returns until the program has completed, because a callee completes by calling its caller.
+So with plain calls the C++ stack grows with the number of calls a program has made, and not with the depth of its recursion, and a loop of ordinary calls would overflow it however shallow it is.
+The recursive function takes 160 bytes for each level that way at `-O0`.
+With `[[gnu::musttail]]` in the facade and in the bodies it takes none on either compiler, at `-O0` and at `-O3`, and neither do the mutually recursive functions: all of the depth is in frames.
+`task` takes 160 bytes for each level at `-O0`, and about 2.5 KB at `-O3` with sanitizers.
+2026-12-31: In a `static_assert` the same thing is the limit, because `-fconstexpr-depth` counts a tail call.
+The deepest is 61 levels of the recursive function, and only the sixth member of Hofstadter's male sequence, whose recursion is shallow and whose calls are many; a chain of terms with erased receivers stops at 100.
+2026-12-31: The facade does not preclude the handshake for a completion inside `start`.
+The chain of erased receivers was also written with it: a continuation that is entered while the frame's loop is running leaves its value and its successor in the frame and returns, and the loop goes on.
+That runs 5000 terms in a `static_assert` at default limits on both compilers, and up to 19,765 on `g++-16` without meeting a limit.
+It is in the caller's frame and changes nothing in the erased receiver, and its flag is for one thread; a callee that may complete on another needs it to be atomic.
+It bounds a straight line and not recursion: for that `start` also has to hand the callee back to a loop outside all the frames, and an owning pointer to a frame that has not been started is something it could return.
+That last step was reasoned and not built.
 
 ### control-channels
 
@@ -329,6 +438,14 @@ Every constant evaluation that walks a large object is suspect, because GCC take
 [first-order-core](#first-order-core) should measure the real reader and elaborator separately from the encoding.
 A closed arithmetic program is folded to its value by the compiler even at `-O0`, so its object size says nothing; a third family, with the free variable at every other leaf, was added for that reason.
 At `-O3 -g` GCC's variable tracking is the cost to watch: an inlined call for each step made it grow much faster than the program.
+2026-12-31: For [erased-sender](#erased-sender) the test files take 1.6 to 9.1 seconds each over the two compilers and two configurations, and at most 890 MB of compiler memory, which is the file with a chain of 5000 terms in a `static_assert`.
+The `task` baseline costs about the same to compile as the recursive functions it stands beside: 2.2 against 2.6 seconds in `Debug` and 6.3 against 5.5 in `Asan` on `g++-16`.
+Times on the loaded machine varied by more than two between batches of three, so a difference smaller than that says nothing.
+A chain of 5000 terms with an erased receiver at each has no source to parse and still costs more than the indexed one when optimised: with tail calls and sanitizers 205 seconds against 75, and 115 MB of object against 44 MB.
+In `Debug` it takes 24 seconds as the indexed one does, or 17 against 50 with the driver loop, and the object is still larger, 33 MB against 22 MB or 15 MB.
+At `-O3` without sanitizers the indexed chain with tail calls did not finish at 5000 terms; it was stopped after ten and a half minutes with the compiler at 9.4 GB.
+At 500 terms it takes 11 seconds and 975 MB there, and the driver loop does not have the problem.
+The `RelWithDebInfo` configuration is therefore one to measure in [cost-at-scale](#cost-at-scale).
 
 ### program-interface
 
@@ -336,6 +453,11 @@ At `-O3 -g` GCC's variable tracking is the cost to watch: an inlined call for ea
 **Status.** OPEN.
 The payoff that a closure compiler would not give is a Lisp primitive that is a host sender and completes later on another scheduler.
 That raises heap ownership, because one program's heap has one owner.
+**Log.**
+2026-12-31: [erased-sender](#erased-sender) erased `schedule(scheduler) | then(f)` on a `run_loop` run by another thread, and one function frame awaited it twice, resumed on that thread and completed there.
+Two such bodies also ran together under `when_all` on two threads.
+The frames were released on the thread that resumed, which is safe because only one thread at a time runs a program; two programs that share an arena were not tried and are not supported.
+The erased types carry the program's environment and nothing of the host's: a scheduler or a stop token in the receiver outside reaches the program only if the program's environment type is written to keep it.
 
 ## Exploration
 
@@ -358,13 +480,16 @@ The stages, in reading order:
 1. [reflected-sender-zero](#reflected-sender-zero)
 2. [linear-encoding](#linear-encoding)
 3. [first-order-core](#first-order-core)
-4. [calls-and-frames](#calls-and-frames)
-5. [bounded-stack](#bounded-stack)
-6. [exits-and-handlers](#exits-and-handlers)
-7. [host-senders](#host-senders)
-8. [cost-at-scale](#cost-at-scale)
+4. [erased-sender](#erased-sender)
+5. [cps-conversion](#cps-conversion)
+6. [calls-and-frames](#calls-and-frames)
+7. [bounded-stack](#bounded-stack)
+8. [exits-and-handlers](#exits-and-handlers)
+9. [host-senders](#host-senders)
+10. [cost-at-scale](#cost-at-scale)
 
 [linear-encoding](#linear-encoding) was inserted on 2026-12-31, after the first stage's measurements.
+[erased-sender](#erased-sender) and [cps-conversion](#cps-conversion) were inserted the same day, after the ruling on what counts as compiled to senders.
 
 ### reflected-sender-zero
 
@@ -399,12 +524,44 @@ The reader and the elaborator are measured apart from the encoding, because the 
 A type error in a builtin completes on the error channel in a `static_assert` and at runtime.
 The metrics give the cost of the front end and of the encoding separately.
 
+### erased-sender
+
+**Answers.** [erasure](#erasure), and the indirection that [calls-and-recursion](#calls-and-recursion) needs.
+**Build.** A type-erased sender and receiver written for the completions a compiled program has, and not for senders in general.
+The erased receiver refers to its continuation and owns nothing; the erased sender is what a caller holds for a function body it cannot name.
+Try at least two places for the callee's frame, one of them an allocation for each call.
+Write a recursive and a mutually recursive function against the erased types by hand, with the toy's `int` as the value.
+Connect a program of [linear-encoding](#linear-encoding) through the erased receiver from two different callers.
+Erase a Beman sender that completes on another thread, and resume from it.
+Run a chain of serious terms with an erased receiver at every continuation, beside the indexed one.
+Write the recursive function with `task` as the baseline.
+**Exit.** The recursive functions agree in a `static_assert` and at runtime.
+The program connected from two callers is instantiated once.
+The cost of a call and of a continuation is measured against `task` and against the indexed encoding, in time, allocation, frame size and compile time.
+The stage states which facts about a compiled program's senders the facade relies on, and what each saved.
+
+### cps-conversion
+
+**Answers.** [cps-form](#cps-form).
+**Build.** A conversion from the direct-style core tree to a continuation-passing form held as constexpr data, as a pass of its own, for the subset of [first-order-core](#first-order-core).
+A checker for the direct-style input, and a checker for the form: every name bound once, every continuation called with the parameters it declares, no serious term in an operand position.
+An encoder from the form to senders and receivers as a second pass, tried with indexed receivers and with an erased receiver at every continuation.
+**Amended 2026-12-31, after [erased-sender](#erased-sender).** The form records for each continuation whether it has to be erased, as [cps-form](#cps-form) describes, and the checker for the form checks that mark.
+The encoder with an erased receiver at every continuation is kept as the upper bound on the cost, measured with `cl::eval::value` and real builtins where [erased-sender](#erased-sender) measured terms that do no work.
+**Exit.** The corpus entries that [first-order-core](#first-order-core) supports agree with the machine through the two passes.
+The conversion has tests that involve no sender.
+Its costs are measured against the single planner of [first-order-core](#first-order-core).
+
 ### calls-and-frames
 
 **Answers.** [calls-and-recursion](#calls-and-recursion), [lexical-environment](#lexical-environment).
-**Build.** `defun`, recursion, closures and `funcall`, with one of the indirections chosen after trying at least the erased frame and the `extract` entry pointer.
+**Build.** `defun`, recursion, closures and `funcall`, with a function body as a sender behind the facade of [erased-sender](#erased-sender), from the form of [cps-conversion](#cps-conversion).
 **Amended 2026-12-31, after [linear-encoding](#linear-encoding).** Every name inside a program contains the type of the receiver the program was connected to, so a body is instantiated again for each caller.
 The receiver a function returns to is erased for that reason as well as for recursion.
+**Amended 2026-12-31, after [erased-sender](#erased-sender).** The facade's tests use only `int`.
+In a probe with `cl::eval::value` GCC warns at `-O0`, at each of the facade's two tail calls, that the address of the parameter may escape, so the stage either leaves the value in the frame or shows the warning to be false and silences it at those two calls.
+The stage says whether any value a compiled program passes is not trivially copyable, because the facade completes with such a value by a plain call and the stack is then not bounded.
+It builds what [erased-sender](#erased-sender) reasoned about and did not build: a `defun` called by a name that is looked up at the call, and a compiled program that fails through the facade's error channel.
 **Exit.** Recursive and mutually recursive functions and an escaping counter closure agree with the machine.
 A function called from two places is instantiated once.
 
@@ -416,9 +573,18 @@ A function called from two places is instantiated once.
 It needs a handshake that lets `set_value` return to whatever started the sender when `start` has not returned yet.
 The driver loop during constant evaluation and tail calls at runtime are tried as one program, as [instruction-set](#instruction-set) proposes.
 `musttail` is tried with receivers that carry `eval::value` and with frames that have destructors, which the toy did not have.
+**Amended 2026-12-31, after [erased-sender](#erased-sender).** In continuation-passing form a callee completes by calling its caller, so nothing returns until the program has completed.
+With plain calls the stack therefore grows with the number of calls a program has made.
+During constant evaluation `-fconstexpr-depth` counts a tail call too, so in a `static_assert` at default limits a recursive function stopped at 61 levels and Hofstadter's male sequence at its sixth member.
+The driver loop bounds the stack of a straight-line program but not of a recursive one.
+So the stage builds a loop outside all the frames, to which `start` and a completion hand back the frame to run next.
+It tries that loop for constant evaluation alone, with tail calls kept at runtime.
+The flag of the handshake is made safe for a callee that completes on another thread.
 **Exit.** One approach runs both in constant stack under both configurations, and its cost per call is measured.
 The same holds when each iteration performs a host sender that completes inline.
 The stage states whether the continuation of a serious term is a receiver at runtime in the approach it chooses.
+A recursive function runs in a `static_assert` at default limits to a depth that `-fconstexpr-depth` does not bound.
+If only the `static_assert` criterion fails, the checking of a compiled program during constant evaluation narrows to shallow calls, and the machine is the evaluator for anything deeper; the runtime idea is not affected.
 **This is the gate.** If neither approach holds, the idea stops here or narrows to programs without unbounded loops, and that is the finding.
 
 ### exits-and-handlers
@@ -437,6 +603,9 @@ The stage states whether the continuation of a serious term is a receiver at run
 
 **Answers.** [compile-time-cost](#compile-time-cost).
 **Build.** Generated programs of about one hundred, one thousand and five thousand core nodes, compiled and measured against the machine running the same programs.
+**Amended 2026-12-31, after [erased-sender](#erased-sender).** The indexed chain of five thousand terms with tail calls did not finish compiling at `-O3` without sanitizers, and was stopped after ten and a half minutes with the compiler at 9.4 GB.
+So `RelWithDebInfo`, which here is `-O3` without sanitizers, is measured beside `Debug` and `Asan`, every compile runs under a memory limit, and a compile that is stopped is recorded as a result.
+The chain measurements of [erased-sender](#erased-sender) are repeated as best of three on `g++-16` and `g++-17`.
 **Exit.** A growth curve for each cost, and a statement of the largest program that stays inside the budget.
 
 ### Closing the exploration
@@ -528,7 +697,6 @@ The public spelling of a compiled program, host-sender primitives, an example, t
 ## Decisions the exploration assumes
 
 The exploration was started without a ruling on the first two, so they stay assumptions until one is given.
-So does the one on terms that are not sender types, which arose from [linear-encoding](#linear-encoding).
 
 1. Whether the compiled backend sits beside the machine or is meant to replace it.
    The plan assumes beside, because macro expansion needs the machine in any case.
@@ -538,10 +706,11 @@ So does the one on terms that are not sender types, which arose from [linear-enc
    Decided by the user on 2026-12-30: it is, with each stage a stacked pull request into the branch.
 4. Whether a program still counts as compiled to senders when the terms inside it are not sender types.
    Raised on 2026-12-31 by [linear-encoding](#linear-encoding); the reasoning is in the log of [instruction-set](#instruction-set).
-   The plan assumes it does while the following hold.
-   Nothing of the tree or the plan reaches the executable as data.
-   A program is a sender at its boundary and at every term where a host sender stands.
-   At runtime the continuation of a serious term is a receiver completed through `set_value`.
-   The driver loop at runtime fails the first and the last of these, because of its table of instruction addresses and because a term performed inline has no receiver; the candidate in [instruction-set](#instruction-set) does not use the loop at runtime.
-   That the runtime continuation is a receiver is not yet shown together with a `static_assert` of a long program, and [bounded-stack](#bounded-stack) is where it is tried.
-   If the ruling is that every term must be a sender type, the exploration narrows to programs small enough for the first encoding, or stops.
+   Decided by the user on 2026-12-31.
+   A function body is a sender, at the least.
+   Below that, the compilation of a function may encode its continuation-passing form as senders too, and that needs a type-erasing facade to be implementable at all.
+   The facade costs some efficiency and some capability and no correctness, because what is checked is checked before the transformation.
+   The change from direct style to continuation-passing style is a separate implementation from the encoding as senders.
+   The idea behind the ruling is that continuation-passing style is an alternative to static single assignment and can describe a whole machine, and that senders and receivers can model continuation-passing style.
+   The facade is built now, by [erased-sender](#erased-sender), and it is not `task`, which is general where this can be specific.
+   The indexed encoding of [linear-encoding](#linear-encoding) stays as one way to encode the inside of a function, to be measured against the erased one, under the conditions it was assumed on: nothing of the tree or the plan reaches the executable as data, and at runtime the continuation of a serious term is a receiver completed through `set_value`.
