@@ -18,6 +18,7 @@
 #include <smd/cl/foundation/static_vector.hpp>
 #include <smd/cl/foundation/trampoline.hpp>
 #include <smd/cl/symbol/symbol_id.hpp>
+#include <smd/kit/foundation/segmented_vector.hpp>
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -47,10 +49,32 @@ struct limits {
     int frames = 256;       ///< Continuation frames: the recursion depth.
     int call_args = 64;     ///< Arguments to any one call.
     int steps = 200000;     ///< Machine steps before the budget is spent.
+    /// Whether storage grows as a program needs it. If it does, the cells,
+    /// characters, closures, digits, ratios and frames above bound nothing,
+    /// and a machine is not usable as a constant.
+    bool grows = false;
 
     // HIDDEN FRIEND
     friend constexpr auto operator==(limits, limits) -> bool = default;
 };
+
+/// Returns @p bounded with storage that grows and with no budget of steps
+/// to speak of, which is what a program that runs later than it was
+/// compiled is given.
+[[nodiscard]] constexpr auto growing(limits bounded) -> limits;
+
+/// The heap a machine with @p Limits keeps its objects in.
+template <limits Limits>
+using heap_for =
+    std::conditional_t<Limits.grows, growing_heap,
+                       heap<Limits.cells, Limits.string_chars, Limits.closures,
+                            Limits.digits, Limits.ratios>>;
+
+constexpr auto growing(limits bounded) -> limits {
+    bounded.grows = true;
+    bounded.steps = std::numeric_limits<int>::max();
+    return bounded;
+}
 
 namespace detail {
 
@@ -468,8 +492,7 @@ template <limits Limits, class CoreTree, class SymbolTable>
 class machine {
   public:
     /// This machine's object storage.
-    using heap_type = heap<Limits.cells, Limits.string_chars, Limits.closures,
-                           Limits.digits, Limits.ratios>;
+    using heap_type = heap_for<Limits>;
 
     /// Evaluates trees of @p program, resolving names in @p symbols.
     constexpr machine(CoreTree const &program, SymbolTable &symbols,
@@ -975,7 +998,12 @@ class machine {
     SymbolTable &symbols_;
     standard_symbols known_;
     heap_type store_{};
-    foundation::static_vector<frame, Limits.frames> konts_{};
+    /// The continuation, which grows if the heap does.
+    using frame_stack =
+        std::conditional_t<Limits.grows,
+                           kit::foundation::segmented_vector<frame>,
+                           foundation::static_vector<frame, Limits.frames>>;
+    frame_stack konts_{};
     int control_ = -1;
     detail::lexical_scope env_{};
     std::optional<invocation> call_{};

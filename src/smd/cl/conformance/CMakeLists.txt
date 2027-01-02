@@ -23,17 +23,18 @@ target_link_libraries(
         cl.symbol
 )
 
-# The driver at its default capacities, compiled once; see
-# compiled_driver.hpp. It is built only for a target that links it.
+# The driver at its default capacities, and calls into an image whose
+# storage grows, each compiled once; see compiled_driver.hpp and
+# compiled_image.hpp. It is built only for a target that links it.
 add_library(cl.conformance.compiled STATIC EXCLUDE_FROM_ALL)
 target_sources(
     cl.conformance.compiled
-    PRIVATE compiled_driver.cpp
+    PRIVATE compiled_driver.cpp compiled_image.cpp
     PUBLIC
         FILE_SET cl_conformance_compiled_headers
             TYPE HEADERS
             BASE_DIRS ${PROJECT_SOURCE_DIR}/src
-            FILES compiled_driver.hpp
+            FILES compiled_driver.hpp compiled_image.hpp
 )
 target_link_libraries(cl.conformance.compiled PUBLIC cl.conformance)
 # It compiles the whole pipeline for run time; see ../CMakeLists.txt.
@@ -50,6 +51,7 @@ if(SCHEMEPOC_ENABLE_TESTING)
         cl_conformance_test
         PRIVATE
             compiled_driver.test.cpp
+            compiled_image.test.cpp
             corpus.test.cpp
             driver.test.cpp
             driver_keyword_lists.test.cpp

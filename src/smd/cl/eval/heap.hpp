@@ -8,6 +8,7 @@
 #include <smd/cl/foundation/parse_error.hpp>
 #include <smd/cl/foundation/result.hpp>
 #include <smd/cl/foundation/static_vector.hpp>
+#include <smd/kit/foundation/segmented_vector.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -58,20 +59,35 @@ struct closure {
 /// the elaborator's @c add_leaf_checked established. There is no reclaim —
 /// this is an arena, and a compile-time evaluation is short.
 ///
-/// The capacities are template parameters because the heap is storage;
-/// nothing that flows through a program carries one (decision D14).
+/// What the heap keeps its objects in is a policy, @p Pools, because the
+/// heap is storage; nothing that flows through a program carries a
+/// capacity (decision D14). @ref fixed_pools gives each kind of object a
+/// capacity that is part of the heap's type, and the heap is then usable
+/// as a constant. @ref growing_pools allocates as a program needs, and a
+/// heap of them is full only when memory is.
 ///
-/// @tparam MaxCells       Maximum cons cells.
-/// @tparam MaxStringChars Maximum characters across all string objects.
-/// @tparam MaxClosures    Maximum closures.
-/// @tparam MaxDigits      Maximum digits across all bignums.
-/// @tparam MaxRatios      Maximum distinct ratios.
+/// Either way an object never moves: a reference or a view this heap
+/// returns stays good while the heap does, whatever is allocated after.
+///
+/// @tparam Pools The five containers, as @ref fixed_pools names them.
 // 6a2fbb0b-6b7b-4b0e-9cb9-1a25f9f6a3d2
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits = 64,
-          int MaxRatios = 16>
-class heap {
+template <class Pools>
+class basic_heap {
+    template <class>
+    friend class basic_heap;
+
   public:
-    constexpr heap() = default;
+    constexpr basic_heap() = default;
+
+    /// Makes a heap that holds what @p other holds, each object under the
+    /// handle it has there, so that a value of @p other is a value of this
+    /// heap.
+    template <class Other>
+        requires(!std::same_as<Other, Pools>) &&
+                std::constructible_from<typename Pools::cells,
+                                        std::from_range_t,
+                                        typename Other::cells const &>
+    constexpr explicit basic_heap(basic_heap<Other> const &other);
 
     /// Allocates a cell holding @p car and @p cdr, or diagnoses a full heap.
     [[nodiscard]] constexpr auto cons(value car, value cdr)
@@ -183,14 +199,14 @@ class heap {
     /// the size of any one bignum, so that an operation can refuse a result
     /// too large to keep before it computes one.
     [[nodiscard]] static constexpr auto digit_capacity() -> int {
-        return MaxDigits;
+        return Pools::digit_capacity;
     }
 
     /// Returns how many characters the string pool holds in all, which
     /// bounds the length of any one string, so that the printer can stop
     /// writing text too long to keep.
     [[nodiscard]] static constexpr auto string_capacity() -> int {
-        return MaxStringChars;
+        return Pools::string_capacity;
     }
 
     /// Returns the ratio @p numerator / @p denominator: the ratio this heap
@@ -232,12 +248,129 @@ class heap {
     [[nodiscard]] constexpr auto list(value const &head) const -> list_view;
 
   private:
-    foundation::static_vector<cons_cell, MaxCells> cells_{};
-    foundation::static_vector<char, MaxStringChars> chars_{};
-    foundation::static_vector<bignum_digit, MaxDigits> digits_{};
-    foundation::static_vector<cons_ref, MaxRatios> ratios_{};
-    foundation::static_vector<closure, MaxClosures> closures_{};
+    typename Pools::cells cells_{};
+    typename Pools::chars chars_{};
+    typename Pools::digits digits_{};
+    typename Pools::ratios ratios_{};
+    typename Pools::closures closures_{};
 };
+
+/// Pools with a capacity each, kept inside the heap.
+///
+/// @tparam MaxCells       Maximum cons cells.
+/// @tparam MaxStringChars Maximum characters across all string objects.
+/// @tparam MaxClosures    Maximum closures.
+/// @tparam MaxDigits      Maximum digits across all bignums.
+/// @tparam MaxRatios      Maximum distinct ratios.
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits = 64,
+          int MaxRatios = 16>
+struct fixed_pools {
+    using cells = foundation::static_vector<cons_cell, MaxCells>;
+    using chars = foundation::static_vector<char, MaxStringChars>;
+    using digits = foundation::static_vector<bignum_digit, MaxDigits>;
+    using ratios = foundation::static_vector<cons_ref, MaxRatios>;
+    using closures = foundation::static_vector<closure, MaxClosures>;
+
+    /// The most digits one bignum may have: all the pool holds.
+    static constexpr int digit_capacity = MaxDigits;
+    /// The most characters one string may have: all the pool holds.
+    static constexpr int string_capacity = MaxStringChars;
+};
+
+/// Pools that allocate as a program needs and reclaim nothing.
+struct growing_pools {
+    using cells = kit::foundation::segmented_vector<cons_cell>;
+    using chars = kit::foundation::segmented_vector<char>;
+    using digits = kit::foundation::segmented_vector<bignum_digit>;
+    using ratios = kit::foundation::segmented_vector<cons_ref>;
+    using closures = kit::foundation::segmented_vector<closure>;
+
+    /// The most digits one bignum may have, which is two million bits.
+    static constexpr int digit_capacity = 1 << 16;
+    /// The most characters one string may have.
+    static constexpr int string_capacity = 1 << 24;
+};
+
+/// A heap of fixed capacities, which is what a constant holds.
+template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits = 64,
+          int MaxRatios = 16>
+using heap = basic_heap<
+    fixed_pools<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>>;
+
+/// A heap that grows as a program needs.
+using growing_heap = basic_heap<growing_pools>;
+
+namespace detail {
+
+/// Returns true if @p pool has room for @p count more elements in one
+/// contiguous run.
+template <class T, int Capacity>
+[[nodiscard]] constexpr auto
+make_room(foundation::static_vector<T, Capacity> &pool, int count) -> bool;
+
+/// Makes room in @p pool for @p count more elements in one contiguous run,
+/// and returns true, or returns false if the pool's indexes cannot number
+/// them.
+template <class T>
+[[nodiscard]] constexpr auto
+make_room(kit::foundation::segmented_vector<T> &pool, int count) -> bool;
+
+/// Returns the index in @p pool of the first contiguous run equal to
+/// @p run, or -1 if there is none.
+template <class T, int Capacity>
+[[nodiscard]] constexpr auto
+find_run(foundation::static_vector<T, Capacity> const &pool,
+         std::span<T const> run) -> int;
+
+/// Returns the index in @p pool of the first contiguous run equal to
+/// @p run, or -1 if there is none.
+template <class T>
+[[nodiscard]] constexpr auto
+find_run(kit::foundation::segmented_vector<T> const &pool,
+         std::span<T const> run) -> int;
+
+/// Returns the address of the element at @p offset of @p pool, from which
+/// a run that was given room is contiguous. An offset at the pool's end is
+/// the address of an empty run.
+template <class Pool>
+[[nodiscard]] constexpr auto address(Pool &pool, int offset)
+    -> decltype(&pool[0]);
+
+template <class T, int Capacity>
+constexpr auto make_room(foundation::static_vector<T, Capacity> &pool,
+                         int count) -> bool {
+    return pool.size() + count <= pool.capacity();
+}
+
+template <class T>
+constexpr auto make_room(kit::foundation::segmented_vector<T> &pool, int count)
+    -> bool {
+    if (!pool.has_contiguous_room(count)) {
+        return false;
+    }
+    pool.reserve_contiguous(count);
+    return true;
+}
+
+template <class T, int Capacity>
+constexpr auto find_run(foundation::static_vector<T, Capacity> const &pool,
+                        std::span<T const> run) -> int {
+    auto const found = std::ranges::search(pool, run);
+    return found.empty() ? -1 : static_cast<int>(found.begin() - pool.begin());
+}
+
+template <class T>
+constexpr auto find_run(kit::foundation::segmented_vector<T> const &pool,
+                        std::span<T const> run) -> int {
+    return pool.find_run(run);
+}
+
+template <class Pool>
+constexpr auto address(Pool &pool, int offset) -> decltype(&pool[0]) {
+    return offset < pool.size() ? &pool[offset] : nullptr;
+}
+
+} // namespace detail
 // 6a2fbb0b-6b7b-4b0e-9cb9-1a25f9f6a3d2 end
 
 /// Returns the cell handle @p v names, or the invalid handle if @p v is not
@@ -248,10 +381,8 @@ class heap {
 }
 
 // b5e6c9e7-7f4e-4a52-8a3a-2f1d0c7a4b90
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-class heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits,
-           MaxRatios>::list_view
+template <class Pools>
+class basic_heap<Pools>::list_view
     : public std::ranges::view_interface<list_view> {
   public:
     /// Walks the chain one cell at a time.
@@ -265,7 +396,7 @@ class heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits,
         constexpr iterator() = default;
 
         /// Positions this iterator at the cell @p at of @p owner.
-        constexpr iterator(heap const *owner, cons_ref at)
+        constexpr iterator(basic_heap const *owner, cons_ref at)
             : heap_{owner}, at_{at} {}
 
         [[nodiscard]] constexpr auto operator*() const -> value const & {
@@ -294,14 +425,15 @@ class heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits,
         }
 
       private:
-        heap const *heap_ = nullptr;
+        basic_heap const *heap_ = nullptr;
         cons_ref at_{};
     };
 
     constexpr list_view() = default;
 
     /// Views the list starting at @p at in @p owner.
-    constexpr list_view(heap const *owner, cons_ref at) : first_{owner, at} {}
+    constexpr list_view(basic_heap const *owner, cons_ref at)
+        : first_{owner, at} {}
 
     [[nodiscard]] constexpr auto begin() const -> iterator { return first_; }
 
@@ -314,11 +446,22 @@ class heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits,
 };
 // b5e6c9e7-7f4e-4a52-8a3a-2f1d0c7a4b90 end
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::cons(
-    value car, value cdr) -> foundation::result<value> {
+template <class Pools>
+template <class Other>
+    requires(!std::same_as<Other, Pools>) &&
+                std::constructible_from<typename Pools::cells,
+                                        std::from_range_t,
+                                        typename Other::cells const &>
+constexpr basic_heap<Pools>::basic_heap(basic_heap<Other> const &other)
+    : cells_{std::from_range, other.cells_},
+      chars_{std::from_range, other.chars_},
+      digits_{std::from_range, other.digits_},
+      ratios_{std::from_range, other.ratios_},
+      closures_{std::from_range, other.closures_} {}
+
+template <class Pools>
+constexpr auto basic_heap<Pools>::cons(value car, value cdr)
+    -> foundation::result<value> {
     if (cells_.size() >= cells_.capacity()) {
         return foundation::parse_error{{}, "heap is full"};
     }
@@ -326,51 +469,40 @@ heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::cons(
     return value{value_cons{cons_ref{cells_.size() - 1}}};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::cell(
-    cons_ref ref) const -> cons_cell const & {
+template <class Pools>
+constexpr auto basic_heap<Pools>::cell(cons_ref ref) const
+    -> cons_cell const & {
     assert(ref.valid() && ref.index < cells_.size());
     return cells_[ref.index];
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::set_cdr(
-    cons_ref ref, value bound) -> void {
+template <class Pools>
+constexpr auto basic_heap<Pools>::set_cdr(cons_ref ref, value bound) -> void {
     assert(ref.valid() && ref.index < cells_.size());
     cells_[ref.index].cdr = std::move(bound);
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::set_car(
-    cons_ref ref, value bound) -> void {
+template <class Pools>
+constexpr auto basic_heap<Pools>::set_car(cons_ref ref, value bound) -> void {
     assert(ref.valid() && ref.index < cells_.size());
     cells_[ref.index].car = std::move(bound);
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_string(
-    std::string_view text) -> foundation::result<value> {
+template <class Pools>
+constexpr auto basic_heap<Pools>::make_string(std::string_view text)
+    -> foundation::result<value> {
     return make_string(std::ranges::subrange(text.begin(), text.end()));
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
+template <class Pools>
 template <std::ranges::forward_range Chars>
     requires std::convertible_to<std::ranges::range_reference_t<Chars>, char> &&
              (!std::convertible_to<Chars const &, std::string_view>)
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_string(
-    Chars const &text) -> foundation::result<value> {
+constexpr auto basic_heap<Pools>::make_string(Chars const &text)
+    -> foundation::result<value> {
     int const length = static_cast<int>(std::ranges::distance(text));
-    if (chars_.size() + std::max(length, 1) > chars_.capacity()) {
+    if (length > string_capacity() ||
+        !detail::make_room(chars_, std::max(length, 1))) {
         return foundation::parse_error{{}, "string storage is full"};
     }
     string_ref const ref{chars_.size(), length};
@@ -381,43 +513,35 @@ heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_string(
     return value{value_string{ref}};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::string(
-    string_ref ref) const -> std::string_view {
-    return std::string_view{chars_.begin() + ref.offset,
+template <class Pools>
+constexpr auto basic_heap<Pools>::string(string_ref ref) const
+    -> std::string_view {
+    return std::string_view{detail::address(chars_, ref.offset),
                             static_cast<std::size_t>(ref.length)};
 }
 
 // 72b9271c-0092-4d72-80d0-5ea54d76a317
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::set_char(
-    string_ref ref, int index, char c) -> void {
+template <class Pools>
+constexpr auto basic_heap<Pools>::set_char(string_ref ref, int index, char c)
+    -> void {
     assert(index >= 0 && index < ref.length &&
            ref.offset + ref.length <= chars_.size());
     chars_[ref.offset + index] = c;
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::characters(
-    string_ref ref) -> std::span<char> {
+template <class Pools>
+constexpr auto basic_heap<Pools>::characters(string_ref ref)
+    -> std::span<char> {
     assert(ref.offset + ref.length <= chars_.size());
-    return std::span<char>{chars_.begin() + ref.offset,
+    return std::span<char>{detail::address(chars_, ref.offset),
                            static_cast<std::size_t>(ref.length)};
 }
 // 72b9271c-0092-4d72-80d0-5ea54d76a317 end
 
 // 06633b1c-9134-489b-b099-e87ca33d30d3
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_vector(
-    value elements) -> foundation::result<value> {
+template <class Pools>
+constexpr auto basic_heap<Pools>::make_vector(value elements)
+    -> foundation::result<value> {
     int const length = static_cast<int>(std::ranges::distance(list(elements)));
     auto header = cons(value{value_fixnum{length}}, std::move(elements));
     if (!header.has_value()) {
@@ -426,73 +550,61 @@ heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_vector(
     return value{value_vector{as_cons(header.value())}};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits,
-                    MaxRatios>::vector_length(value_vector vector) const
+template <class Pools>
+constexpr auto basic_heap<Pools>::vector_length(value_vector vector) const
     -> int {
     return std::get<value_fixnum>(cell(vector.cell).car).value;
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits,
-                    MaxRatios>::vector_contents(value_vector vector) const
+template <class Pools>
+constexpr auto basic_heap<Pools>::vector_contents(value_vector vector) const
     -> value const & {
     return cell(vector.cell).cdr;
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits,
-                    MaxRatios>::set_vector_contents(value_vector vector,
-                                                    value elements) -> void {
+template <class Pools>
+constexpr auto basic_heap<Pools>::set_vector_contents(value_vector vector,
+                                                      value elements) -> void {
     set_cdr(vector.cell, std::move(elements));
 }
 // 06633b1c-9134-489b-b099-e87ca33d30d3 end
 
 // 7275ce28-d649-4f0b-9f5c-c084d6ba6b38
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
+template <class Pools>
 constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_bignum(
-    bool negative, std::span<bignum_digit const> magnitude)
+basic_heap<Pools>::make_bignum(bool negative,
+                               std::span<bignum_digit const> magnitude)
     -> foundation::result<value> {
     assert(!magnitude.empty() && magnitude.back() != 0);
-    auto found = std::ranges::search(digits_, magnitude);
-    if (found.empty()) {
-        if (digits_.size() + std::ssize(magnitude) > digits_.capacity()) {
+    int const length = static_cast<int>(magnitude.size());
+    auto found = detail::find_run(digits_, magnitude);
+    if (found < 0) {
+        if (length > digit_capacity() || !detail::make_room(digits_, length)) {
             return foundation::parse_error{{}, "bignum storage is full"};
         }
         digits_.append_range(magnitude);
         // The appended digits are one run that holds them, but an earlier
         // run may now hold them too, starting before the append and ending
         // in it; the handle names the first.
-        found = std::ranges::search(digits_, magnitude);
+        found = detail::find_run(digits_, magnitude);
     }
-    int const length = static_cast<int>(magnitude.size());
-    return value{value_bignum{
-        bignum_ref{static_cast<int>(found.begin() - digits_.begin()),
-                   negative ? -length : length}}};
+    return value{value_bignum{bignum_ref{found, negative ? -length : length}}};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits,
-                    MaxRatios>::bignum_digits(bignum_ref ref) const
+template <class Pools>
+constexpr auto basic_heap<Pools>::bignum_digits(bignum_ref ref) const
     -> std::span<bignum_digit const> {
     assert(ref.offset + ref.length() <= digits_.size());
     return std::span<bignum_digit const>{
-        digits_.begin() + ref.offset, static_cast<std::size_t>(ref.length())};
+        detail::address(digits_, ref.offset),
+        static_cast<std::size_t>(ref.length())};
 }
 // 7275ce28-d649-4f0b-9f5c-c084d6ba6b38 end
 
 // 45139e57-0d96-4334-b48d-167721ac2c9c
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_ratio(
-    value numerator, value denominator) -> foundation::result<value> {
+template <class Pools>
+constexpr auto basic_heap<Pools>::make_ratio(value numerator, value denominator)
+    -> foundation::result<value> {
     // Integers have one representation each, so two ratios with one value
     // have equal parts, and the search finds the ratio that already has it.
     auto const held = std::ranges::find_if(ratios_, [&](cons_ref ref) {
@@ -513,20 +625,16 @@ heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_ratio(
     return value{value_ratio{holding}};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::ratio_parts(
-    value_ratio ratio) const -> cons_cell const & {
+template <class Pools>
+constexpr auto basic_heap<Pools>::ratio_parts(value_ratio ratio) const
+    -> cons_cell const & {
     return cell(ratio.cell);
 }
 // 45139e57-0d96-4334-b48d-167721ac2c9c end
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_closure(
-    int lambda_node, value env, value blocks)
+template <class Pools>
+constexpr auto basic_heap<Pools>::make_closure(int lambda_node, value env,
+                                               value blocks)
     -> foundation::result<closure_ref> {
     if (closures_.size() >= closures_.capacity()) {
         return foundation::parse_error{{}, "too many closures"};
@@ -536,20 +644,15 @@ heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::make_closure(
     return closure_ref{closures_.size() - 1};
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::closure_at(
-    closure_ref ref) const -> closure const & {
+template <class Pools>
+constexpr auto basic_heap<Pools>::closure_at(closure_ref ref) const
+    -> closure const & {
     assert(ref.valid() && ref.index < closures_.size());
     return closures_[ref.index];
 }
 
-template <int MaxCells, int MaxStringChars, int MaxClosures, int MaxDigits,
-          int MaxRatios>
-constexpr auto
-heap<MaxCells, MaxStringChars, MaxClosures, MaxDigits, MaxRatios>::list(
-    value const &head) const -> list_view {
+template <class Pools>
+constexpr auto basic_heap<Pools>::list(value const &head) const -> list_view {
     return list_view{this, as_cons(head)};
 }
 
