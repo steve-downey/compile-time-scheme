@@ -499,6 +499,21 @@ class machine {
     /// macro form reflected from source data before @ref call.
     [[nodiscard]] constexpr auto store() -> heap_type &;
 
+    /// Returns how many activations this machine has numbered: the number
+    /// the next block, catch or tagbody it enters will take.
+    [[nodiscard]] constexpr auto activations() const -> int;
+
+    /// Numbers the activations entered from now on from @p used upward.
+    ///
+    /// A closure can outlive the machine that made it, in the heap a later
+    /// machine is given, and it names the block or tag it captured by that
+    /// machine's activation number. A later machine that counted from zero
+    /// again would give a live block a number such a closure holds, and an
+    /// exit to a block that had already exited would reach the live one. A
+    /// machine that goes on from a heap goes on from its count as well.
+    /// @pre @p used is at least @ref activations
+    constexpr auto continue_activations_from(int used) -> void;
+
   private:
     using branch_type = typename CoreTree::branch_type;
     using k_args = detail::k_arguments<Limits.call_args + 1>;
@@ -1981,6 +1996,19 @@ constexpr auto machine<Limits, CoreTree, SymbolTable>::store() const
 template <limits Limits, class CoreTree, class SymbolTable>
 constexpr auto machine<Limits, CoreTree, SymbolTable>::store() -> heap_type & {
     return store_;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto machine<Limits, CoreTree, SymbolTable>::activations() const
+    -> int {
+    return next_activation_;
+}
+
+template <limits Limits, class CoreTree, class SymbolTable>
+constexpr auto
+machine<Limits, CoreTree, SymbolTable>::continue_activations_from(int used)
+    -> void {
+    next_activation_ = used;
 }
 
 template <limits Limits, class CoreTree, class SymbolTable>

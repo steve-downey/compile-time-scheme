@@ -452,6 +452,9 @@ struct basic_program_report {
     eval::outcome how{eval::value{}}; ///< The program's completion.
     eval::standard_symbols known{};   ///< Resolved NIL/T identities.
     bool witness_defined = false; ///< Whether the witness function was defined.
+    /// How many block, catch and tagbody activations the run numbered. A
+    /// machine that goes on from this report goes on from this count.
+    int activations = 0;
     core::core_tree<CoreNodes, CoreChildren>
         program{}; ///< Owned function bodies.
     eval::symbol_table<MaxSymbols, MaxNameChars>
@@ -525,6 +528,7 @@ evaluate_program(std::string_view source, std::string_view witness_name = {})
             auto const how = detail::read_and_run_all<DatumNodes, DatumList>(
                 source, symbols, program, running, k);
             report.store = running.store();
+            report.activations = running.activations();
             return how;
         });
     bool witness_defined = false;

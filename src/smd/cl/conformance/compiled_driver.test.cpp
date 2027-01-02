@@ -9,10 +9,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <string_view>
 
 using smd::cl::conformance::evaluate_or_run_program;
 using smd::cl::conformance::evaluate_program;
+using smd::cl::conformance::program_report;
+using smd::cl::conformance::run_function;
 using smd::cl::conformance::run_program;
 using smd::cl::eval::value;
 using smd::cl::eval::value_fixnum;
@@ -54,6 +57,11 @@ constexpr auto the_witness_is_reported() -> bool {
 constexpr value forty_two = evaluate_program("(* 6 7)").how.as_value();
 constexpr value two = evaluate_program(three_forms).how.as_value();
 
+// A program the compiler read, expanded, elaborated and ran, kept whole.
+// Nothing of it is compiled again in the executable but the image itself.
+constexpr program_report fibonacci = evaluate_program(
+    "(defun fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))");
+
 } // namespace
 
 static_assert(a_program_yields_its_value());
@@ -77,6 +85,19 @@ TEST_CASE("CompiledDriverTest - RunTimeAgreesWithTheCompiler") {
     auto const sum = run_program(three_forms);
     REQUIRE(sum.how.is_value());
     CHECK(sum.how.as_value() == two);
+}
+
+// The function was elaborated by the compiler, and the machine that runs
+// it is the copy compiled_driver.cpp holds.
+TEST_CASE("CompiledDriverTest - AnImageBuiltByTheCompilerRunsHere") {
+    REQUIRE(fibonacci.how.is_value());
+    std::array const seven{value{value_fixnum{7}}};
+    auto const called = run_function(fibonacci, "FIB", seven);
+    REQUIRE(called.how.is_value());
+    CHECK(called.how.as_value() == value{value_fixnum{13}});
+
+    std::array<value, 0> const none{};
+    CHECK(run_function(fibonacci, "NO-SUCH-FUNCTION", none).how.is_error());
 }
 
 TEST_CASE("CompiledDriverTest - ProgramsDoNotShareATable") {
