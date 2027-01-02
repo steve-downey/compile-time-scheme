@@ -30,7 +30,7 @@ The module's files would be a new unit under `src/smd/cl/`, its `CMakeLists.txt`
 
 ## Why it is not done
 
-The module form needs [BL-0017](BL-0017-lambdas-in-requires-clauses.md) first, and has not been tried through CMake.
+The module form has not been tried through CMake.
 The compiled entry point has one caller, and with one caller it moves the cost and does not remove it.
 
 ## Evidence
@@ -51,7 +51,7 @@ The corpus test evaluates almost nothing at compile time, and the last build rec
 The same log has six `cl` test objects over 100 s at Asan: `machine`, `corpus`, `elaborate`, `machine_sender`, `read` and `driver`.
 
 **The experiment.**
-One interface unit, with the headers from `src` and overlay copies of the three kit headers of [BL-0017](BL-0017-lambdas-in-requires-clauses.md):
+One interface unit, with the headers from `src` and overlay copies of three kit headers, `functor.hpp`, `monad.hpp` and `traversable.hpp`, that took the lambdas out of four `requires`-clauses, as the tree has since done:
 
 ```cpp
 module;
